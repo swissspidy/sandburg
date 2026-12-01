@@ -139,6 +139,11 @@ test('a page on another origin of the site (another run) cannot frame an app tha
   const other = await context.newPage();
   await other.goto(`${otherOrigin}/other`);
   const shows = async (path: string) => {
+    // What the frame committed, as Playwright learns it. A refused frame commits Chromium's error page in a
+    // process of its own (an out-of-process frame), whose events come on another session than the page's:
+    // when the page's load listener fires, frames() may not have the new frame's URL yet, or may still list
+    // the removed one. So wait for the new frame's navigation, not for the page to say it loaded.
+    const navigated = other.waitForEvent('framenavigated', (f) => f.parentFrame() === other.mainFrame());
     await other.evaluate(
       (src) =>
         new Promise<void>((resolve) => {
@@ -150,8 +155,8 @@ test('a page on another origin of the site (another run) cannot frame an app tha
         }),
       `${origin}${path}`,
     );
-    const frame = other.frames().find((f) => f !== other.mainFrame());
-    return frame?.url().startsWith('chrome-error:') ? null : await frame!.title();
+    const frame = await navigated;
+    return frame.url().startsWith('chrome-error:') ? null : await frame.title();
   };
   try {
     assert.equal(await shows('/plain'), 'the app');
