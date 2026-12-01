@@ -2,4 +2,6 @@
 'sandburg': patch
 ---
 
-A project can no longer choose the packages of another project's install. An install without a lockfile starts its resolution from an earlier install's lockfile only when npm resolved that one itself: never from one seeded by a project's package-lock.json or pnpm/yarn pins, nor from one with an `npm:` alias in its tree (which puts another package at a name, such as is-number at `ms`). What a project's lockfile or aliases choose now stays in that project's own install.
+A project's package-lock.json, pnpm/yarn pins or `npm:` aliases no longer reach another project's install. An install without a lockfile still starts its resolution from an earlier install's lockfile, but now only from one npm resolved itself, with no project lockfile, pins or alias in it (an alias puts another package at a name, such as is-number at `ms`). So a lent lockfile only ever gives an install registry packages under their own names, from the host's configured registry, verified by integrity, at versions that install's own ranges accept.
+
+Installs already cached are no longer lent; until new lockfile-free installs exist, installs without a lockfile resolve from scratch.
