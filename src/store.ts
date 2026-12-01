@@ -8,8 +8,8 @@
  *
  * Layout: <root>/blobs/ab/<sha256>, <root>/snapshots/<id>.json
  */
-import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, writeFile, access } from 'node:fs/promises';
+import { createHash, type Hash } from 'node:crypto';
+import { access, link, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FileContent, FileTree } from './types.ts';
 
@@ -22,12 +22,13 @@ export interface SnapshotManifest {
 /** A stored snapshot: its manifest, id (the manifest's digest), name and when it was stored. */
 export interface SnapshotRecord extends SnapshotManifest {
   id: string;
-  /** Informational; not part of the id. First writer wins. */
+  /** Informational; not part of the id. The first stored record's stays: later puts of the tree never replace it. */
   name: string;
   createdAt: string;
 }
 
 const SNAPSHOT_ID = /^[0-9a-f]{64}$/;
+const RECORD = /^[0-9a-f]{64}\.json$/;
 
 /** The snapshot id of a run whose project did not load (RunResult.project.snapshotId): no tree has it. */
 export const NO_SNAPSHOT = '0'.repeat(64);
@@ -40,16 +41,39 @@ function blobHash(content: FileContent): string {
   return createHash('sha256').update(contentBytes(content)).digest('hex');
 }
 
+/**
+ * Adds a file tree to a cache key's hash (dev caches, Vite seeds), injectively: each file as its
+ * kind, then its path and its bytes, each with its length. With separators alone one project could
+ * spell another (a file holding "x\0b.js\0y" stood for two files, a text file holding
+ * '{"base64":"AA=="}' for a binary one) and share what its runs start from.
+ */
+export function hashFiles(hash: Hash, files: FileTree): Hash {
+  const field = (bytes: Buffer) => {
+    const length = Buffer.alloc(8);
+    length.writeBigUInt64BE(BigInt(bytes.length));
+    hash.update(length).update(bytes);
+  };
+  for (const path of Object.keys(files).sort()) {
+    hash.update(typeof files[path] === 'string' ? 't' : 'b');
+    field(Buffer.from(path, 'utf8'));
+    field(contentBytes(files[path]));
+  }
+  return hash;
+}
+
 export function manifestOf(files: FileTree): SnapshotManifest {
   const out: Record<string, string> = {};
   for (const path of Object.keys(files).sort()) out[path] = blobHash(files[path]);
   return { files: out };
 }
 
-/** Snapshot id: sha256 over "path\0blob\n" lines in sorted path order. */
+/**
+ * Snapshot id: sha256 over a JSON [path, blob] line per file, in sorted path order: JSON has no raw
+ * newline and quotes what it holds, so no path can spell two entries ("path\0blob\n" lines could).
+ */
 export function snapshotId(manifest: SnapshotManifest): string {
   const hash = createHash('sha256');
-  for (const path of Object.keys(manifest.files).sort()) hash.update(`${path}\0${manifest.files[path]}\n`);
+  for (const path of Object.keys(manifest.files).sort()) hash.update(`${JSON.stringify([path, manifest.files[path]])}\n`);
   return hash.digest('hex');
 }
 
@@ -72,7 +96,8 @@ export class SnapshotStore {
       if (!(await exists(blobPath))) await atomicWrite(blobPath, contentBytes(files[path]));
     }
     const record: SnapshotRecord = { id, name, createdAt: new Date().toISOString(), files: manifest.files };
-    await atomicWrite(recordPath, JSON.stringify(record, null, 2) + '\n');
+    // A put of the same tree may have stored its record since the check above: that one stays.
+    await atomicWrite(recordPath, JSON.stringify(record, null, 2) + '\n', { replace: false });
     return id;
   }
 
@@ -81,7 +106,8 @@ export class SnapshotStore {
     if (SNAPSHOT_ID.test(ref)) return ref;
     if (!/^[0-9a-f]{8,63}$/.test(ref)) throw new Error(`not a snapshot id: ${ref}`);
     const names = await readdir(join(this.root, 'snapshots')).catch(() => [] as string[]);
-    const matches = names.filter((n) => n.startsWith(ref)).map((n) => n.replace(/\.json$/, ''));
+    // Records only: a write's temp file (<id>.json.<pid>.<rand>, left by a crash before its rename) is none.
+    const matches = names.filter((n) => RECORD.test(n) && n.startsWith(ref)).map((n) => n.slice(0, -'.json'.length));
     if (matches.length !== 1) throw new Error(`snapshot ${ref}: ${matches.length === 0 ? 'not found' : 'ambiguous'}`);
     return matches[0];
   }
@@ -119,9 +145,19 @@ async function exists(path: string): Promise<boolean> {
   );
 }
 
-async function atomicWrite(path: string, data: string | Buffer): Promise<void> {
+/** Writes a file whole or not at all; with `replace: false`, a file already at `path` is kept. */
+async function atomicWrite(path: string, data: string | Buffer, { replace = true } = {}): Promise<void> {
   await mkdir(join(path, '..'), { recursive: true });
   const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}`;
-  await writeFile(tmp, data);
-  await rename(tmp, path);
+  try {
+    await writeFile(tmp, data);
+    // link() never replaces; a file system without hard links gets the rename.
+    if (replace) await rename(tmp, path);
+    else
+      await link(tmp, path).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'EEXIST') return rename(tmp, path);
+      });
+  } finally {
+    await rm(tmp, { force: true });
+  }
 }

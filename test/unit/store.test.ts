@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SnapshotStore, manifestOf, snapshotId } from '../../src/store.ts';
@@ -34,6 +34,55 @@ test('store round-trips files, dedupes, resolves prefixes and detects corruption
 
     await writeFile(join(root, 'blobs', record.files['index.html'].slice(0, 2), record.files['index.html']), 'tampered');
     await assert.rejects(store.get(id), /corrupt blob/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('two different trees never share a snapshot id', () => {
+  const hx = manifestOf({ a: 'x' }).files.a;
+  // As "path\0blob\n" lines, this one path spelled both of the other tree's files.
+  assert.notEqual(snapshotId(manifestOf({ a: 'x', b: 'y' })), snapshotId(manifestOf({ [`a\0${hx}\nb`]: 'y' })));
+});
+
+test("a JSON project's paths with control characters are refused", async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sandburg-store-'));
+  try {
+    for (const path of ['a\0b', 'a\nb', 'a\rb', 'a\x7fb']) {
+      await writeFile(join(root, 'tree.json'), JSON.stringify({ 'index.html': 'x', [path]: 'y' }));
+      await assert.rejects(loadProject(join(root, 'tree.json')), /control character/);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('puts of the same tree at once never replace the record the first of them stored', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sandburg-store-'));
+  try {
+    const store = new SnapshotStore(root);
+    const files = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`f${i}.txt`, `x${i}`]));
+    const record = () => readFile(join(root, 'snapshots', `${snapshotId(manifestOf(files))}.json`), 'utf8');
+    // Both find no record and write one; the record seen when the first put returns is the one kept.
+    const puts = ['a', 'b', 'c'].map((name) => store.put(files, name));
+    const stored = await Promise.race(puts.map((p) => p.then(record)));
+    await Promise.all(puts);
+    assert.equal(await record(), stored);
+    assert.deepEqual((await readdir(join(root, 'snapshots'))).length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a write's leftover temp record (a crash before its rename) is not a snapshot", async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sandburg-store-'));
+  try {
+    const store = new SnapshotStore(root);
+    const id = await store.put({ 'index.html': '<h1>hi</h1>' }, 'x');
+    await writeFile(join(root, 'snapshots', `${id}.json.12345.abc`), '{');
+    assert.equal(await store.resolve(id.slice(0, 12)), id);
+    await writeFile(join(root, 'snapshots', `${'ab'.repeat(32)}.json.999.zz`), '{');
+    await assert.rejects(store.resolve('abababab'), /not found/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

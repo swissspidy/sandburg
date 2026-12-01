@@ -163,5 +163,7 @@ async function readDirectory(root: string): Promise<FileTree> {
 function normalize(path: string): string {
   const clean = path.replace(/\\/g, '/').replace(/^\.?\/+/, '');
   if (clean.split('/').includes('..')) throw new Error(`path escapes project root: ${path}`);
+  // A JSON tree's or zip's names: NUL or a newline would read as a separator to whatever lists paths.
+  if (/[\0-\x1f\x7f]/.test(clean)) throw new Error(`path has a control character: ${JSON.stringify(path)}`);
   return clean;
 }
