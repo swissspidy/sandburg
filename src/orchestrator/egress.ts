@@ -160,7 +160,7 @@ export class EgressGateway {
    * before its interception is set), and records them (egress-proxy.ts); only the host server's own port
    * on *.sandburg.localhost bypasses the proxy, where the host server refuses requests from another
    * site (host-server.ts). `routeAll` routes every request through Playwright instead: for a
-   * context whose proxy is bypassed for every port on *.sandburg.localhost (the reference runtime).
+   * context whose proxy is bypassed for its app's own host and port (the reference runtime).
    */
   async attach(context: BrowserContext, localOrigin: string, allow: string[], stats: EgressStats = newEgressStats(), { routeAll = false } = {}): Promise<EgressStats> {
     const allowed = originMatcher(allow);

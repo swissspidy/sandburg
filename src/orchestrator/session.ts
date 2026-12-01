@@ -22,7 +22,7 @@ import { NO_SNAPSHOT, SnapshotStore } from '../store.ts';
 import { pageRendererMemory, type RendererMemory } from './renderer-memory.ts';
 import { collectGarbage, type DevtoolsSession } from './collect-garbage.ts';
 import { traceTransfer, tracingTransfers } from '../transfer-trace.ts';
-import { browserSandbox, missingBrowser, launchOptions, oldBrowser, sandboxUnavailable } from './launch.ts';
+import { browserSandbox, missingBrowser, launchOptions, oldBrowser, refuseWebRtcUdp, sandboxUnavailable } from './launch.ts';
 import { recordRequestFailures, recordDocuments, RunState, unwrap } from './run-state.ts';
 import { failFastOnRuntimeFetch, appFrame, waitForRender, failFastOnAppError, relevantFindings, watchSources, failOnUndeclaredImport } from './app-ready.ts';
 import { checkSources, strictLayout, type SourceFinding } from '../source-check.ts';
@@ -257,10 +257,19 @@ export class Session {
       await this.host.close();
       throw missingBrowser(err) ?? sandboxUnavailable(err) ?? err;
     }
+    // A browser that gives WebRTC UDP runs no app (~200 ms, while the first tab and axe-core get ready).
+    const webRtc = refuseWebRtcUdp(this.browser, this.options.executablePath ?? process.env.SANDBURG_CHROMIUM);
     // axe-core's compiled code, for the checks of every run (read from disk, or produced in a context of its own).
     void this.codeCache.prepare(AXE_SCRIPT);
     // The first run's tab opens while the run loads its project and the host installs it.
     this.prepareTab(getAdapter(DEFAULT_RUNTIME));
+    try {
+      await webRtc;
+    } catch (err) {
+      await this.close().catch(() => {});
+      this.browser = null;
+      throw err;
+    }
   }
 
   /** The next run's tab, opening (see Tab). */
@@ -521,17 +530,24 @@ export class Session {
         // Requests the gateway does not see go to the context's own egress proxy, which polices them
         // with this sandbox's allowlist. The reference runtime's app is on a port of its own.
         run.network = newEgressStats();
-        proxy = new EgressProxy(originMatcher(node.egress), run.network);
-        await proxy.listen();
-        context = await this.browser.newContext({
-          viewport: { width: 1280, height: 800 },
-          proxy: { server: proxy.server, bypass: `<-loopback>,*.${SANDBOX_DOMAIN}` },
-        });
-        recordRequestFailures(context, run);
-        recordDocuments(context, run);
-        await context.addInitScript(PAGE_QUIET_SCRIPT);
-        const page = await context.newPage();
-        await this.runNode(node, run, context, page, project, runId, outDir, timeouts, checks, options);
+        const own = new EgressProxy(originMatcher(node.egress), run.network);
+        proxy = own;
+        await own.listen();
+        const browser = this.browser;
+        // Opened once the app's port is known: only the app's own host and port bypass the proxy, not
+        // every port on *.sandburg.localhost (a TURN server over TCP, say, on another of the host's ports).
+        const open = async (appHost?: string) => {
+          const opened = await browser.newContext({
+            viewport: { width: 1280, height: 800 },
+            proxy: { server: own.server, bypass: appHost ? `<-loopback>,${appHost}` : '<-loopback>' },
+          });
+          context = opened;
+          recordRequestFailures(opened, run);
+          recordDocuments(opened, run);
+          await opened.addInitScript(PAGE_QUIET_SCRIPT);
+          return opened.newPage();
+        };
+        await this.runNode(node, run, open, project, runId, outDir, timeouts, checks, options);
         run.skipRemaining();
         return await run.finish(outDir);
       }
@@ -698,8 +714,7 @@ export class Session {
   private async runNode(
     node: NodeRuntime,
     run: RunState,
-    context: BrowserContext,
-    page: Page,
+    open: (appHost?: string) => Promise<Page>,
     project: Project,
     runId: string,
     outDir: string,
@@ -707,30 +722,37 @@ export class Session {
     checks: Checks | PageChecks | null,
     options: RunOptions,
   ): Promise<void> {
+    let page: Page | null = null;
     try {
       await run.phase('load', timeouts.load, async () => {}); // no host page
       await run.phase('mount', timeouts.mount, () => node.mount(project));
       run.install = await run.phase('install', timeouts.install, () => node.install());
       // The tab's routes and capture for the app's origin are part of starting it: an error there is the phase's.
-      const origin = await run.phase('start', timeouts.start, async () => {
+      const started = await run.phase('start', timeouts.start, async () => {
         const { port } = await node.start();
-        // *.sandburg.localhost resolves to loopback and bypasses the proxy.
-        const origin = `http://${runId.toLowerCase()}-ref.${SANDBOX_DOMAIN}:${port}`;
-        await this.egress.attach(context, origin, node.egress, run.network ?? undefined, { routeAll: true });
-        run.capture(page, origin);
-        return origin;
+        // *.sandburg.localhost resolves to loopback; this host and port alone bypass the proxy.
+        const host = `${runId.toLowerCase()}-ref.${SANDBOX_DOMAIN}:${port}`;
+        const origin = `http://${host}`;
+        const opened = (page = await open(host));
+        await this.egress.attach(opened.context(), origin, node.egress, run.network ?? undefined, { routeAll: true });
+        run.capture(opened, origin);
+        return { origin, page: opened };
       });
       const app = await run.phase('ready', timeouts.ready, async () => {
-        await page.goto(origin + '/', { waitUntil: 'load', timeout: timeouts.ready });
-        await failFastOnAppError(waitForRender(page.mainFrame(), options.readySelector), run, undefined, page.mainFrame());
-        return page.mainFrame();
+        await started.page.goto(started.origin + '/', { waitUntil: 'load', timeout: timeouts.ready });
+        await failFastOnAppError(waitForRender(started.page.mainFrame(), options.readySelector), run, undefined, started.page.mainFrame());
+        return started.page.mainFrame();
       });
-      await runChecksPhase(run, page, app, checks, timeouts, outDir);
+      await runChecksPhase(run, started.page, app, checks, timeouts, outDir);
     } catch (err) {
       // failures are recorded per phase; one the runtime marks as its own is infra (see NodeRuntime)
       if ((err as { infra?: unknown })?.infra === true) run.infraError ??= { phase: run.phases.at(-1)?.name ?? 'mount', message: (err as Error).message };
     } finally {
-      if (options.hold) await closed(page);
+      // A phase before the app started failed: the tab is held open all the same, blank.
+      if (options.hold) {
+        const held = page ?? (await open().catch(() => null));
+        if (held) await closed(held);
+      }
       run.runtimeLogs = node.logs();
       await run.phase('dispose', timeouts.dispose, () => node.dispose()).catch(() => {});
     }

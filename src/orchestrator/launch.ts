@@ -6,7 +6,7 @@
 import { X509Certificate, createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import type { LaunchOptions } from 'playwright-core';
+import type { Browser, LaunchOptions } from 'playwright-core';
 import { SANDBOX_DOMAIN } from './host-server.ts';
 import type { SessionOptions } from './session.ts';
 
@@ -116,9 +116,45 @@ const DISABLED_FEATURES = ['PreconnectToSearch', 'AutofillServerCommunication'];
  * where deleting RTCPeerConnection from script would not hold (a fresh iframe's own copy). The two
  * Chromium builds name the switch differently: Chrome's (Chrome for Testing 158) is
  * --webrtc-ip-handling-policy, the headless shell's --force-webrtc-ip-handling-policy; each ignores
- * the other's.
+ * the other's: a build that knows neither is refused (refuseWebRtcUdp).
  */
 const WEBRTC_IP_HANDLING = ['--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'];
+
+/**
+ * Fails unless `browser` keeps WebRTC off UDP (WEBRTC_IP_HANDLING), so that a Chromium that knows
+ * neither switch (a SANDBURG_CHROMIUM build, a renamed switch) runs no app rather than one that can
+ * reach the network around the egress gateway. A peer connection with no ICE servers gathers its host
+ * candidates, UDP ones, at once where UDP is allowed; under the policy it gathers none, and the check
+ * ends when gathering is complete (~125 ms in the page, ~200 ms with its context: Chrome for Testing
+ * 158 and its headless shell).
+ */
+export async function refuseWebRtcUdp(browser: Browser, executablePath = process.env.SANDBURG_CHROMIUM): Promise<void> {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const candidate = await page.evaluate(
+      () =>
+        new Promise<string | null>((resolve) => {
+          const pc = new RTCPeerConnection();
+          const end = (found: string | null) => {
+            pc.close();
+            resolve(found);
+          };
+          pc.addEventListener('icecandidate', (e) => e.candidate?.candidate && e.candidate.type !== 'relay' && end(e.candidate.candidate));
+          pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && end(null));
+          pc.createDataChannel('check');
+          void pc.createOffer().then((offer) => pc.setLocalDescription(offer));
+        }),
+    );
+    if (candidate === null) return;
+    const named = executablePath ? ` ${executablePath} (SANDBURG_CHROMIUM or executablePath) is that browser: use Playwright's Chromium, or a build that knows one of the switches.` : '';
+    throw new BrowserSetupError(
+      `Chromium ${browser.version()} gives WebRTC UDP despite ${WEBRTC_IP_HANDLING.join(' and ')} (it gathered "${candidate}"): an app could reach the network around the egress gateway, so Sandburg runs no app in it.${named}`,
+    );
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
 
 /**
  * Each site in a renderer process of its own, frames included. Each run already has its own browser
