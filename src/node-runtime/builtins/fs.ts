@@ -97,7 +97,7 @@ export class BigIntStats {
 }
 
 /** A glob pattern as a regular expression: `**`, `*`, `?`, `[...]` and `{a,b}`. */
-function globToRegExp(pattern: string): RegExp {
+export function globToRegExp(pattern: string): RegExp {
   const convert = (p: string): string => {
     let out = '';
     for (let i = 0; i < p.length; i++) {

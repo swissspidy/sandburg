@@ -189,6 +189,20 @@ let phase: Phase = 'poll';
 const toPoll = () => void (phase = 'poll');
 
 const byId = new Map<number, Timeout>();
+/** The longest delay a timer takes, as Node's (a 32-bit signed integer of ms). */
+const TIMEOUT_MAX = 2 ** 31 - 1;
+/** Emits a TimeoutOverflowWarning on the process (see createProcess). */
+let overflowWarning: ((message: string) => void) | null = null;
+/**
+ * A timer's delay, as Node's: one that is not a number of ms from 1 to TIMEOUT_MAX is 1 ms; past
+ * TIMEOUT_MAX (Infinity too), with a TimeoutOverflowWarning (not a timer that never fires).
+ */
+function timerDelay(ms: unknown): number {
+  const after = Number(ms);
+  if (after >= 1 && after <= TIMEOUT_MAX) return after;
+  if (after > TIMEOUT_MAX) overflowWarning?.(`${after} does not fit into a 32-bit signed integer.\nTimeout duration was set to 1.`);
+  return 1;
+}
 /** The process exited: nothing it scheduled runs any more (see stopTimers). */
 let stopped = false;
 function make(repeat: boolean) {
@@ -212,7 +226,7 @@ function make(repeat: boolean) {
     };
     // While a turn is posted or going, it waits for the turn's end (see takeDueTimers); else it starts a
     // timers phase of its own, with the others due by then.
-    const t: Timeout = new Timeout(() => (turnPosted || turnRunning ? void dueTimers.push(t) : void runTimers(t)), Math.max(1, Number(ms) || 1), repeat);
+    const t: Timeout = new Timeout(() => (turnPosted || turnRunning ? void dueTimers.push(t) : void runTimers(t)), timerDelay(ms), repeat);
     t.run = fire;
     return t;
   };
@@ -535,6 +549,29 @@ function stdinStream(input?: Uint8Array): Readable {
   });
 }
 
+/**
+ * An environment that keeps strings, as Node's process.env: a value set is made a string (1 is '1',
+ * undefined 'undefined'), and only a plain data property can be defined. Reads are not trapped (apps
+ * read process.env on hot paths), and it spreads as the plain object it wraps (child processes and threads get a copy).
+ */
+function envObject(target: Record<string, string>): Record<string, string> {
+  return new Proxy(target, {
+    set(t, key, value) {
+      if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+      t[key] = String(value);
+      return true;
+    },
+    defineProperty(t, key, d) {
+      if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+      if (!('value' in d) || !d.writable || !d.enumerable || !d.configurable) {
+        throw Object.assign(new TypeError("'process.env' only accepts a configurable, writable, and enumerable data descriptor"), { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
+      }
+      t[key] = String(d.value);
+      return true;
+    },
+  });
+}
+
 export function createProcess(opts: ProcessOptions) {
   let cwd = opts.cwd;
   let exiting = false;
@@ -572,6 +609,17 @@ export function createProcess(opts: ProcessOptions) {
   };
   const memoryUsage = Object.assign(memory, { rss: () => memory().rss });
 
+  overflowWarning = (message) => (proc.emitWarning as (w: string, type: string) => void)(message, 'TimeoutOverflowWarning');
+  // process.env keeps strings, as Node's: what is set is made one (an object given to it is wrapped too).
+  let env = envObject(opts.env);
+  Object.defineProperty(proc, 'env', {
+    get: () => env,
+    set: (value: Record<string, string>) => {
+      env = envObject(value);
+    },
+    enumerable: true,
+    configurable: true,
+  });
   Object.assign(proc, {
     title: 'node',
     version: `v${NODE_VERSION}`,
@@ -585,7 +633,6 @@ export function createProcess(opts: ProcessOptions) {
     execArgv: [],
     argv: opts.argv,
     argv0: 'node',
-    env: opts.env,
     config: { variables: { napi_build_version: '10' } },
     features: { inspector: false, ipv6: true, tls: false, typescript: 'strip' },
     allowedNodeEnvironmentFlags: new Set<string>(),

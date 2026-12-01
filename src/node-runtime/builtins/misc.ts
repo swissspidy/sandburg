@@ -4,11 +4,13 @@
  * Node fails when a resource is unavailable (ENOSYS / ECONNREFUSED errors),
  * so libraries that merely import them, or probe and fall back, keep working.
  */
+import { Buffer } from 'buffer';
 import { EventEmitter } from 'events';
 import { Readable, Writable } from 'readable-stream';
 import { StringDecoder } from 'string_decoder';
 import { SIGNALS, timers } from './process.ts';
 import { net, NetServer, Socket } from './net.ts';
+import { globToRegExp } from './fs.ts';
 
 const notSupported = (what: string) => Object.assign(new Error(`${what} is not available in the browser runtime`), { code: 'ENOSYS', errno: -38 });
 
@@ -547,3 +549,39 @@ export const stub = (name: string) =>
       get: (_t, k) => (k === '__esModule' ? false : k === 'default' ? undefined : typeof k === 'symbol' ? undefined : () => { throw notSupported(`${name}.${String(k)}`); }),
     },
   );
+
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
+/** buffer.isUtf8: whether the bytes are valid UTF-8 (no overlong forms, surrogates or code points past U+10FFFF). */
+export function isUtf8(input: ArrayBuffer | ArrayBufferView): boolean {
+  try {
+    strictUtf8.decode(input);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** transcode's encodings, by Node's names for them. */
+const TRANSCODE: Record<string, BufferEncoding> = { utf8: 'utf8', 'utf-8': 'utf8', latin1: 'latin1', binary: 'latin1', ascii: 'ascii', ucs2: 'utf16le', 'ucs-2': 'utf16le', utf16le: 'utf16le', 'utf-16le': 'utf16le' };
+/** buffer.transcode, as ICU does it in Node: a character the target cannot hold is '?'. */
+export function transcode(source: Uint8Array, from: string, to: string): Buffer {
+  const fromEnc = TRANSCODE[String(from).toLowerCase()];
+  const toEnc = TRANSCODE[String(to).toLowerCase()];
+  if (!fromEnc || !toEnc) throw Object.assign(new Error('Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR]'), { code: 'U_ILLEGAL_ARGUMENT_ERROR', errno: 1 });
+  let text = Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString(fromEnc);
+  const max = toEnc === 'ascii' ? 0x7f : toEnc === 'latin1' ? 0xff : 0;
+  if (max) text = Array.from(text, (c) => (c.codePointAt(0)! > max ? '?' : c)).join('');
+  return Buffer.from(text, toEnc);
+}
+
+/**
+ * path.matchesGlob: `*`, `**`, `?`, `[...]` and `{a,b}`, as Node's (minimatch's): a wildcard matches no
+ * name that starts with a dot unless the pattern spells the dot.
+ */
+export function matchesGlob(path: string, pattern: string): boolean {
+  for (const [name, v] of [['path', path], ['pattern', pattern]]) {
+    if (typeof v !== 'string') throw Object.assign(new TypeError(`The "${name}" argument must be of type string. Received ${v === null ? 'null' : typeof v}`), { code: 'ERR_INVALID_ARG_TYPE' });
+  }
+  if (/(^|\/)\.(?!\.?(\/|$))/.test(path) && !/(^|\/)\./.test(pattern)) return false;
+  return globToRegExp(pattern).test(path);
+}
