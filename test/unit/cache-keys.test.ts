@@ -25,9 +25,11 @@ test('paths whose lone surrogates differ have different dev-cache keys', () => {
   assert.notEqual(devCacheKey(project({ 'a\ud800': '1', 'a\udfff': '2' }), 'k'), devCacheKey(project({ 'a\ud801': '1', 'a\udfff': '2' }), 'k'));
 });
 
-test('the host compiles only known kinds, and no path with a NUL (its key would be another compile\'s)', () => {
+test('the host compiles only known kinds, and only absolute paths without NUL (else its key could be another compile\'s)', () => {
   // As "kind[\0async]\0path\0code", ("esm", sync, "async\0/x.js") was ("esm", async, "/x.js").
   assert.throws(() => compileForRuntime('export {}', 'async\0/x.js', 'esm'), /NUL/);
+  // ...and ("esm", sync, "async", "/p\0C") was ("esm", async, "/p", "C"): paths are absolute.
+  assert.throws(() => compileForRuntime('/p\0C', 'async', 'esm'), /absolute/);
   assert.throws(() => compileForRuntime('export {}', '/x.js', 'bogus' as CompileKind), /kind/);
 });
 
