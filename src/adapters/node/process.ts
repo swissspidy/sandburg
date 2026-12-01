@@ -168,13 +168,14 @@ export function looksLikeHtml(bytes: Uint8Array): boolean {
 }
 
 /**
- * Whether a body sent as text/html has markup: a tag, a doctype or a comment in its first bytes (a
- * page may start with a fragment, as `<h1>`), not only text, as a server's plain-text status line
+ * Whether a body sent as text/html has markup: a whole tag, a doctype or a comment in its first bytes
+ * (a page may start with a fragment, as `<h1>`), not only text, as a server's plain-text status line
  * sent as text/html (Express's res.send of a string). null while the bytes so far have none.
  */
 export function sniffMarkup(bytes: Uint8Array): boolean | null {
   const head = new TextDecoder().decode(bytes.subarray(0, SNIFF_BYTES));
-  if (/<[a-z!/]/i.test(head)) return true;
+  // A whole start or end tag, a doctype or a comment: not a lone `<` in text (`a<b`).
+  if (/<!--|<!doctype\s|<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i.test(head)) return true;
   return bytes.length >= SNIFF_BYTES ? false : null;
 }
 
