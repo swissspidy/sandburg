@@ -1,7 +1,7 @@
 /**
  * The page checks' expect (src/page-checks/expect.ts) on values: a RegExp matches as Playwright's
  * does, on a fresh copy, so a /g or /y pattern's lastIndex never carries from one call or poll to
- * the next.
+ * the next, and `ignoreCase` adds the i flag.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,4 +32,13 @@ test('matching leaves the caller\'s pattern as it was, and /y still anchors at t
   const url = /\/todos/g;
   assert.ok(matchesUrl('http://app.test/todos', url, 'http://app.test/'));
   assert.ok(matchesUrl('http://app.test/todos', url, 'http://app.test/'));
+});
+
+test('ignoreCase adds the i flag to a pattern, as Playwright does, without changing the caller\'s', () => {
+  const re = /COUNT is \d/g;
+  assert.equal(matchesText('count is 0', re), false);
+  assert.equal(matchesText('count is 0', re, true), true);
+  assert.equal(matchesText('count is 0', re, true), true);
+  assert.equal(re.flags, 'g');
+  assert.equal(re.lastIndex, 0);
 });

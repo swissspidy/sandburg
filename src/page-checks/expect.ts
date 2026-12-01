@@ -57,7 +57,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 const textMatches = (actual: string, expected: Text, contains: boolean, ignoreCase?: boolean): boolean => {
-  if (expected instanceof RegExp) return matchesText(actual, expected);
+  if (expected instanceof RegExp) return matchesText(actual, expected, ignoreCase);
   const [a, e] = ignoreCase ? [actual.toLowerCase(), normalize(expected).toLowerCase()] : [actual, normalize(expected)];
   return contains ? a.includes(e) : a === e;
 };
