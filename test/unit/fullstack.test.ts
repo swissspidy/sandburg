@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { expandScript, frontendProxy, matchProxy, readViteProxy, splitWords } from '../../src/adapters/node/scripts.ts';
-import { startCommand } from '../../src/adapters/node/plan.ts';
+import { browserInstall, startCommand } from '../../src/adapters/node/plan.ts';
 import { projectFromFiles } from '../../src/project.ts';
 
 const pkg = (scripts: Record<string, string>, extra: object = {}) => JSON.stringify({ scripts, ...extra });
@@ -99,4 +99,40 @@ test("a runner's flags and their values are not its entry file", () => {
   assert.deepEqual(start('nodemon --exec tsx server.ts'), ['server.ts']);
   assert.deepEqual(start('tsx watch --tsconfig tsconfig.server.json ./server.ts'), ['server.ts']);
   assert.deepEqual(start('tsx --watch server.ts'), ['server.ts']);
+});
+
+test("node's own flags that take a value are not its entry file", () => {
+  const start = (dev: string) => {
+    const cmd = startCommand(projectFromFiles({ 'package.json': pkg({ dev }) }, { name: 'app', path: 'app' }));
+    return cmd && [cmd.file, ...cmd.argv];
+  };
+  assert.deepEqual(start('node --watch-path src server.js'), ['server.js']);
+  assert.deepEqual(start('node --watch --watch-path src --watch-path lib server.js 3000'), ['server.js', '3000']);
+  assert.deepEqual(start('node -C development --input-type module server.mjs'), ['server.mjs']);
+  assert.deepEqual(start('node --env-file-if-exists .env --max-old-space-size=4096 --inspect server.js'), ['server.js']);
+});
+
+const startOf = (scripts: Record<string, string>) => browserInstall(projectFromFiles({ 'package.json': pkg(scripts, { dependencies: {} }), 'server.js': '' }, { name: 'app', path: 'app' })).start;
+
+test('a direct start keeps the environment variables its scripts set, in a script the dev script runs too', () => {
+  const direct = (env: Record<string, string>) => ({ main: 'server.js', argv: [], command: 'node server.js', tsRunner: false, env });
+  assert.deepEqual(startOf({ dev: 'npm run serve', serve: 'PORT=4123 node server.js' }), direct({ PORT: '4123' }));
+  assert.deepEqual(startOf({ dev: 'npm run serve', serve: 'cross-env NODE_ENV=development node server.js' }), direct({ NODE_ENV: 'development' }));
+  // npm passes the dev script's own on to what it runs; the nearer assignment wins; quotes are the shell's.
+  assert.deepEqual(startOf({ dev: 'GREETING="hi there" MODE=a npm run serve', serve: 'MODE=b node server.js' }), direct({ GREETING: 'hi there', MODE: 'b' }));
+  assert.deepEqual(startOf({ dev: 'PORT=4000 node server.js' }), direct({ PORT: '4000' }));
+  assert.deepEqual(startOf({ dev: 'node server.js' }), { main: 'server.js', argv: [], command: 'node server.js', tsRunner: false });
+});
+
+test('expansions, pipes and redirections, in the dev script or one it runs, go to the shell', () => {
+  const cases: Record<string, string>[] = [
+    { dev: 'node server.js | pino-pretty' },
+    { dev: 'npm run serve', serve: 'node server.js > server.log' },
+    { dev: 'npm run serve', serve: 'node server.js < input.txt' },
+    { dev: 'npm run serve', serve: 'PORT=$APP_PORT node server.js' },
+    { dev: 'HOST=`hostname` npm run serve', serve: 'node server.js' },
+  ];
+  for (const scripts of cases) assert.deepEqual(startOf(scripts), { shell: scripts.dev, command: scripts.dev, tsRunner: false }, scripts.dev);
+  // In quotes, they are the program's arguments ('$' only in single quotes).
+  assert.deepEqual(startOf({ dev: `node server.js "a|b" '$HOME'` }), { main: 'server.js', argv: ['a|b', '$HOME'], command: `node server.js "a|b" '$HOME'`, tsRunner: false });
 });

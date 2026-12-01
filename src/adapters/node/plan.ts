@@ -14,9 +14,10 @@ import { unsupportedDependency } from './spec-guard.ts';
 
 /**
  * How the project's dev (or start) script starts it: `node <file>` (or tsx/nodemon …), or a
- * package's CLI (vite, astro, …), following npm run / concurrently like a shell would.
+ * package's CLI (vite, astro, …), following npm run / concurrently like a shell would, with the
+ * environment variables its scripts set for it (`"serve": "PORT=4123 node server.js"`).
  */
-export function startCommand(project: Project): { file?: string; bin?: string; argv: string[]; command: string; tsRunner: boolean } | null {
+export function startCommand(project: Project): { file?: string; bin?: string; argv: string[]; command: string; tsRunner: boolean; env?: Record<string, string> } | null {
   // A workspace package runs from its own directory, through the shell (devScript).
   if (project.app) return null;
   const scripts = project.packageJson?.scripts ?? {};
@@ -25,11 +26,12 @@ export function startCommand(project: Project): { file?: string; bin?: string; a
     for (const leaf of expandScript(project.files, '', script)) {
       if (leaf.dir) continue; // another package's script: not this runtime's job
       const [cmd, ...args] = leaf.words;
+      const env = Object.keys(leaf.env).length ? { env: leaf.env } : {};
       if (/^(node|nodemon|tsx|ts-node|ts-node-dev|esno)$/.test(cmd)) {
         const positional = runnerPositionals(cmd, args);
-        if (positional[0]) return { file: positional[0].replace(/^\.\//, ''), argv: positional.slice(1), command: leaf.command, tsRunner: isTsRunner(leaf.command) };
+        if (positional[0]) return { file: positional[0].replace(/^\.\//, ''), argv: positional.slice(1), command: leaf.command, tsRunner: isTsRunner(leaf.command), ...env };
       } else if (/^[a-z@][\w@/.-]*$/i.test(cmd) && !/^(npm|npx|yarn|pnpm|bun|cd|echo|rm|cp|mkdir|concurrently|cross-env)$/.test(cmd)) {
-        return { bin: cmd, argv: args, command: leaf.command, tsRunner: false };
+        return { bin: cmd, argv: args, command: leaf.command, tsRunner: false, ...env };
       }
     }
   }
@@ -67,13 +69,14 @@ export function devScript(project: Project): string | null {
 }
 
 /**
- * Whether the dev script is one command in the project root that startCommand can start directly:
- * anything else (several commands, other packages' scripts, environment variables) runs through the
- * runtime's shell, as npm runs it through sh.
+ * Whether the dev script is one command in the project root that startCommand can start directly
+ * (with the environment variables its scripts set: startCommand's env): anything else (several
+ * commands, other packages' scripts, expansions, pipes, redirections, in the script or in one it
+ * runs) runs through the runtime's shell, as npm runs it through sh.
  */
 export function isSimple(project: Project, script: string): boolean {
   const leaves = expandScript(project.files, '', script);
-  return leaves.length === 1 && leaves[0].dir === '' && !/(^|\s)[A-Za-z_][A-Za-z0-9_]*=|\$/.test(script) && !/^(concurrently|npm-run-all|run-p|run-s)\b/.test(script.trim());
+  return leaves.length === 1 && leaves[0].dir === '' && !leaves[0].shell && !/^(concurrently|npm-run-all|run-p|run-s)\b/.test(script.trim());
 }
 
 /**
@@ -165,7 +168,8 @@ export function browserInstall(project: Project): HostInstall {
     const script = devScript(project);
     if (cmd && (!script || isSimple(project, script))) {
       const linked = cmd.bin ? linkedBin(project, plan, cmd.bin) : null;
-      start = cmd.bin && !linked ? { bin: cmd.bin, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner } : { main: linked ?? cmd.file!, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner };
+      const env = cmd.env ? { env: cmd.env } : {};
+      start = cmd.bin && !linked ? { bin: cmd.bin, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner, ...env } : { main: linked ?? cmd.file!, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner, ...env };
     }
     else if (script) start = { shell: script, command: script, tsRunner: false };
   }

@@ -311,7 +311,7 @@ async function hostInstall(project: Project, log: (line: string) => void, option
       const main = cmd.bin ? (linkedBin(project, plan, cmd.bin) ?? (await resolveBin(info.dir, cmd.bin))) : cmd.file;
       // The app's fault, as in the page (browser.ts): classified by its code.
       if (!main) throw Object.assign(new Error(`the dev script runs "${cmd.bin}", which no installed package provides`), { code: 'APP' });
-      start = { main, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner };
+      start = { main, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner, ...(cmd.env ? { env: cmd.env } : {}) };
     } else if (script) {
       start = { shell: script, command: script, tsRunner: false };
     }

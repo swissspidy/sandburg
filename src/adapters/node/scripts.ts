@@ -40,6 +40,10 @@ export interface ProxyRule {
 }
 
 const CONCURRENTLY_VALUE_OPTS = /^(-n|--names|-c|--prefix-colors|-p|--prefix|-l|--prefix-length|-t|--timestamp-format|-m|--max-processes|-s|--success|--restart-tries|--restart-after|--default-input-target|--kill-signal|--passthrough-arguments-separator)$/;
+/** Node's options that take a value as the next word (`node --watch-path src server.js`; see `node --help`). V8's (--max-old-space-size=…) take theirs after =. */
+const NODE_VALUE_OPTS = /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions|-e|--eval|-p|--print|--env-file|--env-file-if-exists|--input-type|--watch-path|--watch-kill-signal|--inspect-port|--debug-port|--title|--disable-warning|--redirect-warnings|--unhandled-rejections|--dns-result-order|--diagnostic-dir|--report-filename|--report-signal|--heapsnapshot-signal|--heapsnapshot-near-heap-limit|--icu-data-dir|--openssl-config|--experimental-config-file|--experimental-default-type|--localstorage-file|--max-http-header-size|--secure-heap|--secure-heap-min|--stack-trace-limit|--cpu-prof-dir|--cpu-prof-name|--cpu-prof-interval|--heap-prof-dir|--heap-prof-name|--heap-prof-interval|--allow-fs-read|--allow-fs-write|--disable-proto|--trace-event-categories|--trace-event-file-pattern|--tls-cipher-list|--tls-keylog|--use-largepages|--snapshot-blob)$/;
+/** Those of nodemon, tsx, ts-node and ts-node-dev, and the node options they pass on. */
+const RUNNER_VALUE_OPTS = /^(--watch-path|--exec|-e|--ext|--ignore|-i|--delay|--signal|-x|--tsconfig|-P|--project|--inspect-port|-r|--require|--import|--loader|--env-file)$/;
 const FRONTEND_DIRS = ['', 'client', 'frontend', 'web', 'app', 'ui'];
 /** Other packages a root without a dev script may start its front end from. */
 const OTHER_DIRS = ['server', 'backend', 'api'];
@@ -62,33 +66,77 @@ function readPackage(files: Files, dir: string): { scripts: Record<string, strin
 
 /** Splits a shell-ish command line into words, keeping quoted strings together. */
 export function splitWords(command: string): string[] {
-  const words: string[] = [];
-  const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
-  for (const m of command.matchAll(re)) words.push(m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : (m[2] ?? m[3]));
-  return words;
+  return tokens(command).map((t) => t.word);
 }
+
+/** The words of a command line and where each starts: `PORT="a b"` is one word, quotes removed. */
+function tokens(command: string): { word: string; start: number }[] {
+  const out: { word: string; start: number }[] = [];
+  for (const m of command.matchAll(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+|["'])+/g)) {
+    let word = '';
+    for (const part of m[0].matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|([^"']+|["'])/g)) word += part[1] !== undefined ? part[1].replace(/\\(.)/g, '$1') : (part[2] ?? part[3]);
+    out.push({ word, start: m.index });
+  }
+  return out;
+}
+
+/**
+ * Whether a command uses what only a shell does: expansions (`$PORT`, backticks; not in single
+ * quotes), pipes and redirections (not in quotes). Run directly, they would be the program's arguments.
+ */
+function needsShell(command: string): boolean {
+  let open: string | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (open === "'") {
+      if (c === "'") open = null;
+    } else if (c === '\\') i++;
+    else if (c === '$' || c === '`') return true;
+    else if (open === '"') {
+      if (c === '"') open = null;
+    } else if (c === '"' || c === "'") open = c;
+    else if (c === '|' || c === '<' || c === '>') return true;
+  }
+  return false;
+}
+
+const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 
 interface Leaf {
   dir: string;
   words: string[];
+  /** The command from its program on: its environment assignments are in `env`. */
   command: string;
+  /** What `PORT=3001 node …` or `cross-env NODE_ENV=… npm run x` set for it, here or in a script that runs it. */
+  env: Record<string, string>;
+  /** Whether it, or a script that runs it, uses what only a shell does (needsShell). */
+  shell: boolean;
 }
 
 /** Expands a script into the leaf commands it starts, following npm run, concurrently, npm-run-all and cd. */
-export function expandScript(files: Files, dir: string, command: string, depth = 0): Leaf[] {
+export function expandScript(files: Files, dir: string, command: string, depth = 0, inherited: Pick<Leaf, 'env' | 'shell'> = { env: {}, shell: false }): Leaf[] {
   if (depth > 8) return [];
   const leaves: Leaf[] = [];
   let cwd = dir;
   // `a && b`, `a & b`, `a; b`: every part runs (sequentially or in the background).
-  for (const part of command.split(/\s*(?:&&|\|\||;|(?<!&)&(?!&))\s*/)) {
-    const words = splitWords(part.trim());
-    // Environment assignments (PORT=3001 node …) and cross-env.
-    while (words.length && /^[A-Z_][A-Z0-9_]*=/.test(words[0])) words.shift();
-    if (words[0] === 'cross-env') {
-      words.shift();
-      while (words.length && /^[A-Z_][A-Z0-9_]*=/.test(words[0])) words.shift();
+  for (const raw of command.split(/\s*(?:&&|\|\||;|(?<!&)&(?!&))\s*/)) {
+    const part = raw.trim();
+    const toks = tokens(part);
+    // Environment assignments (PORT=3001 node …) and cross-env: what they start gets them.
+    const env = { ...inherited.env };
+    let at = 0;
+    const assignments = () => {
+      for (let m; at < toks.length && (m = ASSIGNMENT.exec(toks[at].word)); at++) env[m[1]] = toks[at].word.slice(m[0].length);
+    };
+    assignments();
+    if (toks[at]?.word === 'cross-env') {
+      at++;
+      assignments();
     }
-    if (!words.length) continue;
+    if (at === toks.length) continue;
+    const words = toks.slice(at).map((t) => t.word);
+    const ctx = { env, shell: inherited.shell || needsShell(part) };
+    const recurse = (d: string, script: string) => expandScript(files, d, script, depth + 1, ctx);
     const [cmd, ...args] = words;
     if (cmd === 'cd' && args[0]) {
       cwd = joinDir(cwd, args[0]);
@@ -96,14 +144,14 @@ export function expandScript(files: Files, dir: string, command: string, depth =
     }
     if (cmd === 'npx' || cmd === 'bunx' || ((cmd === 'pnpm' || cmd === 'yarn') && args[0] === 'exec') || (cmd === 'bun' && args[0] === 'x')) {
       const rest = (cmd === 'npx' || cmd === 'bunx' ? args : args.slice(1)).filter((a) => !/^(-y|--yes|--bun)$/.test(a));
-      leaves.push(...expandScript(files, cwd, rest.map(quote).join(' '), depth + 1));
+      leaves.push(...recurse(cwd, rest.map(quote).join(' ')));
       continue;
     }
     const run = npmRun(cmd, args);
     if (run) {
       const target = run.workspace !== undefined ? workspaceDir(files, cwd, run.workspace) : run.prefix ? joinDir(cwd, run.prefix) : cwd;
       const script = target === null ? undefined : readPackage(files, target)?.scripts[run.script];
-      if (script && target !== null) leaves.push(...expandScript(files, target, script, depth + 1));
+      if (script && target !== null) leaves.push(...recurse(target, script));
       continue;
     }
     if (cmd === 'concurrently') {
@@ -118,9 +166,9 @@ export function expandScript(files: Files, dir: string, command: string, depth =
           const name = arg.slice(arg.indexOf(':') + 1);
           const scripts = readPackage(files, cwd)?.scripts ?? {};
           for (const key of Object.keys(scripts).filter((k) => (name.endsWith('*') ? k.startsWith(name.slice(0, -1)) : k === name))) {
-            leaves.push(...expandScript(files, cwd, scripts[key], depth + 1));
+            leaves.push(...recurse(cwd, scripts[key]));
           }
-        } else leaves.push(...expandScript(files, cwd, arg, depth + 1));
+        } else leaves.push(...recurse(cwd, arg));
       }
       continue;
     }
@@ -128,11 +176,11 @@ export function expandScript(files: Files, dir: string, command: string, depth =
       const scripts = readPackage(files, cwd)?.scripts ?? {};
       for (const name of args.filter((a) => !a.startsWith('-'))) {
         const pattern = new RegExp(`^${name.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*?/g, '.*')}$`);
-        for (const key of Object.keys(scripts).filter((k) => pattern.test(k))) leaves.push(...expandScript(files, cwd, scripts[key], depth + 1));
+        for (const key of Object.keys(scripts).filter((s) => pattern.test(s))) leaves.push(...recurse(cwd, scripts[key]));
       }
       continue;
     }
-    leaves.push({ dir: cwd, words: [cmd, ...args], command: part.trim() });
+    leaves.push({ dir: cwd, words, command: part.slice(toks[at].start), ...ctx });
   }
   return leaves;
 }
@@ -212,15 +260,7 @@ export function runnerPositionals(cmd: string, args: string[]): string[] {
     if (a === 'watch' && positional.length === 0 && (cmd === 'tsx' || cmd === 'esno')) continue;
     // Flags that take a value. --watch names a path for nodemon and ts-node-dev; for the others it
     // is node's own switch.
-    if (/^(--watch-path|--exec|-e|--ext|--ignore|-i|--delay|--signal|-x|--tsconfig|-P|--project|--inspect-port)$/.test(a) && cmd !== 'node') {
-      i++;
-      continue;
-    }
-    if (/^(-w|--watch)$/.test(a) && /^(nodemon|ts-node-dev|node-dev)$/.test(cmd)) {
-      i++;
-      continue;
-    }
-    if (/^(-r|--require|--import|--loader|--env-file)$/.test(a)) {
+    if (cmd === 'node' ? NODE_VALUE_OPTS.test(a) : RUNNER_VALUE_OPTS.test(a) || (/^(-w|--watch)$/.test(a) && /^(nodemon|ts-node-dev|node-dev)$/.test(cmd))) {
       i++;
       continue;
     }
