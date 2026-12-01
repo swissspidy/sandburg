@@ -22,8 +22,8 @@ export interface HostInstall {
   lockfile: boolean;
   /**
    * How to start the app (null: Next.js' programmatic dev server): a file (`main`, project-relative)
-   * with arguments and the environment variables the dev script sets for it (`env`), or a dev script
-   * for the runtime's shell (`shell`).
+   * with arguments, node's options the dev script gives it (`execArgv`: `node -r dotenv/config …`) and
+   * the environment variables it sets for it (`env`), or a dev script for the runtime's shell (`shell`).
    */
   /** The bundle of files earlier runs of this install loaded (see index.ts), or null. */
   preload?: string | null;
@@ -52,7 +52,7 @@ export interface HostInstall {
   compileCache?: { key: string; bundle: string | null; token?: string } | null;
   /** Vite's server.proxy rules: WebSockets they send to a backend go to it directly. */
   proxy?: ProxyRule[];
-  start?: ({ main: string; argv: string[]; env?: Record<string, string> } | { bin: string; argv: string[]; env?: Record<string, string> } | { shell: string }) & { command: string; tsRunner: boolean } | null;
+  start?: ({ main: string; argv: string[]; env?: Record<string, string>; execArgv?: string[] } | { bin: string; argv: string[]; env?: Record<string, string> } | { shell: string }) & { command: string; tsRunner: boolean } | null;
   /** Install in the page (opt-in): what each package of the project needs (see npm/install.ts). */
   browserInstall?: BrowserInstallPart[];
   /** Where each local package (a workspace, a file: or link: dependency) appears in node_modules → its directory (local-packages.ts). */
@@ -330,6 +330,8 @@ export function createAdapter(): RuntimeAdapter {
         } else {
           main = `/app/${host.start.main}`;
           ({ execArgv, argv } = devCommandOptions(ctx.framework, host.start.command, host.start.argv));
+          // The runtime takes --conditions, --require and --import from them (worker.ts), as from NODE_OPTIONS.
+          execArgv = [...(host.start.execArgv ?? []), ...execArgv];
         }
         const assigned = 'env' in host.start && host.start.env ? Object.entries(host.start.env).map(([k, v]) => `${k}=${v} `).join('') : '';
         ctx.log('stdout', `starting: ${assigned}${host.start.command}`);

@@ -3,7 +3,7 @@
  * script, the packages of a project with client/ and server/ packages, and the plan for an install
  * in the page (ADR 0018). No Node.js imports: the demo site's generator page bundles it.
  */
-import { expandScript, frontendProxy, isTsRunner, runnerPositionals } from './scripts.ts';
+import { expandScript, frontendProxy, isTsRunner, nodeArgs, runnerPositionals } from './scripts.ts';
 import { extraDependencies } from './install-rules.ts';
 import { detectFramework } from '../../framework.ts';
 import type { Project } from '../../types.ts';
@@ -17,7 +17,7 @@ import { unsupportedDependency } from './spec-guard.ts';
  * package's CLI (vite, astro, …), following npm run / concurrently like a shell would, with the
  * environment variables its scripts set for it (`"serve": "PORT=4123 node server.js"`).
  */
-export function startCommand(project: Project): { file?: string; bin?: string; argv: string[]; command: string; tsRunner: boolean; env?: Record<string, string> } | null {
+export function startCommand(project: Project): { file?: string; bin?: string; argv: string[]; command: string; tsRunner: boolean; env?: Record<string, string>; execArgv?: string[] } | null {
   // A workspace package runs from its own directory, through the shell (devScript).
   if (project.app) return null;
   const scripts = project.packageJson?.scripts ?? {};
@@ -29,7 +29,10 @@ export function startCommand(project: Project): { file?: string; bin?: string; a
       const env = Object.keys(leaf.env).length ? { env: leaf.env } : {};
       if (/^(node|nodemon|tsx|ts-node|ts-node-dev|esno)$/.test(cmd)) {
         const positional = runnerPositionals(cmd, args);
-        if (positional[0]) return { file: positional[0].replace(/^\.\//, ''), argv: positional.slice(1), command: leaf.command, tsRunner: isTsRunner(leaf.command), ...env };
+        // node's own options (`node -r dotenv/config --conditions=development server.js`): the program's execArgv.
+        const options = cmd === 'node' ? nodeArgs(args).options : [];
+        const execArgv = options.length ? { execArgv: options } : {};
+        if (positional[0]) return { file: positional[0].replace(/^\.\//, ''), argv: positional.slice(1), command: leaf.command, tsRunner: isTsRunner(leaf.command), ...env, ...execArgv };
       } else if (/^[a-z@][\w@/.-]*$/i.test(cmd) && !/^(npm|npx|yarn|pnpm|bun|cd|echo|rm|cp|mkdir|concurrently|cross-env|env|exec)$/.test(cmd)) {
         return { bin: cmd, argv: args, command: leaf.command, tsRunner: false, ...env };
       }
@@ -168,7 +171,7 @@ export function browserInstall(project: Project): HostInstall {
     const script = devScript(project);
     if (cmd && (!script || isSimple(project, script))) {
       const linked = cmd.bin ? linkedBin(project, plan, cmd.bin) : null;
-      const env = cmd.env ? { env: cmd.env } : {};
+      const env = { ...(cmd.env ? { env: cmd.env } : {}), ...(cmd.execArgv ? { execArgv: cmd.execArgv } : {}) };
       start = cmd.bin && !linked ? { bin: cmd.bin, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner, ...env } : { main: linked ?? cmd.file!, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner, ...env };
     }
     else if (script) start = { shell: script, command: script, tsRunner: false };

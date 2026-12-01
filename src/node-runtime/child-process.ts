@@ -112,11 +112,24 @@ function parseNodeArgs(argv: string[]): NodeCommand {
   return { execArgv, version, script: argv[i] ?? null, evalCode: null, args: argv.slice(i + 1) };
 }
 
+/** The script `--run x` (`--run=x`) among node's options names, or null. */
+function runScriptName(execArgv: string[]): string | null {
+  let name: string | null = null;
+  for (let i = 0; i < execArgv.length; i++) {
+    if (execArgv[i] === '--run') name = execArgv[++i] ?? null;
+    else if (execArgv[i].startsWith('--run=')) name = execArgv[i].slice('--run='.length);
+    else if (NODE_VALUE_FLAGS.has(execArgv[i])) i++;
+  }
+  return name || null;
+}
+
 /** --conditions, --require/--import and --unhandled-rejections from node's options (and NODE_OPTIONS). */
 export function nodeOptions(execArgv: string[], env: Record<string, string>) {
   const all = [...splitCommand(env.NODE_OPTIONS ?? ''), ...execArgv];
   const conditions: string[] = [];
-  const preload: string[] = [];
+  // Node loads every --require before any --import.
+  const requires: string[] = [];
+  const imports: string[] = [];
   let unhandledRejections: UnhandledRejections = 'throw';
   /** The options without a value it was given (--no-warnings, --trace-deprecation, …). */
   const flags: string[] = [];
@@ -126,14 +139,15 @@ export function nodeOptions(execArgv: string[], env: Record<string, string>) {
     const [flag, inline] = a.startsWith('--') && eq > 0 ? [a.slice(0, eq), a.slice(eq + 1)] : a.startsWith('-C') && a.length > 2 ? ['-C', a.slice(2)] : [a, undefined];
     const value = () => inline ?? all[++i];
     if (flag === '-C' || flag === '--conditions') conditions.push(value());
-    else if (flag === '-r' || flag === '--require' || flag === '--import') preload.push(value());
+    else if (flag === '-r' || flag === '--require') requires.push(value());
+    else if (flag === '--import') imports.push(value());
     else if (flag === '--unhandled-rejections') {
       const mode = value() as UnhandledRejections;
       if (UNHANDLED_REJECTIONS.includes(mode)) unhandledRejections = mode;
     } else if (NODE_VALUE_FLAGS.has(flag) && inline === undefined) i++;
     else if (flag.startsWith('--') && inline === undefined) flags.push(flag);
   }
-  return { conditions, preload, unhandledRejections, flags };
+  return { conditions, preload: [...requires, ...imports], unhandledRejections, flags };
 }
 
 export interface ChildProcessHost extends ThreadHost {
@@ -197,6 +211,10 @@ export function createChildProcess(host: ChildProcessHost) {
       cmd.evalCode = stdin;
       cmd.script = null;
     }
+    // `node --run x [-- args]`: the package's script, which the shell runs as npm run does (with its pre
+    // and post scripts, which node --run skips).
+    const run = cmd.evalCode === null ? runScriptName(cmd.execArgv) : null;
+    if (run) return { ...common, kind: 'shell', script: ['npm', 'run', run, '--', ...(cmd.script ? [cmd.script, ...cmd.args] : [])].map(shellQuote).join(' ') };
     if (!cmd.script && cmd.evalCode === null) return { ...common, kind: 'fail', command: `${argv[0]} (without a script: the REPL)` };
 
     const execArgv = [...(forkIpc ? (options.execArgv ?? []) : []), ...cmd.execArgv];

@@ -152,7 +152,13 @@ export function expandScript(files: Files, dir: string, command: string, depth =
       leaves.push(...recurse(cwd, rest.map(quote).join(' ')));
       continue;
     }
-    const run = npmRun(cmd, args) ?? nodeRun(cmd, args);
+    const viaNode = nodeRun(cmd, args);
+    if (viaNode) {
+      const script = readPackage(files, cwd)?.scripts[viaNode.script];
+      if (script) leaves.push(...recurse(cwd, [script, ...viaNode.args.map(quote)].join(' ')));
+      continue;
+    }
+    const run = npmRun(cmd, args);
     if (run) {
       const target = run.workspace !== undefined ? workspaceDir(files, cwd, run.workspace) : run.prefix ? joinDir(cwd, run.prefix) : cwd;
       const script = target === null ? undefined : readPackage(files, target)?.scripts[run.script];
@@ -221,13 +227,39 @@ function npmRun(cmd: string, args: string[]): { script: string; prefix?: string;
   return null;
 }
 
-/** `node --run x` (`--run=x`): the package's script x, as npm run runs it. */
-function nodeRun(cmd: string, args: string[]): { script: string; prefix?: string; workspace?: string } | null {
+/**
+ * `node --run x [-- args]` (`--run=x`): the package's script x with the arguments, as npm run runs
+ * it. Only among node's own options: `node server.js --run fast` runs server.js, `node -e …` its code.
+ */
+function nodeRun(cmd: string, args: string[]): { script: string; args: string[] } | null {
   if (cmd !== 'node') return null;
-  const at = args.findIndex((a) => a === '--run' || a.startsWith('--run='));
-  if (at === -1) return null;
-  const script = args[at] === '--run' ? args[at + 1] : args[at].slice('--run='.length);
-  return script ? { script } : null;
+  const { options, rest } = nodeArgs(args);
+  let script: string | undefined;
+  for (let i = 0; i < options.length; i++) {
+    const a = options[i];
+    if (/^(-e|--eval|-p|--print)$/.test(a) || /^--(eval|print)=/.test(a)) return null;
+    if (a === '--run') script = options[++i];
+    else if (a.startsWith('--run=')) script = a.slice('--run='.length);
+    else if (NODE_VALUE_FLAGS.has(a)) i++;
+  }
+  return script ? { script, args: rest } : null;
+}
+
+/** `node [options] [--] [entry args…]`: node's own options (with their values), and what follows them. */
+export function nodeArgs(args: string[]): { options: string[]; rest: string[] } {
+  const options: string[] = [];
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') {
+      i++;
+      break;
+    }
+    if (!a.startsWith('-') || a === '-') break;
+    options.push(a);
+    if (NODE_VALUE_FLAGS.has(a) && i + 1 < args.length) options.push(args[++i]);
+  }
+  return { options, rest: args.slice(i) };
 }
 
 /** A workspace package's directory, by name or by path (from `cwd`), or null if the project has none such. */
@@ -268,6 +300,8 @@ export function isTsRunner(command: string): boolean {
  * entry file, then the program's own arguments (`node -r dotenv/config server.js 3000` → server.js, 3000).
  */
 export function runnerPositionals(cmd: string, args: string[]): string[] {
+  // node's options end at its entry: what follows is the program's (`node server.js --port 3000`).
+  if (cmd === 'node') return nodeArgs(args).rest;
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];

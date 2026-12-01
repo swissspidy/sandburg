@@ -307,6 +307,20 @@ test('the program a dev script starts directly takes --conditions and --require 
   assert.equal(out.stdout.trim(), 'development 1 []');
 });
 
+test("node's --require and --import load every --require first, as in Node; node --run in a child runs the package's script", async () => {
+  const files = {
+    'r.cjs': "console.log('req');",
+    'i.mjs': "console.log('imp');",
+    'main.js': `console.log('main');
+      require('child_process').exec('node --run hello -- one "two words"', (err, stdout) => { console.log(stdout.trim(), err && err.code); process.exit(0); });`,
+    'echo.js': "console.log('hello ' + process.argv.slice(2).join('|'));",
+    'package.json': JSON.stringify({ scripts: { hello: 'node echo.js' } }),
+  };
+  const out = await h.run(files, '/app/main.js', [], ['--import', './i.mjs', '-r', './r.cjs']);
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.equal(out.stdout.trim(), 'req\nimp\nmain\nhello one|two words null');
+});
+
 test('worker_threads: workerData, messages, a shared file system, SharedArrayBuffer + Atomics, exit codes', async () => {
   const out = await h.run(
     {

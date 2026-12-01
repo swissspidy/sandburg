@@ -123,6 +123,10 @@ test('node --run, env and exec start what they name', () => {
   assert.deepEqual(startOf({ dev: 'node --run serve', serve: 'node server.js' }), direct());
   assert.deepEqual(startOf({ dev: 'env PORT=4123 node server.js' }), direct({ PORT: '4123' }));
   assert.deepEqual(startOf({ dev: 'PORT=1 exec node server.js' }), direct({ PORT: '1' }));
+  assert.deepEqual(startOf({ dev: 'node --run serve -- --x', serve: 'node server.js' }), { ...direct(), argv: ['--x'], command: 'node server.js --x' });
+  // --run is node's only before its entry, and not with -e.
+  assert.deepEqual(startOf({ dev: 'node server.js --run fast' }), { ...direct(), argv: ['--run', 'fast'], command: 'node server.js --run fast' });
+  assert.deepEqual(expandScript({}, '', 'node -e "x" --run fast').map((l) => l.command), ['node -e "x" --run fast']);
   // With options, they are the shell's.
   assert.deepEqual(startOf({ dev: 'env -u HOME node server.js' }), { shell: 'env -u HOME node server.js', command: 'env -u HOME node server.js', tsRunner: false });
 });
@@ -135,6 +139,11 @@ test('a direct start keeps the environment variables its scripts set, in a scrip
   assert.deepEqual(startOf({ dev: 'GREETING="hi there" MODE=a npm run serve', serve: 'MODE=b node server.js' }), direct({ GREETING: 'hi there', MODE: 'b' }));
   assert.deepEqual(startOf({ dev: 'PORT=4000 node server.js' }), direct({ PORT: '4000' }));
   assert.deepEqual(startOf({ dev: 'node server.js' }), { main: 'server.js', argv: [], command: 'node server.js', tsRunner: false });
+});
+
+test("a direct start keeps node's own options (the runtime takes --require, --import and --conditions from them), and the program's after its entry", () => {
+  const dev = 'node -r dotenv/config --conditions=development server.js --port 3000';
+  assert.deepEqual(startOf({ dev }), { main: 'server.js', argv: ['--port', '3000'], command: dev, tsRunner: false, execArgv: ['-r', 'dotenv/config', '--conditions=development'] });
 });
 
 test('expansions, escapes, pipes and redirections, in the dev script or one it runs, go to the shell', () => {
