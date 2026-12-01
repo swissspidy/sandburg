@@ -76,3 +76,60 @@ test("the project's files read are recorded once tracked (not node_modules, nor 
   assert.equal(installedFrom(vfs, '/app', 'zod', 'src/main.ts'), false);
   assert.equal(installedFrom(vfs, '/app', 'dayjs', 'src/main.ts'), false);
 });
+
+test('rename as rename(2): not into itself, not over a non-empty directory or across kinds; a directory replaces an empty one', () => {
+  const vfs = new Vfs(() => new Uint8Array());
+  const bytes = new TextEncoder().encode('x');
+  vfs.mkdir('/app/src/sub', true);
+  vfs.write('/app/src/sub/a', bytes);
+  vfs.mkdir('/app/full', true);
+  vfs.write('/app/full/b', bytes);
+  vfs.write('/app/file', bytes);
+  vfs.mkdir('/app/empty');
+  const code = (fn: () => void) => {
+    try {
+      fn();
+      return 'ok';
+    } catch (e) {
+      return (e as { code: string }).code;
+    }
+  };
+  assert.equal(code(() => vfs.rename('/app/src', '/app/src/sub/deeper')), 'EINVAL');
+  assert.deepEqual(vfs.readdir('/app/src/sub'), ['a'], 'nothing moved or removed');
+  assert.equal(code(() => vfs.rename('/app/src', '/app/full')), 'ENOTEMPTY');
+  assert.deepEqual(vfs.readdir('/app/full'), ['b'], 'not merged');
+  assert.equal(code(() => vfs.rename('/app/src', '/app/file')), 'ENOTDIR');
+  assert.equal(code(() => vfs.rename('/app/file', '/app/full')), 'EISDIR');
+  assert.equal(code(() => vfs.rename('/app/missing', '/app/missing')), 'ENOENT');
+  assert.equal(code(() => vfs.rename('/app/src', '/app/empty')), 'ok');
+  assert.deepEqual(vfs.readdir('/app/empty/sub'), ['a']);
+  assert.equal(vfs.exists('/app/src'), false);
+});
+
+test("a path's listeners hear of its entries' changes, and with recursive of all below it", () => {
+  const vfs = new Vfs(() => new Uint8Array());
+  const bytes = new TextEncoder().encode('x');
+  vfs.mkdir('/app/w/deep', true);
+  const heard: string[] = [];
+  const offs = [
+    vfs.watchPath('/app/w', false, (e, p) => heard.push(`w ${e} ${p}`)),
+    vfs.watchPath('/app', true, (e, p) => heard.push(`app* ${e} ${p}`)),
+    vfs.watchPath('/app/w/top', false, (e, p) => heard.push(`top ${e} ${p}`)),
+  ];
+  vfs.write('/app/w/deep/nested', bytes);
+  vfs.write('/app/w/top', bytes);
+  vfs.write('/app/w/top', bytes);
+  assert.deepEqual(heard, [
+    'app* rename /app/w/deep/nested',
+    'top rename /app/w/top',
+    'w rename /app/w/top',
+    'app* rename /app/w/top',
+    'top change /app/w/top',
+    'w change /app/w/top',
+    'app* change /app/w/top',
+  ]);
+  for (const off of offs) off();
+  heard.length = 0;
+  vfs.write('/app/w/top', bytes);
+  assert.deepEqual(heard, []);
+});
