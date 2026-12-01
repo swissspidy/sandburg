@@ -492,3 +492,15 @@ test("what the source check found classifies a ready phase that timed out, and o
     assert.deepEqual([withFindings?.class, withFindings?.rule], [without?.class, without?.rule], what);
   }
 });
+
+test("a SvelteKit app without src/app.html is an app bug that says so, not an undeclared import of __SERVER__", () => {
+  const runtimeOutput = [
+    '[runtime:stderr] src/app.html does not exist',
+    "[runtime:stderr] 5:31:11 PM [vite] (ssr) Error when evaluating SSR module /node_modules/@sveltejs/kit/src/runtime/server/index.js: Cannot find module '__SERVER__/internal.js' imported from '/app/node_modules/@sveltejs/kit/src/runtime/server/index.js'",
+  ];
+  const f = classify(input({ checks: [{ ...failedCheck, id: 'server-error', kind: 'console' }], runtimeOutput, declaredDependencies: ['@sveltejs/kit'] }));
+  assert.deepEqual([f?.class, f?.rule, f?.message], ['app-bug', 'missing-app-template', 'src/app.html is missing: SvelteKit renders every page into it']);
+  // Without SvelteKit's own line, still never a package named "__SERVER__".
+  const g = classify(input({ checks: [failedCheck], runtimeOutput: runtimeOutput.slice(1), declaredDependencies: ['@sveltejs/kit'] }));
+  assert.notEqual(g?.rule, 'undeclared-import');
+});
