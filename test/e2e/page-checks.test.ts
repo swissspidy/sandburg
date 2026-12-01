@@ -75,11 +75,15 @@ export default {
     await app.getByRole('button', { name: /count is/ }).click();
     await app.reload();
     await expect(app.getByRole('button', { name: /count is/ })).toHaveText('count is 0');
+    await expect(app.getByRole('button', { name: /count is/ })).toHaveText(/COUNT IS 0/, { ignoreCase: true });
     let n = 0;
     await expect.poll(() => ++n, { timeout: 2000 }).toBeGreaterThan(3);
   },
   'a failing assertion': async ({ app, expect }) => {
     await expect(app.getByRole('button', { name: /count is/ })).toHaveText('count is 9', { timeout: 300 });
+  },
+  'a negated pattern that keeps matching': async ({ app, expect }) => {
+    await expect(app.getByRole('button', { name: /count is/ })).not.toHaveText(/count is/g, { timeout: 500 });
   },
   'an element that never comes': async ({ app }) => {
     await app.getByRole('button', { name: 'Delete' }).click({ timeout: 300 });
@@ -105,6 +109,8 @@ export default {
   assert.match(c['a failing assertion'].message!, /expect\(locator\)\.toHaveText\(expected\) failed/);
   assert.match(c['a failing assertion'].message!, /Locator: getByRole\('button', \{ name: \/count is\/ \}\)/);
   assert.match(c['a failing assertion'].message!, /Expected string: "count is 9"\nReceived: "count is 0"/);
+  assert.equal(c['a negated pattern that keeps matching'].status, 'failed', 'a /g pattern matches on every poll');
+  assert.match(c['a negated pattern that keeps matching'].message!, /expect\(locator\)\.not\.toHaveText\(expected\) failed/);
   assert.equal(c['an element that never comes'].status, 'failed');
   assert.match(c['an element that never comes'].message!, /locator\.click: Timeout 300ms exceeded/);
   assert.equal(c['two elements where one is meant'].status, 'error');
