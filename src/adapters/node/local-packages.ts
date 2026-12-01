@@ -23,6 +23,7 @@ import { isPackageName, parseRegistrySpec, unsupportedDependency } from './spec-
 import { extraGitHosts, looksLikeGit, parseGitSpec } from './git-spec.ts';
 import { lockPins } from './lockfile-pins.ts';
 import { workspaceDirs } from '../../workspaces.ts';
+import { parsePackageJson } from '../../framework.ts';
 import type { FileTree, PackageJson } from '../../types.ts';
 
 /** What npm installs in one place. */
@@ -109,7 +110,7 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
     const text = files[dir ? `${dir}/package.json` : 'package.json'];
     if (typeof text !== 'string') return null;
     try {
-      const parsed = JSON.parse(text) as unknown;
+      const parsed = parsePackageJson<unknown>(text);
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as PackageJson) : null;
     } catch {
       return null;

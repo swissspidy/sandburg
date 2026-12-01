@@ -20,6 +20,7 @@ import { createHash } from 'node:crypto';
 import type { FileTree, Project } from '../../types.ts';
 import { projectFromFiles } from '../../project.ts';
 import { hashFiles } from '../../store.ts';
+import { parsePackageJson } from '../../framework.ts';
 
 export const VITE_SEED_DIRS = ['node_modules/.vite/deps'];
 export const VITE_SEED_WAIT = ['node_modules/.vite/deps/_metadata.json'];
@@ -83,7 +84,7 @@ function importedPackages(files: FileTree): string[] {
 
 function safeDeps(pkg: string): Record<string, string> {
   try {
-    const p = JSON.parse(pkg) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+    const p = parsePackageJson(pkg);
     return { ...p.dependencies, ...p.devDependencies };
   } catch {
     return {};
@@ -141,7 +142,7 @@ function settingsFiles(files: FileTree): FileTree {
 function normalizedPackageJson(content: FileTree[string]): FileTree[string] {
   if (typeof content !== 'string') return content;
   try {
-    const { name: _n, version: _v, description: _d, private: _p, author: _a, license: _l, ...rest } = JSON.parse(content) as Record<string, unknown>;
+    const { name: _n, version: _v, description: _d, private: _p, author: _a, license: _l, ...rest } = parsePackageJson<Record<string, unknown>>(content);
     return JSON.stringify(rest);
   } catch {
     return content;

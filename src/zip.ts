@@ -4,7 +4,7 @@
  * (what every common zip tool writes); rejects encryption, zip64 and paths
  * that escape the project root.
  */
-import { inflateRawSync } from 'node:zlib';
+import { crc32, inflateRawSync } from 'node:zlib';
 
 export interface ZipEntry {
   path: string;
@@ -24,6 +24,7 @@ export function readZip(buf: Buffer): ZipEntry[] {
   if (cdOffset === 0xffffffff || count === 0xffff) throw new Error('zip64 archives are not supported');
 
   const entries: ZipEntry[] = [];
+  const seen = new Set<string>();
   let total = 0;
   let p = cdOffset;
   for (let i = 0; i < count; i++) {
@@ -36,14 +37,21 @@ export function readZip(buf: Buffer): ZipEntry[] {
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
     const localOffset = buf.readUInt32LE(p + 42);
-    const name = buf.toString(flags & 0x800 ? 'utf8' : 'latin1', p + 46, p + 46 + nameLen);
+    const rawName = buf.subarray(p + 46, p + 46 + nameLen);
+    // Windows PowerShell 5.1's Compress-Archive separates with backslashes.
+    const spelled = entryName(rawName, flags, buf.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen)).replace(/\\/g, '/');
     p += 46 + nameLen + extraLen + commentLen;
 
-    if (name.endsWith('/')) continue; // directory
-    if (name.startsWith('/') || /^[a-z]:/i.test(name) || name.replace(/\\/g, '/').split('/').includes('..')) {
-      throw new Error(`zip entry path escapes project root: ${name}`);
+    if (spelled.endsWith('/')) continue; // directory
+    if (spelled.startsWith('/') || /^[a-z]:/i.test(spelled) || spelled.split('/').includes('..')) {
+      throw new Error(`zip entry path escapes project root: ${spelled}`);
     }
+    // One spelling per file: `a/./b.js` and `a//b.js` are `a/b.js`, so they count as duplicates of it.
+    const name = spelled.split('/').filter((part) => part !== '' && part !== '.').join('/');
     if (flags & 0x1) throw new Error(`encrypted zip entries are not supported: ${name}`);
+    // Two entries for one file (`a/b.js` and `a\\b.js`): which one is the app's is not for the reader to guess.
+    if (seen.has(name)) throw new Error(`zip has two entries for ${name}`);
+    seen.add(name);
     total += size;
     if (total > MAX_TOTAL_BYTES) throw new Error('zip expands beyond 256 MB');
 
@@ -58,6 +66,30 @@ export function readZip(buf: Buffer): ZipEntry[] {
     entries.push({ path: name, data });
   }
   return entries;
+}
+
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * An entry's name: UTF-8 when its flags say so (bit 11), or its Info-ZIP Unicode Path field (0x7075)
+ * for these very bytes gives one, or its bytes are valid UTF-8, as Info-ZIP (Linux and macOS `zip`)
+ * writes names without the flag; Latin-1 otherwise.
+ */
+function entryName(raw: Buffer, flags: number, extra: Buffer): string {
+  if (flags & 0x800) return raw.toString('utf8');
+  for (let i = 0; i + 4 <= extra.length; ) {
+    const id = extra.readUInt16LE(i);
+    const len = extra.readUInt16LE(i + 2);
+    if (id === 0x7075 && len >= 5 && i + 4 + len <= extra.length && extra[i + 4] === 1 && extra.readUInt32LE(i + 5) === crc32(raw)) {
+      return extra.toString('utf8', i + 9, i + 4 + len);
+    }
+    i += 4 + len;
+  }
+  try {
+    return utf8.decode(raw);
+  } catch {
+    return raw.toString('latin1');
+  }
 }
 
 function findEndOfCentralDirectory(buf: Buffer): number {

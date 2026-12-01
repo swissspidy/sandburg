@@ -1,0 +1,5 @@
+---
+'sandburg': patch
+---
+
+Projects load as they were written on any OS. A package.json saved with a byte order mark (Windows editors), the project's or a workspace package's, is read: the framework is detected, the install plan links the package instead of failing with EJSONPARSE, and its scripts and bins are found. A directory leaves out every framework's build directory (`.angular`, `.svelte-kit`, `.nuxt`, `.output`, `.astro`, `.vinxi`, as `.next` already was), `.vercel`, `.netlify`, `.parcel-cache`, a root `coverage/` and the OS's `.DS_Store`, `Thumbs.db` and `desktop.ini`: a large Angular cache file no longer fails the load with "file too large", and those directories no longer count toward the snapshot id. A zip from Linux's `zip -r` keeps its UTF-8 file names (they are no longer garbled), a zip from Windows PowerShell's `Compress-Archive` (backslash separators) and one with a stray `.DS_Store` beside the app's folder have that folder stripped, so package.json lands at the root. A zip with two entries for the same file is rejected rather than one of them being picked.

@@ -18,7 +18,7 @@
  */
 import type { HostApi, RpcResult } from '../host/types.ts';
 import type { FileTree, InstallReport, PackageJson } from '../types.ts';
-import { detectFramework } from '../framework.ts';
+import { detectFramework, parsePackageJson } from '../framework.ts';
 import { pageInstall } from '../adapters/node/plan.ts';
 import { GIT_DIR, GIT_FILE, withGitDependencies, type GitFetcher } from '../adapters/node/git-tree.ts';
 import { isolationFailure } from './isolation.js';
@@ -139,7 +139,7 @@ export interface StartedProject {
  */
 export async function startProject(host: HostApi, files: FileTree, options: EmbedOptions = {}): Promise<StartedProject> {
   const { app } = resolveOptions(options);
-  const packageJson: PackageJson | null = typeof files['package.json'] === 'string' ? (JSON.parse(files['package.json']) as PackageJson) : null;
+  const packageJson: PackageJson | null = typeof files['package.json'] === 'string' ? parsePackageJson(files['package.json']) : null;
   const framework = detectFramework(files, packageJson);
   // Its git dependencies' files, from the embedder's fetcher, where the install plan looks for them.
   if (options.git) files = await withGitDependencies(files, packageJson, options.git);
