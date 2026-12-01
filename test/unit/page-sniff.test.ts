@@ -62,10 +62,11 @@ test("the head of an answer to pagePort's probe: the page, an API's, or the body
 
 
 test('a body sent as text/html is the page if it has markup, not if it is only text (#199)', () => {
-  for (const body of ['<!doctype html><html>', '<h1>the page</h1>', '\n<div id="root"></div>', 'Hello <b>world</b>', '<!-- app -->', '</p>']) assert.equal(sniffMarkup(enc(body)), true, body);
+  for (const body of ['<!doctype html><html>', '<h1>the page</h1>', '\n<div id="root"></div>', 'Hello <b>world</b>', '<!-- app -->', '</p>', '<input value="<">', "<a title='a > b'>x</a>"]) assert.equal(sniffMarkup(enc(body)), true, body);
   // Express's res.send('API server running (run npm run build to serve frontend).')
   for (const body of ['API server running (run npm run build to serve frontend).', 'a < b', 'API ready: a<b', 'x<y and', '<h1', '']) assert.equal(sniffMarkup(enc(body)), null, body);
   assert.equal(sniffMarkup(enc('<h1')), null, 'a tag split across chunks waits for its end');
+  assert.equal(sniffMarkup(enc('<input value="<')), null, 'as does one split inside a quoted value');
   assert.equal(sniffMarkup(enc('<h1 class="x">')), true);
   assert.equal(sniffMarkup(enc('x'.repeat(512))), false, 'no markup, up to the limit');
 });

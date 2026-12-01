@@ -174,8 +174,9 @@ export function looksLikeHtml(bytes: Uint8Array): boolean {
  */
 export function sniffMarkup(bytes: Uint8Array): boolean | null {
   const head = new TextDecoder().decode(bytes.subarray(0, SNIFF_BYTES));
-  // A whole start or end tag, a doctype or a comment: not a lone `<` in text (`a<b`).
-  if (/<!--|<!doctype\s|<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i.test(head)) return true;
+  // A whole start or end tag, a doctype or a comment: not a lone `<` in text (`a<b`). A quoted
+  // attribute value may hold `<` or `>` (`<input value="<">`).
+  if (/<!--|<!doctype\s|<\/?[a-z][a-z0-9-]*(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>/i.test(head)) return true;
   return bytes.length >= SNIFF_BYTES ? false : null;
 }
 
