@@ -120,17 +120,16 @@ export function assertRegistryManifest(manifest: { dependencies?: Record<string,
  * (npm_config_registry) and `configured`, the registries of npm's own configuration (the host passes
  * package-store.ts' npmConfig: a mirror or a scope's registry in the user's .npmrc). A lockfile's
  * `resolved` tarball URLs point at the registry that produced them; anything else is another host
- * the install would reach.
+ * the install would reach. Each is its base URL without a trailing slash (a mirror's may have a
+ * path), from which a package's tarball URL is told (canonicalTarballs).
  */
 export function registryOrigins(configured: string[] = []): Set<string> {
   const out = new Set<string>(['https://registry.npmjs.org']);
   for (const reg of [process.env.npm_config_registry, ...configured]) {
     if (!reg) continue;
-    try {
-      out.add(new URL(reg).origin);
-    } catch {
-      // not a URL: the others stand
-    }
+    const url = URL.parse(reg);
+    // Not a URL: the others stand.
+    if (url) out.add(`${url.origin}${url.pathname}`.replace(/\/+$/, ''));
   }
   return out;
 }
@@ -143,19 +142,58 @@ function nonRegistryVersion(value: string): boolean {
 }
 
 /** A `resolved` string that points anywhere but an allowed registry origin (another host, or a non-URL such as git+…/file:). */
-function resolvedOffRegistry(value: string, origins: Set<string>): boolean {
+function resolvedOffRegistry(value: string, registries: Set<string>): boolean {
   const url = URL.parse(value);
-  return !url || !origins.has(url.origin);
+  return !url || ![...registries].some((reg) => URL.parse(reg)?.origin === url.origin);
+}
+
+/**
+ * The tarball URLs the allowed registries give `name@version` (`<registry>/@scope/pkg/-/pkg-1.0.0.tgz`),
+ * as npm writes them in `resolved`. A lockfile could name any tarball on the registry for any entry,
+ * and integrity only says the tarball is the one named: `node_modules/ms` resolved to is-number's
+ * tarball (with its integrity) would install is-number as ms. So a registry `resolved` must be the
+ * tarball of the package at that location.
+ */
+function canonicalTarballs(name: string, version: string, registries: Set<string>): string[] {
+  const base = name.slice(name.lastIndexOf('/') + 1);
+  return [...registries].map((reg) => `${reg}/${name}/-/${base}-${version}.tgz`);
+}
+
+/** Whether `resolved` is one of `expected`, read as URLs (an explicit default port or a host's case aside), with no query or fragment. */
+function isTarball(resolved: string, expected: string[]): boolean {
+  const url = URL.parse(resolved);
+  if (!url || url.search || url.hash) return false;
+  return expected.some((e) => URL.parse(e)?.href === url.href);
+}
+
+/** A semver version (what a registry tarball is named by): no path characters, so no `..` either. */
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/** Refuses entry `at`'s registry `resolved` unless it is the tarball of `name@version`. */
+function checkTarball(at: string, resolved: string, name: string | null, version: unknown, registries: Set<string>): void {
+  if (name === null || !isPackageName(name)) throw new UnsupportedDependencyError(`${at}: the lockfile resolves it to ${resolved}, but names no package for it, so the tarball cannot be checked`);
+  if (typeof version !== 'string' || !VERSION.test(version)) throw new UnsupportedDependencyError(`${at}: the lockfile resolves ${name} to ${resolved}, but gives no version for it (${JSON.stringify(version ?? null)}), so the tarball cannot be checked`);
+  const expected = canonicalTarballs(name, version, registries);
+  if (!isTarball(resolved, expected)) {
+    const others = expected.length > 1 ? ', or the same path on another allowed registry' : '';
+    throw new UnsupportedDependencyError(`${at}: the lockfile resolves ${name}@${version} to ${resolved}, which is not that package's tarball (expected ${expected[0]}${others})`);
+  }
+}
+
+/** The package at a `packages` location (`node_modules/a/node_modules/@s/b` → `@s/b`), or null for one outside node_modules. */
+function nameAt(loc: string): string | null {
+  const i = loc.lastIndexOf('node_modules/');
+  return i === -1 ? null : loc.slice(i + 'node_modules/'.length);
 }
 
 /**
  * Refuses a lockfile that installs anything but registry packages: a `link` entry, a package whose
- * `resolved` is not a tarball on an allowed registry origin, or a git/file/path `version` or `from`.
- * npm would clone, fetch or prepare such an entry during the install the store falls back to (and
- * `npm cache add` of an off-registry `resolved` fetches that host). Used for the project's own
- * lockfile and, after resolution, for the tree npm resolved (its transitive dependencies).
+ * `resolved` is not its own tarball on an allowed registry (canonicalTarballs), or a git/file/path
+ * `version` or `from`. npm would clone, fetch or prepare such an entry during the install the store
+ * falls back to (and `npm cache add` of an off-registry `resolved` fetches that host). Used for the
+ * project's own lockfile and, after resolution, for the tree npm resolved (its transitive dependencies).
  */
-export function assertRegistryLockfile(lockText: string, origins: Set<string> = registryOrigins()): void {
+export function assertRegistryLockfile(lockText: string, registries: Set<string> = registryOrigins()): void {
   let lock: unknown;
   try {
     lock = JSON.parse(lockText);
@@ -168,11 +206,13 @@ export function assertRegistryLockfile(lockText: string, origins: Set<string> = 
   // npm lockfile v2/v3: the `packages` map (keyed by location).
   for (const [loc, entry] of Object.entries(l.packages ?? {})) {
     if (!entry || typeof entry !== 'object') continue;
-    const e = entry as { link?: unknown; resolved?: unknown; version?: unknown } & Record<string, unknown>;
+    const e = entry as { link?: unknown; resolved?: unknown; version?: unknown; name?: unknown } & Record<string, unknown>;
     const at = loc || '<root>';
     if (e.link === true) reject(at, 'link:');
-    if (typeof e.resolved === 'string' && e.resolved !== '' && resolvedOffRegistry(e.resolved, origins)) reject(at, e.resolved);
+    if (typeof e.resolved === 'string' && e.resolved !== '' && resolvedOffRegistry(e.resolved, registries)) reject(at, e.resolved);
     if (typeof e.version === 'string' && nonRegistryVersion(e.version)) reject(at, e.version);
+    // An alias's entry (`node_modules/foo`, an `npm:ms@…` dependency) names its package; any other's is its location's.
+    if (typeof e.resolved === 'string' && e.resolved !== '') checkTarball(at, e.resolved, typeof e.name === 'string' ? e.name : nameAt(loc), e.version, registries);
     // The dependency ranges each package declares: a git, directory or URL spec here is a transitive
     // non-registry dependency (npm may leave it as an empty node the full install would then fetch).
     for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
@@ -189,9 +229,14 @@ export function assertRegistryLockfile(lockText: string, origins: Set<string> = 
       if (!entry || typeof entry !== 'object') continue;
       const e = entry as { resolved?: unknown; version?: unknown; from?: unknown; dependencies?: Record<string, unknown> };
       const at = path ? `${path}/${name}` : name;
-      if (typeof e.resolved === 'string' && e.resolved !== '' && resolvedOffRegistry(e.resolved, origins)) reject(at, e.resolved);
+      if (typeof e.resolved === 'string' && e.resolved !== '' && resolvedOffRegistry(e.resolved, registries)) reject(at, e.resolved);
       for (const value of [e.version, e.from]) {
         if (typeof value === 'string' && value !== '' && nonRegistryVersion(value)) reject(at, value);
+      }
+      if (typeof e.resolved === 'string' && e.resolved !== '') {
+        // An alias's version is the package it names, at its version: `npm:ms@2.1.3`.
+        const alias = typeof e.version === 'string' ? /^npm:((?:@[^/@]+\/)?[^@/]+)@(.+)$/.exec(e.version) : null;
+        checkTarball(at, e.resolved, alias ? alias[1] : name, alias ? alias[2] : e.version, registries);
       }
       walk(e.dependencies, at);
     }

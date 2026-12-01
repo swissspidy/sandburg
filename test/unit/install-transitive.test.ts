@@ -84,7 +84,7 @@ test('registryOrigins and assertRegistryLockfile reject a resolved URL on anothe
   const env = process.env.npm_config_registry;
   try {
     delete process.env.npm_config_registry;
-    const lock = (resolved: string) => JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/x': { version: '1.0.0', resolved, integrity: 'sha512-x' } } });
+    const lock = (resolved: string, loc = 'node_modules/x') => JSON.stringify({ lockfileVersion: 3, packages: { [loc]: { version: '1.0.0', resolved, integrity: 'sha512-x' } } });
     assert.doesNotThrow(() => assertRegistryLockfile(lock('https://registry.npmjs.org/x/-/x-1.0.0.tgz')));
     assert.throws(() => assertRegistryLockfile(lock('https://evil.example/x.tgz')), UnsupportedDependencyError);
     process.env.npm_config_registry = 'http://127.0.0.1:4873/';
@@ -94,7 +94,9 @@ test('registryOrigins and assertRegistryLockfile reject a resolved URL on anothe
     // The registries of npm's configuration (a mirror, a scope's registry in the user's .npmrc) are allowed too.
     const configured = registryOrigins(['https://mirror.example/npm/', 'https://npm.acme.example/', 'not a url']);
     assert.doesNotThrow(() => assertRegistryLockfile(lock('https://mirror.example/npm/x/-/x-1.0.0.tgz'), configured));
-    assert.doesNotThrow(() => assertRegistryLockfile(lock('https://npm.acme.example/@acme/x/-/x-1.0.0.tgz'), configured));
+    assert.doesNotThrow(() => assertRegistryLockfile(lock('https://npm.acme.example/@acme/x/-/x-1.0.0.tgz', 'node_modules/@acme/x'), configured));
+    // A mirror's tarballs are under its path, not at its origin's root.
+    assert.throws(() => assertRegistryLockfile(lock('https://mirror.example/x/-/x-1.0.0.tgz'), configured), UnsupportedDependencyError);
     assert.throws(() => assertRegistryLockfile(lock('https://evil.example/x.tgz'), configured), UnsupportedDependencyError);
   } finally {
     if (env === undefined) delete process.env.npm_config_registry;

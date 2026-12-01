@@ -408,9 +408,44 @@ test("a new install starts from the closest install of this layout, not one whos
     });
   };
   // The later one is of another layout (ten times this one): never started from, though it is newer.
-  finished('a'.repeat(24), `2026-10-02T00:00:00.000Z layout ${LAYOUT_VERSION} record ${'1'.repeat(32)}\n`);
-  finished('b'.repeat(24), `2026-10-03T00:00:00.000Z layout ${LAYOUT_VERSION}0 record ${'2'.repeat(32)}\n`);
+  finished('a'.repeat(24), `2026-10-02T00:00:00.000Z layout ${LAYOUT_VERSION} record ${'1'.repeat(32)} lends\n`);
+  finished('b'.repeat(24), `2026-10-03T00:00:00.000Z layout ${LAYOUT_VERSION}0 record ${'2'.repeat(32)} lends\n`);
   const tmp = tempDir('sandburg-revalidate-');
   assert.deepEqual(await new Closest(installs).closest({ p: '^1.0.0' }, tmp), { key: 'a'.repeat(24), shared: 1 });
   assert.ok(existsSync(join(tmp, 'package-lock.json')));
+});
+
+test("a new install never starts from the lockfile of an install a project's lockfile or pins seeded", async () => {
+  const installs = join(tempDir('sandburg-revalidate-'), 'installs');
+  const finished = (key: string, record: string, dependencies: Record<string, string>) => {
+    write(join(installs, key), {
+      '.sandburg-complete': record,
+      'package.json': JSON.stringify({ name: 'sandburg-install', private: true, dependencies }),
+      'package-lock.json': JSON.stringify({ name: 'sandburg-install', lockfileVersion: 3, packages: {} }),
+    });
+  };
+  // Newer and sharing more, but seeded by a project's lockfile (no `lends`): that project would
+  // choose this install's packages. A record from before `lends` was written is not lent either.
+  finished('a'.repeat(24), `2026-10-02T00:00:00.000Z layout ${LAYOUT_VERSION} record ${'1'.repeat(32)} lends\n`, { p: '^1.0.0' });
+  finished('b'.repeat(24), `2026-10-03T00:00:00.000Z layout ${LAYOUT_VERSION} record ${'2'.repeat(32)}\n`, { p: '^1.0.0', q: '^1.0.0' });
+  const tmp = tempDir('sandburg-revalidate-');
+  assert.deepEqual(await new Closest(installs).closest({ p: '^1.0.0', q: '^1.0.0' }, tmp), { key: 'a'.repeat(24), shared: 1 });
+  rmSync(join(installs, 'a'.repeat(24)), { recursive: true, force: true });
+  const none = tempDir('sandburg-revalidate-');
+  assert.equal(await new Closest(installs).closest({ p: '^1.0.0', q: '^1.0.0' }, none), null);
+  assert.ok(!existsSync(join(none, 'package-lock.json')));
+});
+
+test("an install records that it lends its lockfile only when it came with no project's lockfile", async () => {
+  const installer = new Installer(join(tempDir('sandburg-revalidate-'), 'installs'));
+  const own = await installer.install(project('lends'), {}, () => {});
+  assert.match(await readFile(join(own.dir, '.sandburg-complete'), 'utf8'), / lends\n$/);
+  const lock = JSON.stringify({ name: 'sandburg-install', lockfileVersion: 3, requires: true, packages: { '': { name: 'sandburg-install' } } });
+  const locked = { files: { 'package.json': JSON.stringify({ name: 'locked' }), 'package-lock.json': lock }, packageJson: { name: 'locked' } } as unknown as Project;
+  const theirs = await installer.install(locked, {}, () => {});
+  assert.doesNotMatch(await readFile(join(theirs.dir, '.sandburg-complete'), 'utf8'), /\blends\b/);
+  // Pins of a pnpm-lock.yaml or yarn.lock (local-packages.ts) are the project's choice too.
+  const pkg = { name: 'pinned', sandburgPins: [] };
+  const pinned = await installer.install({ files: { 'package.json': JSON.stringify(pkg) }, packageJson: pkg } as unknown as Project, {}, () => {});
+  assert.doesNotMatch(await readFile(join(pinned.dir, '.sandburg-complete'), 'utf8'), /\blends\b/);
 });
