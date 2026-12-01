@@ -553,8 +553,8 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
     dir: (v: unknown, o?: object) => write('stdout', indent + nodeUtil.inspect(v, { customInspect: false, ...o }).replaceAll('\n', `\n${indent}`) + '\n'),
     dirxml: emit('stdout'),
     table: (v: unknown) => emit('stdout')(v),
-    // As Node's: the message is the first argument, which may be a format string for the rest.
-    assert: (ok: unknown, ...a: unknown[]) => { if (!ok) emit('stderr')(`Assertion failed${a.length ? `: ${a[0]}` : ''}`, ...a.slice(1)); },
+    // As Node's: a string first argument (a format string for the rest) follows "Assertion failed: ".
+    assert: (ok: unknown, ...a: unknown[]) => { if (!ok) emit('stderr')(...(typeof a[0] === 'string' ? [`Assertion failed: ${a[0]}`, ...a.slice(1)] : ['Assertion failed', ...a])); },
     count: (l = 'default') => { counts.set(l, (counts.get(l) ?? 0) + 1); emit('stdout')(`${l}: ${counts.get(l)}`); },
     countReset: (l = 'default') => counts.delete(l),
     time: (l = 'default') => times.set(l, performance.now()),

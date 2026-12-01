@@ -107,7 +107,14 @@ const cases = {
     console.log(util.formatWithOptions({ compact: true }, '%O', { a: { b: [1] } }));
   },
   'console.dir skips inspect.custom': () => console.dir(custom),
-  'console.assert': () => console.assert(false, 'expected %s', 'this', { a: 1 }),
+  'console.assert': () => {
+    console.assert(false, 'expected %s', 'this', { a: 1 });
+    console.assert(false, { a: 1 });
+    console.assert(false, Symbol('s'));
+    console.assert(false);
+    console.assert(true, 'not printed');
+  },
+  'a Symbol.toStringTag getter that throws': () => console.log({ t: new (class ThrowingTag { get [Symbol.toStringTag]() { throw new Error('no tag'); } })(), n: 1 }),
 };
 for (const [label, run] of Object.entries(cases)) {
   console.log(`== ${label}`);

@@ -62,9 +62,10 @@ const STDOUT: [string, string[]][] = [
   ['inspect options', ['{ shown: 1, [hidden]: 2 }', '{ a: [Object] }', '{', '  a: [', '    1,', '    2', '  ]', '}', '{', '  a: 1,', "  b: 'two'", '}', '{ a: 2, b: 1 }', '{ g: [Getter: 1], s: [Setter], gs: [Getter/Setter: 2] }', "{ n: \u001b[33m1\u001b[39m, s: \u001b[32m'x'\u001b[39m }", '1_234_567.891', "[ 1, 2, ... 1 more item ] 'abc'... 3 more characters", '{ a: { b: [ 1 ] } }']],
   ['console.dir skips inspect.custom', ['{', '  Symbol(nodejs.util.inspect.custom): [Function: [nodejs.util.inspect.custom]]', '}']],
   ['console.assert', []],
+  ['a Symbol.toStringTag getter that throws', ['{ t: ThrowingTag {}, n: 1 }']],
 ];
 
-const STDERR = ['TypeError: bad', '    at x (/app/a.js:1:1) {', "  code: 'E_BAD'", '}', 'Assertion failed: expected this { a: 1 }'];
+const STDERR = ['TypeError: bad', '    at x (/app/a.js:1:1) {', "  code: 'E_BAD'", '}', 'Assertion failed: expected this { a: 1 }', 'Assertion failed { a: 1 }', 'Assertion failed Symbol(s)', 'Assertion failed'];
 
 test('console and util.inspect print values as Node does: errors with their stack, collections, typed arrays, class names, format specifiers, line breaking', async () => {
   const out = await h.run({ 'print.cjs': readFileSync(new URL('./fixtures/inspect/print.cjs', import.meta.url), 'utf8') }, '/app/print.cjs');
@@ -76,4 +77,33 @@ test('console and util.inspect print values as Node does: errors with their stac
   }
   assert.deepEqual(printed, STDOUT);
   assert.deepEqual(out.stderr.trimEnd().split('\n'), STDERR);
+});
+
+// Node reads a proxy's target without its traps and a Map's size without its getter; here they run,
+// and what they throw is printed in their place. What an [inspect.custom] throws goes on, as in Node.
+test("inspect does not throw for what a value's traps or getters throw, and stops at a stack overflow as Node does", async () => {
+  const out = await h.run(
+    {
+      'main.js': `
+        const util = require('util');
+        class ThrowingMap extends Map { get size() { throw new Error('no size'); } }
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        const trap = new Proxy({ a: 1 }, { get() { throw new Error('trap'); } });
+        console.log(new ThrowingMap([[1, 2]]));
+        console.log({ proxy, trap, after: 1 });
+        let deep = {};
+        for (let i = 0; i < 100000; i++) deep = { deep };
+        console.log(util.inspect(deep, { depth: Infinity }).includes('[Object: Inspection interrupted prematurely. Maximum call stack size exceeded.]'));
+        try {
+          util.inspect({ x: { [util.inspect.custom]() { throw new Error('from custom'); } } });
+        } catch (e) {
+          console.log('custom threw', e.message);
+        }
+      `,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.deepEqual(out.stdout.trimEnd().split('\n'), ['ThrowingMap(1) [Map] { 1 => 2 }', '{ proxy: <Revoked Proxy>, trap: <Inspection threw (trap)>, after: 1 }', 'true', 'custom threw from custom']);
 });

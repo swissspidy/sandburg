@@ -1,11 +1,35 @@
+/*! node:util's inspect and format: a port of Node.js's lib/internal/util/inspect.js.
+ *
+ * Copyright Node.js contributors. All rights reserved.
+ * Copyright Joyent, Inc. and other Node contributors. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to
+ * deal in the Software without restriction, including without limitation the
+ * rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+ * sell copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
 /**
- * node:util's inspect and format, and so console's output: a port of Node.js's
- * lib/internal/util/inspect.js (MIT License, Copyright Node.js contributors, Joyent, Inc. and other
- * Node contributors). What Node reads from V8's internals is read here through the built-ins' own
- * brand checks; what nothing exposes is left out: a proxy prints as its target, the entries of a
- * map or set iterator and of weak collections are not previewed, and a promise's state is not known
- * (it prints as <pending>: tracking every promise would cost the hot paths).
- * Colors are supported as Node's are; string widths are the non-ICU build's.
+ * node:util's inspect and format, and so console's output (the license above is Node's, kept in the
+ * bundle by its /*! comment). What Node reads from V8's internals is read here through the built-ins'
+ * own brand checks; what nothing exposes is left out: a proxy cannot be told from its target, so its
+ * traps run (one that throws, or a revoked proxy, prints as <Inspection threw (…)> or
+ * <Revoked Proxy>, never throws out of inspect), the entries of a map or set iterator and of weak
+ * collections are not previewed, and a promise's state is not known (it prints as <pending>:
+ * tracking every promise would cost the hot paths). Colors are supported as Node's are; string
+ * widths are the non-ICU build's.
  */
 /* eslint-disable no-control-regex */
 
@@ -74,7 +98,28 @@ const meta = [
   '\\x98', '\\x99', '\\x9A', '\\x9B', '\\x9C', '\\x9D', '\\x9E', '\\x9F',
 ];
 
-// Ref: https://github.com/chalk/ansi-regex (MIT, Sindre Sorhus), as Node has it.
+/*! ansi-regex (https://github.com/chalk/ansi-regex), as Node has it. MIT License
+ *
+ * Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to
+ * deal in the Software without restriction, including without limitation the
+ * rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+ * sell copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
 const ansi = new RegExp(
   '(?:\\u001B\\][\\s\\S]*?(?:\\u0007|\\u001B\\u005C|\\u009C))' +
     '|[\\u001B\\u009B][[\\]()#;?]*' +
@@ -107,12 +152,23 @@ const brand = (check: (v: any) => unknown) => (v: any) => {
 const getter = (proto: object, key: PropertyKey) => Object.getOwnPropertyDescriptor(proto, key)!.get!;
 const TypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayTag = uncurry(getter(TypedArrayPrototype, Symbol.toStringTag));
-const objectToString = uncurry(Object.prototype.toString);
+const nativeToString = uncurry(Object.prototype.toString);
+// Reads Symbol.toStringTag, whose getter may throw.
+const objectToString = (v: unknown): string => {
+  try {
+    return nativeToString(v);
+  } catch {
+    return '[object Object]';
+  }
+};
 const hasOwn = (o: object, k: PropertyKey) => Object.prototype.hasOwnProperty.call(o, k);
 const isEnumerable = (o: object, k: PropertyKey) => Object.prototype.propertyIsEnumerable.call(o, k);
 const isTypedArray = (v: any) => typedArrayTag(v) !== undefined;
-const isMap = brand(uncurry(getter(Map.prototype, 'size')));
-const isSet = brand(uncurry(getter(Set.prototype, 'size')));
+// The built-ins' own size getters: a subclass's may throw.
+const mapSize = uncurry(getter(Map.prototype, 'size'));
+const setSize = uncurry(getter(Set.prototype, 'size'));
+const isMap = brand(mapSize);
+const isSet = brand(setSize);
 const isWeakMap = brand((v) => WeakMap.prototype.has.call(v, {}));
 const isWeakSet = brand((v) => WeakSet.prototype.has.call(v, {}));
 const isDate = brand(uncurry(Date.prototype.getTime));
@@ -144,8 +200,37 @@ const internalGetConstructorName = (v: any): string => {
   if (Array.isArray(v)) return 'Array';
   if (typeof v === 'function') return 'Function';
   const tag = /^\[object (.*)\]$/.exec(objectToString(v))?.[1] ?? 'Object';
-  return tag === v[Symbol.toStringTag] && !isError(v) ? 'Object' : tag;
+  let own;
+  try {
+    own = v[Symbol.toStringTag];
+  } catch {
+    // Its getter throws.
+  }
+  return tag === own && !isError(v) ? 'Object' : tag;
 };
+
+// The error a stack overflow throws, captured once: matching it must not recurse (a RegExp could overflow again).
+const [overflowName, overflowMessage] = (() => {
+  try {
+    const overflow = (): unknown => overflow();
+    overflow();
+  } catch (e) {
+    return [(e as Error).name, (e as Error).message];
+  }
+  return [];
+})();
+function isStackOverflowError(err: unknown): boolean {
+  return err instanceof Error && err.name === overflowName && err.message === overflowMessage;
+}
+
+// What an [inspect.custom] threw: it goes on out of inspect, past the guards that catch what
+// inspecting a value throws (a proxy's traps).
+class CustomThrew {
+  readonly error: unknown;
+  constructor(error: unknown) {
+    this.error = error;
+  }
+}
 
 function getUserOptions(ctx: Ctx, isCrossContext: boolean) {
   const ret: any = {
@@ -207,7 +292,12 @@ export function inspect(value: unknown, opts?: any, ...legacy: unknown[]): strin
   if (ctx.colors) ctx.stylize = stylizeWithColor;
   if (ctx.maxArrayLength === null) ctx.maxArrayLength = Infinity;
   if (ctx.maxStringLength === null) ctx.maxStringLength = Infinity;
-  return formatValue(ctx, value, 0);
+  try {
+    return formatValue(ctx, value, 0);
+  } catch (err) {
+    if (err instanceof CustomThrew) throw err.error;
+    throw err;
+  }
 }
 inspect.custom = customInspectSymbol;
 Object.defineProperty(inspect, 'defaultOptions', {
@@ -479,6 +569,27 @@ export function inspectBuffer(this: Uint8Array & { hexSlice?: unknown }, _recurs
 function formatValue(ctx: Ctx, value: any, recurseTimes: number, typedArray?: boolean): string {
   if (typeof value !== 'object' && typeof value !== 'function') return formatPrimitive(ctx.stylize, value, ctx);
   if (value === null) return ctx.stylize('null', 'null');
+  const { indentationLvl } = ctx;
+  const seen = ctx.seen.length;
+  try {
+    return formatObject(ctx, value, recurseTimes, typedArray);
+  } catch (err) {
+    if (err instanceof CustomThrew || isStackOverflowError(err)) throw err;
+    // Only a proxy's traps throw here (Node reads its target without them).
+    ctx.indentationLvl = indentationLvl;
+    ctx.seen.length = seen;
+    let message = '';
+    try {
+      message = String((err as Error)?.message ?? err).split('\n', 1)[0];
+    } catch {
+      // Its message cannot be read either.
+    }
+    if (err instanceof TypeError && /revoked/.test(message)) return ctx.stylize('<Revoked Proxy>', 'special');
+    return ctx.stylize(`<Inspection threw (${message})>`, 'special');
+  }
+}
+
+function formatObject(ctx: Ctx, value: any, recurseTimes: number, typedArray?: boolean): string {
   const context = value;
   if (ctx.customInspect) {
     let maybeCustom = value[customInspectSymbol];
@@ -492,7 +603,12 @@ function formatValue(ctx: Ctx, value: any, recurseTimes: number, typedArray?: bo
     ) {
       const depth = ctx.depth === null ? null : ctx.depth - recurseTimes;
       const isCrossContext = !(value instanceof Object);
-      const ret = maybeCustom.call(context, depth, getUserOptions(ctx, isCrossContext), inspect);
+      let ret;
+      try {
+        ret = maybeCustom.call(context, depth, getUserOptions(ctx, isCrossContext), inspect);
+      } catch (err) {
+        throw err instanceof CustomThrew ? err : new CustomThrew(err);
+      }
       if (ret !== context) {
         if (typeof ret !== 'string') return formatValue(ctx, ret, recurseTimes);
         return ret.replaceAll('\n', `\n${' '.repeat(ctx.indentationLvl)}`);
@@ -550,7 +666,7 @@ function formatRaw(ctx: Ctx, value: any, recurseTimes: number, typedArray?: bool
       extrasType = kArrayExtrasType;
       formatter = formatArray;
     } else if (isSet(value)) {
-      const size = value.size;
+      const size = setSize(value);
       const prefix = getPrefix(constructor, tag, 'Set', `(${size})`);
       keys = getKeys(value, ctx.showHidden);
       const entries = constructor !== null ? value : Set.prototype.values.call(value);
@@ -558,7 +674,7 @@ function formatRaw(ctx: Ctx, value: any, recurseTimes: number, typedArray?: bool
       if (size === 0 && keys.length === 0 && protoProps === undefined) return `${prefix}{}`;
       braces = [`${prefix}{`, '}'];
     } else if (isMap(value)) {
-      const size = value.size;
+      const size = mapSize(value);
       const prefix = getPrefix(constructor, tag, 'Map', `(${size})`);
       keys = getKeys(value, ctx.showHidden);
       const entries = constructor !== null ? value : Map.prototype.entries.call(value);
@@ -676,7 +792,7 @@ function formatRaw(ctx: Ctx, value: any, recurseTimes: number, typedArray?: bool
     for (const key of keys) output.push(formatProperty(ctx, value, recurseTimes, key, extrasType));
     if (protoProps !== undefined) output.push(...protoProps);
   } catch (err) {
-    if (!(err instanceof RangeError && /call stack/i.test(err.message))) throw err;
+    if (!isStackOverflowError(err)) throw err;
     const constructorName = getCtxStyle(value, constructor, tag).slice(0, -1);
     ctx.seen.pop();
     ctx.indentationLvl = indentationLvl;
