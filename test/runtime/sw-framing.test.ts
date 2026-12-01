@@ -143,19 +143,21 @@ test('a page on another origin of the site (another run) cannot frame an app tha
     // process of its own (an out-of-process frame), whose events come on another session than the page's:
     // when the page's load listener fires, frames() may not have the new frame's URL yet, or may still list
     // the removed one. So wait for the new frame's navigation, not for the page to say it loaded.
-    const navigated = other.waitForEvent('framenavigated', (f) => f.parentFrame() === other.mainFrame());
-    await other.evaluate(
-      (src) =>
-        new Promise<void>((resolve) => {
-          document.querySelector('iframe')?.remove();
-          const frame = document.createElement('iframe');
-          frame.addEventListener('load', () => resolve(), { once: true });
-          frame.src = src;
-          document.body.append(frame);
-        }),
-      `${origin}${path}`,
-    );
-    const frame = await navigated;
+    // Awaited together: if the page's evaluate throws, the wait does not reject later, unhandled.
+    const [frame] = await Promise.all([
+      other.waitForEvent('framenavigated', (f) => f.parentFrame() === other.mainFrame()),
+      other.evaluate(
+        (src) =>
+          new Promise<void>((resolve) => {
+            document.querySelector('iframe')?.remove();
+            const frame = document.createElement('iframe');
+            frame.addEventListener('load', () => resolve(), { once: true });
+            frame.src = src;
+            document.body.append(frame);
+          }),
+        `${origin}${path}`,
+      ),
+    ]);
     return frame.url().startsWith('chrome-error:') ? null : await frame.title();
   };
   try {
