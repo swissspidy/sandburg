@@ -23,6 +23,7 @@ import { qsEscape, qsUnescape, unescapeBuffer } from './builtins/querystring.ts'
 import { punycode } from './builtins/punycode.ts';
 import { PROMISIFY_CUSTOM, received, timers, timersPromises } from './builtins/process.ts';
 import * as misc from './builtins/misc.ts';
+import { matchesGlob } from './builtins/glob.ts';
 import { net } from './builtins/net.ts';
 import { Hash, Hmac, hashAlgorithm, ripemdName } from './builtins/hash.ts';
 import { scrypt, scryptSync } from './builtins/scrypt.ts';
@@ -54,7 +55,7 @@ export function buildBuiltins() {
   };
   const path = Object.assign(Object.create(null), pathBrowserify, {
     toNamespacedPath: (p: string) => p,
-    matchesGlob: misc.matchesGlob,
+    matchesGlob,
   });
   path.posix = path;
   path.win32 = path;
@@ -401,21 +402,11 @@ export function buildBuiltins() {
       listCiphers: getCiphers,
       getCurves,
       constants: CONSTANTS,
-      // Key pairs are made by OpenSSL in Node; the runtime has no key generator (WebCrypto's is asynchronous, and its keys other kinds).
-      generateKeyPairSync: () => {
-        throw keyGenUnavailable('generateKeyPairSync');
-      },
-      generateKeyPair: (...args: unknown[]) => {
-        const cb = args.at(-1);
-        if (typeof cb !== 'function') throw keyGenUnavailable('generateKeyPair');
-        queueMicrotask(() => cb(keyGenUnavailable('generateKeyPair')));
-      },
       hash: (alg: string, data: string, enc: BufferEncoding = 'hex') => (createHash as unknown as (a: string) => { update(d: string): { digest(e: string): string } })(alg).update(data).digest(enc),
     });
     return crypto;
   };
 
-  const keyGenUnavailable = (name: string) => Object.assign(new Error(`crypto.${name} is not available in the browser runtime`), { code: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' });
   let cryptoMade: Record<string, unknown> | undefined;
   /** node:crypto, made once (util.types.isKeyObject asks for its KeyObject). */
   function cryptoModule() {

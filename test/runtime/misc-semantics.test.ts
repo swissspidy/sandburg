@@ -44,11 +44,12 @@ test('timers: a delay past 2^31 - 1 ms (Infinity too) is 1 ms, with a TimeoutOve
   });
 });
 
-test('process.env keeps strings: what is set is made one, a property defined must be a plain data one; child processes get them', async () => {
+test('process.env keeps strings: what is set is made one, a property defined must be a plain data one; an object assigned is kept as it is; it clones, and child processes and threads get it', async () => {
   const out = await h.run(
     {
       'main.js': `
         const { execFileSync } = require('child_process');
+        const { Worker } = require('worker_threads');
         const code = (fn) => { try { return fn(); } catch (e) { return e.code || e.name; } };
         const o = {};
         process.env.N = 1;
@@ -64,7 +65,28 @@ test('process.env keeps strings: what is set is made one, a property defined mus
         delete process.env.N;
         o.deleted = 'N' in process.env;
         o.child = execFileSync(process.execPath, ['-e', 'process.stdout.write(process.env.B + typeof process.env.D)'], { encoding: 'utf8' });
-        console.log(JSON.stringify(o));`,
+        o.childEnv = execFileSync(process.execPath, ['-e', 'process.stdout.write(typeof process.env.M + process.env.M)'], { encoding: 'utf8', env: { M: 7 } });
+        o.childSets = execFileSync(process.execPath, ['-e', 'process.env.X = 5; process.stdout.write(typeof process.env.X)'], { encoding: 'utf8' });
+        const cloned = structuredClone(process.env);
+        o.clone = [cloned.B, typeof cloned.D, Object.getPrototypeOf(cloned) === Object.prototype];
+        o.cloneNested = structuredClone({ list: [process.env] }).list[0].B;
+        const env = process.env;
+        const mine = { A: 'a' };
+        process.env = mine;
+        process.env.Y = 2;
+        o.assigned = [process.env === mine, typeof process.env.Y];
+        process.env = undefined;
+        o.assignedUndefined = String(process.env);
+        process.env = env;
+        const w = new Worker('const { parentPort, workerData } = require("worker_threads"); parentPort.postMessage([workerData.e.B, process.env.B]); parentPort.postMessage(process.env);', { eval: true, workerData: { e: process.env } });
+        const got = [];
+        w.on('message', (m) => {
+          got.push(m);
+          if (got.length < 2) return;
+          o.worker = [...got[0], got[1].B];
+          w.postMessage(process.env);
+          w.terminate().then(() => console.log(JSON.stringify(o)));
+        });`,
     },
     '/app/main.js',
   );
@@ -78,10 +100,17 @@ test('process.env keeps strings: what is set is made one, a property defined mus
     defineBad: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
     deleted: false,
     child: 'truestring',
+    childEnv: 'string7',
+    childSets: 'string',
+    clone: ['true', 'string', true],
+    cloneNested: 'true',
+    assigned: [true, 'number'],
+    assignedUndefined: 'undefined',
+    worker: ['true', 'true', 'true'],
   });
 });
 
-test('buffer.isUtf8 and transcode, an odd hex digit, path.matchesGlob, fileURLToPath of a host or an encoded slash, and crypto.generateKeyPair, as Node has them', async () => {
+test('buffer.isUtf8 and transcode, an odd hex digit, path.matchesGlob, fileURLToPath of a host or an encoded slash, as Node has them; no crypto.generateKeyPair', async () => {
   const out = await h.run(
     {
       'main.js': `
@@ -92,35 +121,54 @@ test('buffer.isUtf8 and transcode, an odd hex digit, path.matchesGlob, fileURLTo
         const code = (fn) => { try { return fn(); } catch (e) { return e.code; } };
         const o = {};
         o.isUtf8 = [Buffer.from('héllo'), [0xff, 0xfe], [0xc3], [0xed, 0xa0, 0x80], [], [0xf4, 0x90, 0x80, 0x80], [0xc0, 0x80]].map((b) => buffer.isUtf8(Buffer.from(b)));
+        const shared = new SharedArrayBuffer(3);
+        new Uint8Array(shared).set([0x61, 0xc3, 0xa9]);
+        o.isUtf8Kinds = [buffer.isUtf8(new Uint8Array(shared)), buffer.isUtf8(shared), buffer.isUtf8(new Uint8Array([0x61]).buffer), buffer.isUtf8(new Uint16Array([0x6161])), code(() => buffer.isUtf8('abc')), code(() => buffer.isUtf8(new DataView(new ArrayBuffer(1))))];
+        const hex = (src, from, to) => code(() => buffer.transcode(Buffer.from(src), from, to).toString('hex'));
         o.transcode = [
-          buffer.transcode(Buffer.from('héllo'), 'utf8', 'latin1').toString('hex'),
-          buffer.transcode(Buffer.from('héllo'), 'utf8', 'ucs2').toString('hex'),
-          buffer.transcode(Buffer.from('h\\u00e9', 'latin1'), 'latin1', 'utf8').toString('hex'),
-          buffer.transcode(Buffer.from('€'), 'utf8', 'latin1').toString('hex'),
-          buffer.transcode(Buffer.from('€'), 'utf8', 'ascii').toString('hex'),
-          code(() => buffer.transcode(Buffer.from('a'), 'utf8', 'hex')),
+          hex('héllo', 'utf8', 'latin1'),
+          hex('héllo', 'utf8', 'ucs2'),
+          hex([0x68, 0xe9], 'latin1', 'utf8'),
+          hex('€', 'utf8', 'latin1'),
+          hex('€', 'utf8', 'ascii'),
+          hex('a', 'utf8', 'hex'),
+          hex([0x61, 0xe9], 'ascii', 'utf8'),
+          hex([0x61, 0xe9], 'ascii', 'latin1'),
+          hex([0xe9], 'ascii', 'ucs2'),
+          hex([0x00, 0xd8], 'ucs2', 'utf8'),
+          hex([0x00, 0xd8], 'ucs2', 'latin1'),
+          hex([0x61, 0x00, 0x62], 'ucs2', 'utf8'),
+          hex([0x61, 0xff], 'utf8', 'latin1'),
+          hex([0x61, 0xff], 'utf8', 'ucs2'),
+          hex([0x61, 0xff], 'utf8', 'utf8'),
+          hex('😀', 'utf8', 'latin1'),
+          hex('a', 'UTF8', 'Latin1'),
+          code(() => buffer.transcode('abc', 'utf8', 'latin1')),
+          code(() => buffer.transcode(new Uint16Array([0x61]), 'utf8', 'latin1')),
+          Buffer.isBuffer(buffer.transcode(new Uint8Array([0x61]), 'utf8', 'latin1')),
         ];
         const b = Buffer.alloc(4);
         o.hex = [b.write('abc', 'hex'), b.toString('hex'), Buffer.from('abc', 'hex').length];
-        o.glob = [path.matchesGlob('/a/b/c.js', '/a/**/*.js'), path.matchesGlob('a/b.ts', '*.ts'), path.matchesGlob('x.js', '*.{js,ts}'), path.matchesGlob('a/b', 'a/?'), path.matchesGlob('.hidden', '*'), path.matchesGlob('src/a.js', 'src/*.js')];
+        o.glob = [['/a/b/c.js', '/a/**/*.js'], ['a/b.ts', '*.ts'], ['x.js', '*.{js,ts}'], ['.hidden', '*'], ['./a.js', './*.js'], ['a/./b', 'a/*/b'], ['a/', 'a/*'], ['a/', 'a/**'], ['a2', 'a{1..3}'], ['ab', '+(a|b)'], ['ab', '@(ab)'], ['abcabc', '*(abc)'], ['a{b', 'a{b'], ['a\\\\b', 'a\\\\b'], ['a/b', 'a\\\\b']].map(([p, g]) => path.matchesGlob(p, g));
         o.fileURL = [url.fileURLToPath('file://localhost/a%20b'), code(() => url.fileURLToPath('file:///a%2Fb')), code(() => url.fileURLToPath('file://example.com/a'))];
-        o.keyPairSync = code(() => typeof crypto.generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey);
-        crypto.generateKeyPair('ec', { namedCurve: 'P-256' }, (err) => {
-          o.keyPair = err ? err.code : 'made';
-          console.log(JSON.stringify(o));
-        });`,
+        // Node has them; the runtime has no key generator, and leaves them out: node-forge (selfsigned's HTTPS
+        // certificates) then makes keys in JavaScript.
+        o.keyGen = [typeof crypto.generateKeyPairSync, typeof crypto.generateKeyPair];
+        console.log(JSON.stringify(o));`,
     },
     '/app/main.js',
   );
   assert.equal(out.fatal, null, out.fatal ?? out.stderr);
   assert.deepEqual(JSON.parse(out.stdout), {
     isUtf8: [true, false, false, false, true, false, false],
-    transcode: ['68e96c6c6f', '6800e9006c006c006f00', '68c3a9', '3f', '3f', 'U_ILLEGAL_ARGUMENT_ERROR'],
+    isUtf8Kinds: [true, true, true, true, 'ERR_INVALID_ARG_TYPE', 'ERR_INVALID_ARG_TYPE'],
+    transcode: [
+      '68e96c6c6f', '6800e9006c006c006f00', '68c3a9', '3f', '3f', 'U_ILLEGAL_ARGUMENT_ERROR', '61efbfbd', '613f', 'e900', 'U_INVALID_CHAR_FOUND', '3f', '61', '613f',
+      'U_INVALID_CHAR_FOUND', '61efbfbd', '3f', '61', 'ERR_INVALID_ARG_TYPE', 'ERR_INVALID_ARG_TYPE', true,
+    ],
     hex: [1, 'ab000000', 1],
-    glob: [true, false, true, true, false, true],
+    glob: [true, false, true, false, true, false, false, true, true, true, true, true, true, false, true],
     fileURL: ['/a b', 'ERR_INVALID_FILE_URL_PATH', 'ERR_INVALID_FILE_URL_HOST'],
-    // Node makes the keys; the runtime has no key generator, and says so.
-    keyPairSync: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM',
-    keyPair: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM',
+    keyGen: ['undefined', 'undefined'],
   });
 });

@@ -13,6 +13,7 @@ import { FsError, Vfs, norm, parent, type VStat } from './vfs.ts';
 import { adoptMailboxes, mailboxesFor, receiveMessageOnPort } from './message-ports.ts';
 import { SPARE_NAME, SPARE_UP, SPARE_WAKE } from './names.ts';
 import { nestedEnded, nestedStarted } from './process-tree.ts';
+import { cloningEnv, withPlainEnv } from './builtins/process.ts';
 import type { ToParent, VfsCall, ThreadInit, VfsOp, ProjectSnapshot, ToWorker } from './messages.ts';
 import { allOf } from '../framework.ts';
 
@@ -672,7 +673,7 @@ export function createWorkerThreads(host: ThreadHost) {
       const env = options.env === SHARE_ENV || options.env === undefined ? host.env() : (options.env as Record<string, string>);
       const thread: ThreadInit = {
         id: this.threadId,
-        workerData: options.workerData,
+        workerData: withPlainEnv(options.workerData),
         env: { ...env },
         argv: (options.argv ?? []).map(String),
         main,
@@ -747,7 +748,7 @@ export function createWorkerThreads(host: ThreadHost) {
 
     postMessage(value: unknown, transferList?: Transferable[] | { transfer?: Transferable[] }) {
       const transfer = Array.isArray(transferList) ? transferList : (transferList?.transfer ?? []);
-      this.worker.postMessage({ type: 'wt-message', data: value, mailboxes: mailboxesFor(transfer) } satisfies ToWorker, transfer);
+      cloningEnv(value, (data) => this.worker.postMessage({ type: 'wt-message', data, mailboxes: mailboxesFor(transfer) } satisfies ToWorker, transfer));
     }
 
     terminate(): Promise<number> {
@@ -789,7 +790,7 @@ export function createWorkerThreads(host: ThreadHost) {
     }
     postMessage(value: unknown, transferList?: Transferable[] | { transfer?: Transferable[] }) {
       const transfer = Array.isArray(transferList) ? transferList : (transferList?.transfer ?? []);
-      host.postToParent({ type: 'wt-message', data: value, mailboxes: mailboxesFor(transfer) }, transfer);
+      cloningEnv(value, (data) => host.postToParent({ type: 'wt-message', data, mailboxes: mailboxesFor(transfer) }, transfer));
     }
     start() {}
     close() {}

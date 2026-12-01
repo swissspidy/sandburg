@@ -179,7 +179,7 @@ export function createChildProcess(host: ChildProcessHost) {
     const execPath = host.execPath();
     const stdio = normalizeStdio(options.stdio, forkIpc, options.silent);
     const cwd = options.cwd ? host.resolvePath(options.cwd instanceof URL ? decodeURIComponent(options.cwd.pathname) : String(options.cwd)) : host.cwd();
-    const env = Object.fromEntries(Object.entries(options.env ?? host.env()).filter(([, v]) => v !== undefined)) as Record<string, string>;
+    const env = Object.fromEntries(Object.entries(options.env ?? host.env()).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])) as Record<string, string>;
     const common = { argv, cwd, env, stdio };
     if (options.shell || !isNode(argv[0] ?? '', options.execPath ?? execPath)) {
       // A shell command line (spawn(cmd, { shell: true }), exec) is the command as written; otherwise quote the arguments.

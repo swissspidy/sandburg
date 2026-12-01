@@ -22,7 +22,7 @@ import { trackPending } from './track-pending.ts';
 import { adoptMailboxes, closedByPeer, installNodeMessagePorts, refdPorts } from './message-ports.ts';
 import { servers, serverConnections, serverEvents, STREAMED, type Dispatched, type UpgradeSocket } from './builtins/http.ts';
 import { initProcessTree, serversChanged } from './process-tree.ts';
-import { ExitError, WARNING_PRINTER, createProcess, pendingWork, received, stopTimers, timers, timersActive } from './builtins/process.ts';
+import { ExitError, WARNING_PRINTER, createProcess, envObject, pendingWork, received, stopTimers, timers, timersActive } from './builtins/process.ts';
 import { netEvents, netServers } from './builtins/net.ts';
 import { createModuleSystem } from './loader.ts';
 import { createUncaught } from './uncaught.ts';
@@ -353,7 +353,7 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
     (proc.chdir as (d: string) => void)(child.cwd);
     proc.execArgv = child.execArgv;
     // A child process's environment is exactly what its parent passed.
-    proc.env = { ...msg.env };
+    proc.env = envObject({ ...msg.env });
   }
   const nested: ThreadHost = {
     vfs: () => vfs,

@@ -549,13 +549,19 @@ function stdinStream(input?: Uint8Array): Readable {
   });
 }
 
+/** Marks the structuredClone that clones process.env (see createProcess). */
+const CLONES_ENV = Symbol('sandburg.clonesEnv');
+/** Each environment made by envObject, to the plain object it wraps (see withPlainEnv). */
+const envTargets = new WeakMap<object, Record<string, string>>();
+
 /**
  * An environment that keeps strings, as Node's process.env: a value set is made a string (1 is '1',
  * undefined 'undefined'), and only a plain data property can be defined. Reads are not trapped (apps
- * read process.env on hot paths), and it spreads as the plain object it wraps (child processes and threads get a copy).
+ * read process.env on hot paths), and it spreads as the plain object it wraps (child processes and
+ * threads get a copy). A Proxy cannot be cloned: what posts or clones a value goes through withPlainEnv.
  */
-function envObject(target: Record<string, string>): Record<string, string> {
-  return new Proxy(target, {
+export function envObject(target: Record<string, string>): Record<string, string> {
+  const env = new Proxy(target, {
     set(t, key, value) {
       if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
       t[key] = String(value);
@@ -570,6 +576,52 @@ function envObject(target: Record<string, string>): Record<string, string> {
       return true;
     },
   });
+  envTargets.set(env, target);
+  return env;
+}
+
+/**
+ * `value` with each environment in it (process.env, which structured cloning refuses: it is a Proxy)
+ * as the plain object it wraps: arrays, plain objects, Maps and Sets on the way to one are copied,
+ * the rest kept. As in Node, where process.env is cloned as a plain object.
+ */
+export function withPlainEnv<T>(value: T, seen = new Map<object, unknown>()): T {
+  if (typeof value !== 'object' || value === null) return value;
+  const target = envTargets.get(value);
+  if (target) return target as T;
+  if (seen.has(value)) return seen.get(value) as T;
+  seen.set(value, value);
+  let copy: unknown = value;
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => {
+      const plain = withPlainEnv(v, seen);
+      if (plain !== v) (copy === value ? (copy = value.slice()) : copy as unknown[])[i] = plain;
+    });
+  } else if (value instanceof Map) {
+    const entries = [...value].map(([k, v]) => [withPlainEnv(k, seen), withPlainEnv(v, seen)] as const);
+    if (entries.some(([k, v], i) => k !== [...value.keys()][i] || v !== value.get(k))) copy = new Map(entries);
+  } else if (value instanceof Set) {
+    const items = [...value].map((v) => withPlainEnv(v, seen));
+    if (items.some((v) => !value.has(v))) copy = new Set(items);
+  } else if (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null) {
+    for (const [k, v] of Object.entries(value)) {
+      const plain = withPlainEnv(v, seen);
+      if (plain !== v) (copy === value ? (copy = { ...value } as Record<string, unknown>) : (copy as Record<string, unknown>))[k] = plain;
+    }
+  }
+  seen.set(value, copy);
+  return copy as T;
+}
+
+/** Posts or clones `value`; one that cannot be cloned for an environment in it, again with the plain objects (see withPlainEnv). */
+export function cloningEnv<T, R>(value: T, clone: (v: T) => R): R {
+  try {
+    return clone(value);
+  } catch (e) {
+    const plain = withPlainEnv(value);
+    if ((e as Error)?.name !== 'DataCloneError' || plain === value) throw e;
+    return clone(plain);
+  }
 }
 
 export function createProcess(opts: ProcessOptions) {
@@ -610,16 +662,12 @@ export function createProcess(opts: ProcessOptions) {
   const memoryUsage = Object.assign(memory, { rss: () => memory().rss });
 
   overflowWarning = (message) => (proc.emitWarning as (w: string, type: string) => void)(message, 'TimeoutOverflowWarning');
-  // process.env keeps strings, as Node's: what is set is made one (an object given to it is wrapped too).
-  let env = envObject(opts.env);
-  Object.defineProperty(proc, 'env', {
-    get: () => env,
-    set: (value: Record<string, string>) => {
-      env = envObject(value);
-    },
-    enumerable: true,
-    configurable: true,
-  });
+  // structuredClone(process.env) clones it as a plain object, as Node's does.
+  const nativeClone = globalThis.structuredClone as typeof structuredClone & { [CLONES_ENV]?: true };
+  if (!nativeClone[CLONES_ENV]) {
+    const clone = (value: unknown, options?: StructuredSerializeOptions) => cloningEnv(value, (v) => nativeClone(v, options));
+    globalThis.structuredClone = Object.assign(clone, { [CLONES_ENV]: true as const }) as typeof structuredClone;
+  }
   Object.assign(proc, {
     title: 'node',
     version: `v${NODE_VERSION}`,
@@ -633,6 +681,8 @@ export function createProcess(opts: ProcessOptions) {
     execArgv: [],
     argv: opts.argv,
     argv0: 'node',
+    // Strings, as Node's (see envObject); an object assigned to process.env after is kept as it is, as in Node.
+    env: envObject(opts.env),
     config: { variables: { napi_build_version: '10' } },
     features: { inspector: false, ipv6: true, tls: false, typescript: 'strip' },
     allowedNodeEnvironmentFlags: new Set<string>(),
