@@ -72,8 +72,11 @@ export function named(name: 'AssertionError' | 'TimeoutError', text: string): Er
 
 export const isFailure = (e: unknown) => e instanceof Error && (e.name === 'AssertionError' || e.name === 'TimeoutError');
 
+/** As Playwright and Jest match: on a copy, so a /g or /y pattern's lastIndex never carries between calls. */
+export const matchesText = (actual: string, expected: RegExp): boolean => new RegExp(expected).test(actual);
+
 export function matchesUrl(actual: string, expected: Text, base: string): boolean {
-  return typeof expected === 'string' ? actual === new URL(expected, base).href : expected.test(actual);
+  return typeof expected === 'string' ? actual === new URL(expected, base).href : matchesText(actual, expected);
 }
 
 /** Anything else a check reaches for is not there: say so by name rather than "is not a function". */

@@ -4,7 +4,7 @@
  */
 import { getAriaChecked, getAriaDisabled, getAriaRole, getElementAccessibleName, isElementVisible } from 'ivya/utils';
 import { type Text, editable, normalize, Locator, safeElements } from './locator.ts';
-import { named, matchesUrl, appDocument, poll, guarded } from './frame.ts';
+import { named, matchesText, matchesUrl, appDocument, poll, guarded } from './frame.ts';
 import { App } from './app.ts';
 
 interface Outcome {
@@ -57,7 +57,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 const textMatches = (actual: string, expected: Text, contains: boolean, ignoreCase?: boolean): boolean => {
-  if (expected instanceof RegExp) return expected.test(actual);
+  if (expected instanceof RegExp) return matchesText(actual, expected);
   const [a, e] = ignoreCase ? [actual.toLowerCase(), normalize(expected).toLowerCase()] : [actual, normalize(expected)];
   return contains ? a.includes(e) : a === e;
 };
@@ -124,7 +124,7 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
       check: () => {
         const el = one() as HTMLInputElement | null;
         const v = el ? el.value : null;
-        return { pass: v !== null && (expected instanceof RegExp ? expected.test(v) : v === expected), received: v ?? '<element(s) not found>' };
+        return { pass: v !== null && (expected instanceof RegExp ? matchesText(v, expected) : v === expected), received: v ?? '<element(s) not found>' };
       },
     }),
     toHaveCount: (expected: number) => ({
@@ -143,7 +143,7 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
       check: () => {
         const el = one();
         const v = el?.getAttribute(name) ?? null;
-        const pass = v !== null && (value === undefined || (value instanceof RegExp ? value.test(v) : v === value));
+        const pass = v !== null && (value === undefined || (value instanceof RegExp ? matchesText(v, value) : v === value));
         return { pass, received: v };
       },
     }),
@@ -153,7 +153,7 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
       expected,
       check: () => {
         const v = one()?.getAttribute('class') ?? '';
-        return { pass: expected instanceof RegExp ? expected.test(v) : normalize(v) === normalize(expected), received: v };
+        return { pass: expected instanceof RegExp ? matchesText(v, expected) : normalize(v) === normalize(expected), received: v };
       },
     }),
     toHaveId: (expected: Text) => ({
@@ -162,7 +162,7 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
       expected,
       check: () => {
         const v = one()?.id ?? '';
-        return { pass: expected instanceof RegExp ? expected.test(v) : v === expected, received: v };
+        return { pass: expected instanceof RegExp ? matchesText(v, expected) : v === expected, received: v };
       },
     }),
     toHaveAccessibleName: (expected: Text) => ({
@@ -226,7 +226,7 @@ function valueMatchers(actual: unknown): Record<string, ValueMatcher> {
     toContain: (e: unknown) =>
       m('toContain', e, () => (typeof actual === 'string' ? actual.includes(String(e)) : Array.isArray(actual) ? actual.includes(e) : false)),
     toContainEqual: (e: unknown) => m('toContainEqual', e, () => Array.isArray(actual) && actual.some((x) => deepEqual(x, e))),
-    toMatch: (e: Text) => m('toMatch', e, () => typeof actual === 'string' && (e instanceof RegExp ? e.test(actual) : actual.includes(e)), 'Expected pattern'),
+    toMatch: (e: Text) => m('toMatch', e, () => typeof actual === 'string' && (e instanceof RegExp ? matchesText(actual, e) : actual.includes(e)), 'Expected pattern'),
     toHaveLength: (e: number) => m('toHaveLength', e, () => (actual as { length?: number })?.length === e),
     toHaveProperty: (path: string, value?: unknown) =>
       m('toHaveProperty', path, () => {
