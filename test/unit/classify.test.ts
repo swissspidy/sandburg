@@ -500,6 +500,11 @@ test("a SvelteKit app without src/app.html is an app bug that says so, not an un
   ];
   const f = classify(input({ checks: [{ ...failedCheck, id: 'server-error', kind: 'console' }], runtimeOutput, declaredDependencies: ['@sveltejs/kit'] }));
   assert.deepEqual([f?.class, f?.rule, f?.message], ['app-bug', 'missing-app-template', 'src/app.html is missing: SvelteKit renders every page into it']);
+  // A configured kit.files.appTemplate is named as SvelteKit prints it, whatever its extension, spaces included.
+  for (const template of ['src/shell.htm', 'src/page templates/app.html']) {
+    const h = classify(input({ checks: [failedCheck], runtimeOutput: [`[runtime:stderr] ${template} does not exist`, runtimeOutput[1]], declaredDependencies: ['@sveltejs/kit'] }));
+    assert.deepEqual([h?.rule, h?.message], ['missing-app-template', `${template} is missing: SvelteKit renders every page into it`]);
+  }
   // Without SvelteKit's own line, still never a package named "__SERVER__".
   const g = classify(input({ checks: [failedCheck], runtimeOutput: runtimeOutput.slice(1), declaredDependencies: ['@sveltejs/kit'] }));
   assert.notEqual(g?.rule, 'undeclared-import');

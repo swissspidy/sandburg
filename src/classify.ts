@@ -196,7 +196,8 @@ function missingAppTemplate(output: string[]): string | null {
   const lines = output.map(unprefixed);
   if (!lines.some((l) => /Cannot find module ['"]__SERVER__\/internal\.js['"]/.test(l))) return null;
   for (const l of lines) {
-    const m = /^\s*(\S+\.html) does not exist$/.exec(l);
+    // The configured path as SvelteKit prints it: any name (not only .html), spaces included.
+    const m = /^\s*(\S.*?) does not exist$/.exec(l);
     if (m) return m[1];
   }
   return null;
