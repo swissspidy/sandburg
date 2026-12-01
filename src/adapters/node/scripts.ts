@@ -14,6 +14,7 @@
  */
 import { FRAMEWORKS } from '../../framework.ts';
 import { workspaceDirs } from '../../workspaces.ts';
+import { NODE_VALUE_FLAGS } from '../../node-runtime/names.ts';
 import type { FileTree, PackageJson } from '../../types.ts';
 
 type Files = Record<string, string | Uint8Array | { base64: string }>;
@@ -40,10 +41,8 @@ export interface ProxyRule {
 }
 
 const CONCURRENTLY_VALUE_OPTS = /^(-n|--names|-c|--prefix-colors|-p|--prefix|-l|--prefix-length|-t|--timestamp-format|-m|--max-processes|-s|--success|--restart-tries|--restart-after|--default-input-target|--kill-signal|--passthrough-arguments-separator)$/;
-/** Node's options that take a value as the next word (`node --watch-path src server.js`; see `node --help`). V8's (--max-old-space-size=…) take theirs after =. */
-const NODE_VALUE_OPTS = /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions|-e|--eval|-p|--print|--env-file|--env-file-if-exists|--input-type|--watch-path|--watch-kill-signal|--inspect-port|--debug-port|--title|--disable-warning|--redirect-warnings|--unhandled-rejections|--dns-result-order|--diagnostic-dir|--report-filename|--report-signal|--heapsnapshot-signal|--heapsnapshot-near-heap-limit|--icu-data-dir|--openssl-config|--experimental-config-file|--experimental-default-type|--localstorage-file|--max-http-header-size|--secure-heap|--secure-heap-min|--stack-trace-limit|--cpu-prof-dir|--cpu-prof-name|--cpu-prof-interval|--heap-prof-dir|--heap-prof-name|--heap-prof-interval|--allow-fs-read|--allow-fs-write|--disable-proto|--trace-event-categories|--trace-event-file-pattern|--tls-cipher-list|--tls-keylog|--use-largepages|--snapshot-blob)$/;
-/** Those of nodemon, tsx, ts-node and ts-node-dev, and the node options they pass on. */
-const RUNNER_VALUE_OPTS = /^(--watch-path|--exec|-e|--ext|--ignore|-i|--delay|--signal|-x|--tsconfig|-P|--project|--inspect-port|-r|--require|--import|--loader|--env-file)$/;
+/** Those of nodemon, tsx, ts-node and ts-node-dev; they take node's too (NODE_VALUE_FLAGS). */
+const RUNNER_VALUE_OPTS = /^(--watch-path|--exec|-e|--ext|--ignore|-i|--delay|--signal|-x|--tsconfig|-P|--project|-C|--compiler|-O|--compiler-options)$/;
 const FRONTEND_DIRS = ['', 'client', 'frontend', 'web', 'app', 'ui'];
 /** Other packages a root without a dev script may start its front end from. */
 const OTHER_DIRS = ['server', 'backend', 'api'];
@@ -81,8 +80,9 @@ function tokens(command: string): { word: string; start: number }[] {
 }
 
 /**
- * Whether a command uses what only a shell does: expansions (`$PORT`, backticks; not in single
- * quotes), pipes and redirections (not in quotes). Run directly, they would be the program's arguments.
+ * Whether a command uses what only a shell does: expansions (`$PORT`, backticks) and escapes (`a\\ b`),
+ * not in single quotes; pipes and redirections, not in quotes. Run directly, they would be the
+ * program's arguments.
  */
 function needsShell(command: string): boolean {
   let open: string | null = null;
@@ -90,8 +90,7 @@ function needsShell(command: string): boolean {
     const c = command[i];
     if (open === "'") {
       if (c === "'") open = null;
-    } else if (c === '\\') i++;
-    else if (c === '$' || c === '`') return true;
+    } else if (c === '$' || c === '`' || c === '\\') return true;
     else if (open === '"') {
       if (c === '"') open = null;
     } else if (c === '"' || c === "'") open = c;
@@ -129,13 +128,19 @@ export function expandScript(files: Files, dir: string, command: string, depth =
       for (let m; at < toks.length && (m = ASSIGNMENT.exec(toks[at].word)); at++) env[m[1]] = toks[at].word.slice(m[0].length);
     };
     assignments();
-    if (toks[at]?.word === 'cross-env') {
+    // `env PORT=1 node …`, `exec node …`: the command they run. With options (`env -u X`, `exec -a`), the shell's.
+    let unusual = false;
+    for (let w; (w = toks[at]?.word) === 'cross-env' || w === 'env' || w === 'exec'; ) {
+      if (toks[at + 1]?.word.startsWith('-')) {
+        unusual = true;
+        break;
+      }
       at++;
-      assignments();
+      if (w !== 'exec') assignments();
     }
     if (at === toks.length) continue;
     const words = toks.slice(at).map((t) => t.word);
-    const ctx = { env, shell: inherited.shell || needsShell(part) };
+    const ctx = { env, shell: inherited.shell || unusual || needsShell(part) };
     const recurse = (d: string, script: string) => expandScript(files, d, script, depth + 1, ctx);
     const [cmd, ...args] = words;
     if (cmd === 'cd' && args[0]) {
@@ -147,7 +152,7 @@ export function expandScript(files: Files, dir: string, command: string, depth =
       leaves.push(...recurse(cwd, rest.map(quote).join(' ')));
       continue;
     }
-    const run = npmRun(cmd, args);
+    const run = npmRun(cmd, args) ?? nodeRun(cmd, args);
     if (run) {
       const target = run.workspace !== undefined ? workspaceDir(files, cwd, run.workspace) : run.prefix ? joinDir(cwd, run.prefix) : cwd;
       const script = target === null ? undefined : readPackage(files, target)?.scripts[run.script];
@@ -216,6 +221,15 @@ function npmRun(cmd: string, args: string[]): { script: string; prefix?: string;
   return null;
 }
 
+/** `node --run x` (`--run=x`): the package's script x, as npm run runs it. */
+function nodeRun(cmd: string, args: string[]): { script: string; prefix?: string; workspace?: string } | null {
+  if (cmd !== 'node') return null;
+  const at = args.findIndex((a) => a === '--run' || a.startsWith('--run='));
+  if (at === -1) return null;
+  const script = args[at] === '--run' ? args[at + 1] : args[at].slice('--run='.length);
+  return script ? { script } : null;
+}
+
 /** A workspace package's directory, by name or by path (from `cwd`), or null if the project has none such. */
 function workspaceDir(files: Files, cwd: string, value: string): string | null {
   for (const dir of workspaceDirs(files as FileTree, rootPackage(files))) {
@@ -260,7 +274,9 @@ export function runnerPositionals(cmd: string, args: string[]): string[] {
     if (a === 'watch' && positional.length === 0 && (cmd === 'tsx' || cmd === 'esno')) continue;
     // Flags that take a value. --watch names a path for nodemon and ts-node-dev; for the others it
     // is node's own switch.
-    if (cmd === 'node' ? NODE_VALUE_OPTS.test(a) : RUNNER_VALUE_OPTS.test(a) || (/^(-w|--watch)$/.test(a) && /^(nodemon|ts-node-dev|node-dev)$/.test(cmd))) {
+    // nodemon's -C is --on-change-only.
+    const runner = cmd !== 'node' && (RUNNER_VALUE_OPTS.test(a) || (/^(-w|--watch)$/.test(a) && /^(nodemon|ts-node-dev|node-dev)$/.test(cmd)));
+    if ((NODE_VALUE_FLAGS.has(a) || runner) && !(cmd === 'nodemon' && a === '-C')) {
       i++;
       continue;
     }

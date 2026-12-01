@@ -30,7 +30,7 @@ export function startCommand(project: Project): { file?: string; bin?: string; a
       if (/^(node|nodemon|tsx|ts-node|ts-node-dev|esno)$/.test(cmd)) {
         const positional = runnerPositionals(cmd, args);
         if (positional[0]) return { file: positional[0].replace(/^\.\//, ''), argv: positional.slice(1), command: leaf.command, tsRunner: isTsRunner(leaf.command), ...env };
-      } else if (/^[a-z@][\w@/.-]*$/i.test(cmd) && !/^(npm|npx|yarn|pnpm|bun|cd|echo|rm|cp|mkdir|concurrently|cross-env)$/.test(cmd)) {
+      } else if (/^[a-z@][\w@/.-]*$/i.test(cmd) && !/^(npm|npx|yarn|pnpm|bun|cd|echo|rm|cp|mkdir|concurrently|cross-env|env|exec)$/.test(cmd)) {
         return { bin: cmd, argv: args, command: leaf.command, tsRunner: false, ...env };
       }
     }

@@ -294,6 +294,19 @@ test("a program started with node options resolves with their --conditions (reac
   assert.equal((await h.run(files, '/app/main.js')).stdout.trim(), 'production []\nthread production');
 });
 
+test('the program a dev script starts directly takes --conditions and --require from NODE_OPTIONS, as a child process does', async () => {
+  const files = {
+    'node_modules/cond/package.json': JSON.stringify({ name: 'cond', exports: { development: './dev.js', default: './prod.js' } }),
+    'node_modules/cond/dev.js': "module.exports = 'development';",
+    'node_modules/cond/prod.js': "module.exports = 'production';",
+    'setup.js': 'globalThis.setUp = (globalThis.setUp ?? 0) + 1;',
+    'main.js': "console.log(require('cond'), globalThis.setUp, JSON.stringify(process.execArgv));",
+  };
+  const out = await h.run(files, '/app/main.js', [], undefined, { env: { NODE_OPTIONS: '--conditions=development -r ./setup.js' } });
+  assert.equal(out.fatal, null);
+  assert.equal(out.stdout.trim(), 'development 1 []');
+});
+
 test('worker_threads: workerData, messages, a shared file system, SharedArrayBuffer + Atomics, exit codes', async () => {
   const out = await h.run(
     {

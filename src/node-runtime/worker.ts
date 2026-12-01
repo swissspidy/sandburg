@@ -454,7 +454,8 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
   moduleSystem = createModuleSystem({
     vfs,
     tsRunner,
-    conditions: child?.conditions ?? (msg.execArgv?.length ? nodeOptions(msg.execArgv, {}).conditions : undefined),
+    // The main program's from its node options and NODE_OPTIONS, as a child process's (child-process.ts).
+    conditions: child?.conditions ?? (msg.execArgv?.length || msg.env?.NODE_OPTIONS ? nodeOptions(msg.execArgv ?? [], msg.env ?? {}).conditions : undefined),
     packageOverride(filename: string) {
       for (const [pattern, make] of SQLITE_PACKAGES) {
         if (!pattern.test(filename)) continue;
@@ -715,8 +716,10 @@ function start(msg: Extract<ToWorker, { type: 'run' }>) {
   // The main program ends like a child process does: when nothing is left to do (a CLI that exits).
   if (!thread) exitWhenIdle();
   try {
-    // --require / --import (loaded in order, before the entry).
-    for (const p of msg.preload ?? []) moduleSystem.Module._load(p, null, false);
+    // --require / --import (loaded in order, before the entry): a child's come with its run; the main
+    // program's from its node options and NODE_OPTIONS (`"dev": "NODE_OPTIONS='-r dotenv/config' node server.js"`).
+    const preload = msg.preload ?? (thread ? [] : nodeOptions((proc.execArgv as string[] | undefined) ?? [], proc.env as Record<string, string>).preload.map((p) => (p.startsWith('.') ? `${projectRoot}/${p}` : p)));
+    for (const p of preload) moduleSystem.Module._load(p, null, false);
     const exports = msg.evalAs ? moduleSystem.runEval(msg.main, msg.evalAs) : moduleSystem.Module._load(msg.main, null, true);
     // An async main module (top-level await): its rejection is uncaught, as an ES module's evaluation's is in Node.
     const tla = (exports as Record<string, unknown> | null)?.__sandburg_tla as Promise<unknown> | undefined;

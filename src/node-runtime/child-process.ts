@@ -22,6 +22,7 @@ import { runScript } from './shell.ts';
 import { devScriptRunning, shellStepsAhead } from './process-tree.ts';
 import { serveSyncChild, syncChannel, type SyncEnd } from './sync-child.ts';
 import type { ThreadInit, ToWorker } from './messages.ts';
+import { NODE_VALUE_FLAGS } from './names.ts';
 
 const notSupported = (what: string) => Object.assign(new Error(`${what} is not available in the browser runtime`), { code: 'ENOSYS', errno: -38 });
 
@@ -71,8 +72,6 @@ function splitCommand(line: string): string[] {
 }
 
 const isNode = (cmd: string, execPath: string) => cmd === execPath || /(^|\/)node(\.exe)?$/.test(cmd);
-/** node's own flags that take a separate value (`--require x`). */
-const VALUE_FLAGS = new Set(['-r', '--require', '--import', '-C', '--conditions', '--unhandled-rejections', '--loader', '--experimental-loader', '--env-file', '--input-type', '--inspect-port', '--title', '--stack-size', '--max-old-space-size']);
 
 interface NodeCommand {
   execArgv: string[];
@@ -107,7 +106,7 @@ function parseNodeArgs(argv: string[]): NodeCommand {
     }
     if (isVersion(a)) version = true;
     execArgv.push(a);
-    if (VALUE_FLAGS.has(a) && i + 1 < argv.length) execArgv.push(argv[++i]);
+    if (NODE_VALUE_FLAGS.has(a) && i + 1 < argv.length) execArgv.push(argv[++i]);
   }
   if (evalCode !== null) return { execArgv, version, script: null, evalCode, args: argv.slice(i) };
   return { execArgv, version, script: argv[i] ?? null, evalCode: null, args: argv.slice(i + 1) };
@@ -131,7 +130,7 @@ export function nodeOptions(execArgv: string[], env: Record<string, string>) {
     else if (flag === '--unhandled-rejections') {
       const mode = value() as UnhandledRejections;
       if (UNHANDLED_REJECTIONS.includes(mode)) unhandledRejections = mode;
-    } else if (VALUE_FLAGS.has(flag) && inline === undefined) i++;
+    } else if (NODE_VALUE_FLAGS.has(flag) && inline === undefined) i++;
     else if (flag.startsWith('--') && inline === undefined) flags.push(flag);
   }
   return { conditions, preload, unhandledRejections, flags };
