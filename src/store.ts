@@ -9,9 +9,10 @@
  * Layout: <root>/blobs/ab/<sha256>, <root>/snapshots/<id>.json
  */
 import { createHash, type Hash } from 'node:crypto';
-import { access, link, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, link, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FileContent, FileTree } from './types.ts';
+import { renameRetrying } from './rename-retrying.ts';
 
 /** A file tree by content: path → the sha256 of its bytes. */
 export interface SnapshotManifest {
@@ -45,7 +46,8 @@ function blobHash(content: FileContent): string {
  * Adds a file tree to a cache key's hash (dev caches, Vite seeds), injectively: each file as its
  * kind, then its path and its bytes, each with its length. With separators alone one project could
  * spell another (a file holding "x\0b.js\0y" stood for two files, a text file holding
- * '{"base64":"AA=="}' for a binary one) and share what its runs start from.
+ * '{"base64":"AA=="}' for a binary one) and share what its runs start from. (Text whose lone
+ * surrogates differ is the same bytes, as it is on disk.)
  */
 export function hashFiles(hash: Hash, files: FileTree): Hash {
   const field = (bytes: Buffer) => {
@@ -55,7 +57,8 @@ export function hashFiles(hash: Hash, files: FileTree): Hash {
   };
   for (const path of Object.keys(files).sort()) {
     hash.update(typeof files[path] === 'string' ? 't' : 'b');
-    field(Buffer.from(path, 'utf8'));
+    // As JSON, which escapes a lone surrogate: as UTF-8, "a\ud800" and "a\udfff" are both "a\ufffd".
+    field(Buffer.from(JSON.stringify(path), 'utf8'));
     field(contentBytes(files[path]));
   }
   return hash;
@@ -152,12 +155,14 @@ async function atomicWrite(path: string, data: string | Buffer, { replace = true
   try {
     await writeFile(tmp, data);
     // link() never replaces; a file system without hard links gets the rename.
-    if (replace) await rename(tmp, path);
+    // On Windows a rename over a blob another put is renaming or reading fails while that handle is open.
+    if (replace) await renameRetrying(tmp, path);
     else
       await link(tmp, path).catch((err: NodeJS.ErrnoException) => {
-        if (err.code !== 'EEXIST') return rename(tmp, path);
+        if (err.code !== 'EEXIST') return renameRetrying(tmp, path);
       });
   } finally {
-    await rm(tmp, { force: true });
+    // Best effort (a scanner may hold it on Windows): resolve() does not count a temp file.
+    await rm(tmp, { force: true, maxRetries: 3 }).catch(() => {});
   }
 }

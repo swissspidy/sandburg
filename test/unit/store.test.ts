@@ -45,13 +45,16 @@ test('two different trees never share a snapshot id', () => {
   assert.notEqual(snapshotId(manifestOf({ a: 'x', b: 'y' })), snapshotId(manifestOf({ [`a\0${hx}\nb`]: 'y' })));
 });
 
-test("a JSON project's paths with control characters are refused", async () => {
+test("a JSON project's paths with a NUL, a line break or a lone surrogate are refused; a tab is a name", async () => {
   const root = await mkdtemp(join(tmpdir(), 'sandburg-store-'));
+  const tree = join(root, 'tree.json');
   try {
-    for (const path of ['a\0b', 'a\nb', 'a\rb', 'a\x7fb']) {
-      await writeFile(join(root, 'tree.json'), JSON.stringify({ 'index.html': 'x', [path]: 'y' }));
-      await assert.rejects(loadProject(join(root, 'tree.json')), /control character/);
+    for (const path of ['a\0b', 'a\nb', 'a\rb', 'a\ud800b']) {
+      await writeFile(tree, JSON.stringify({ 'index.html': 'x', [path]: 'y' }));
+      await assert.rejects(loadProject(tree), /NUL or a line break|not well-formed/);
     }
+    await writeFile(tree, JSON.stringify({ 'index.html': 'x', 'a\tb': 'y' }));
+    assert.ok('a\tb' in (await loadProject(tree)).files);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -20,6 +20,7 @@ import { ESM_MARKER } from '../../node-runtime/names.ts';
 import { contextAwaits, mayRewrite } from '../../node-runtime/await-context.ts';
 
 export type CompileKind = 'esm' | 'cjs' | 'ts';
+const COMPILE_KINDS = new Set<string>(['esm', 'cjs', 'ts'] satisfies CompileKind[]);
 
 /** eval("<JSON-style string literal>"), as webpack's eval devtools write each module. */
 const EVAL_LITERAL = /\beval\(("(?:[^"\\\n]|\\.)*")\)/g;
@@ -183,6 +184,11 @@ function remember(key: string, out: string): void {
 }
 
 export function compileForRuntime(code: string, path: string, kind: CompileKind, opts: { asyncModules?: boolean } = {}): string {
+  // The key is what the runtime asks for by digest (worker.ts, compile-ahead.ts), in the disk store
+  // all projects share: a known kind and a path without NUL keep "kind[\0async]\0path\0code" one
+  // compile's ("async\0/x.js" in sync mode was "/x.js" in async mode). Both come from a page's query.
+  if (!COMPILE_KINDS.has(kind)) throw new Error(`unknown compile kind: ${String(kind)}`);
+  if (path.includes('\0')) throw new Error(`a module path with a NUL: ${JSON.stringify(path)}`);
   const key = createHash('sha256').update(kind).update(opts.asyncModules ? '\0async' : '').update('\0').update(path).update('\0').update(code).digest('hex');
   const hit = compiled(key);
   if (hit !== undefined) return hit;

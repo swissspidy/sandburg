@@ -5,6 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { compileForRuntime, type CompileKind } from '../../src/adapters/node/compile.ts';
 import { devCacheKey } from '../../src/adapters/node/dev-cache.ts';
 import { viteSeed } from '../../src/adapters/node/vite-seed.ts';
 import { projectFromFiles } from '../../src/project.ts';
@@ -18,6 +19,16 @@ test('a binary file and a text file spelling its JSON have different dev-cache k
 
 test('a file whose content spells another file does not stand for both in a dev-cache key', () => {
   assert.notEqual(devCacheKey(project({ 'src/a.js': 'x', 'src/b.js': 'y' }), 'k'), devCacheKey(project({ 'src/a.js': 'x\0src/b.js\0y' }), 'k'));
+});
+
+test('paths whose lone surrogates differ have different dev-cache keys', () => {
+  assert.notEqual(devCacheKey(project({ 'a\ud800': '1', 'a\udfff': '2' }), 'k'), devCacheKey(project({ 'a\ud801': '1', 'a\udfff': '2' }), 'k'));
+});
+
+test('the host compiles only known kinds, and no path with a NUL (its key would be another compile\'s)', () => {
+  // As "kind[\0async]\0path\0code", ("esm", sync, "async\0/x.js") was ("esm", async, "/x.js").
+  assert.throws(() => compileForRuntime('export {}', 'async\0/x.js', 'esm'), /NUL/);
+  assert.throws(() => compileForRuntime('export {}', '/x.js', 'bogus' as CompileKind), /kind/);
 });
 
 test('a dev-cache key is stable and depends on the install', () => {
