@@ -248,8 +248,8 @@ function parseJsonc(source: string): unknown {
 
 /**
  * JSON with comments without them, in one pass (a pattern backtracks: an unclosed "/*" made one
- * look for its end from every one, seconds for a large file). An unclosed comment or string runs to
- * the end, which then does not parse.
+ * look for its end from every one, seconds for a large file). An unclosed comment runs to the end of
+ * the file, and what comes before it is read (as tsc reads it: `{"a": 1} /* …` is {a: 1}).
  */
 function withoutComments(source: string): string {
   let out = '';
@@ -803,14 +803,15 @@ function declaredFor(files: FileTree): { declared: (file: string) => Set<string>
 
 /**
  * The package a specifier names, or null for anything else: a relative path, a URL, an alias, a
- * built-in, a name npm does not allow ("__SERVER__"). classify() reads an unresolved import with it.
+ * built-in, a name npm does not allow ("__SERVER__"). `anyCase` takes capitals too, as legacy
+ * packages (JSONStream) and an app's typo ("React") have them: classify() reads an unresolved import so.
  */
-export function packageName(specifier: string): string | null {
+export function packageName(specifier: string, anyCase = false): string | null {
   // Relative, absolute, a scheme (node:, virtual:, astro:, https:), subpath imports (#) and aliases (~, $lib, @/).
   if (/^[./#~$]|^@\/|^[a-z][a-z0-9+.-]*:/i.test(specifier)) return null;
   const parts = specifier.split('/');
   const name = specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
-  return PACKAGE_NAME.test(name) && !BUILTINS.has(name) ? name : null;
+  return PACKAGE_NAME.test(anyCase ? name.toLowerCase() : name) && !BUILTINS.has(name) ? name : null;
 }
 
 /** The package a bare specifier names, or null for anything else (packageName's, an asset, a package frameworks provide). */

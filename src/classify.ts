@@ -16,7 +16,7 @@ const NODE_BUILTINS = [...builtinModules.filter((m) => !m.startsWith('node:')), 
  * host or a path ("https://api.weather.net/…"). The two are looked for apart, as one pattern for both
  * backtracks over the rest of the line from every name: seconds on an app's long line.
  */
-const STUBBED_MODULE = /(?<![\w./@-])(?:net|tls|dgram|dns|cluster|worker_threads|child_process)\b(?![/-])/i;
+const STUBBED_MODULE = /(?<![\w./@-])(?:net|tls|dgram|dns|cluster|worker_threads|child_process)\b(?!-|\/(?!promises\b))/i;
 const NOT_SUPPORTED = /not (?:supported|implemented)/i;
 const stubbedBuiltin = {
   test: (text: string) =>
@@ -27,20 +27,21 @@ const stubbedBuiltin = {
 };
 
 /**
- * Error texts that point at a limitation of the in-browser runtime, not the app. A signature that
- * `names` a module is about that module: an import of it that resolves to nothing is the runtime's,
- * not an undeclared package (undeclaredImport). Each takes linear time: the texts are the app's.
+ * Error texts that point at a limitation of the in-browser runtime, not the app. Each takes linear
+ * time: the texts are the app's.
  */
-const RUNTIME_SIGNATURES: { rule: string; pattern: { test(text: string): boolean }; names?: true }[] = [
+const RUNTIME_SIGNATURES: { rule: string; pattern: { test(text: string): boolean } }[] = [
   { rule: 'signature:bare-specifier', pattern: /Failed to resolve module specifier|Relative references must start with/i },
   { rule: 'signature:native-addon', pattern: /\.node['"]? (?:is not|cannot)|native (?:module|addon)|node-gyp|NODE_MODULE_VERSION/i },
   { rule: 'signature:stubbed-builtin', pattern: stubbedBuiltin },
   // A Node.js built-in the runtime does not implement.
-  { rule: 'signature:missing-builtin', pattern: new RegExp(`Cannot find module ['"](?:node:)?(?:${NODE_BUILTINS.join('|')})(?:/[a-z_/]+)?['"]`), names: true },
+  { rule: 'signature:missing-builtin', pattern: new RegExp(`Cannot find module ['"](?:node:)?(?:${NODE_BUILTINS.join('|')})(?:/[a-z_/]+)?['"]`) },
   // The runtime's emulated Node.js is older than the framework requires.
   { rule: 'signature:node-version', pattern: /Node\.js version >=? ?v?\d+(?:\.\d+)* is required|requires Node\.js/i },
   // esbuild's WebAssembly build, which the runtime installs in place of esbuild's binary (install-rules.ts).
-  { rule: 'signature:esbuild-wasm', pattern: /esbuild(?:-wasm)?[^\n]{0,200}?(?:initialize|not available)|Cannot find module ['"]esbuild-wasm['"]/i, names: true },
+  // Not "Cannot find module 'esbuild-wasm'": the runtime's shim reads the build from its path (a failure
+  // there is ENOENT), so that is the app's own require of a package it does not declare.
+  { rule: 'signature:esbuild-wasm', pattern: /esbuild(?:-wasm)?[^\n]{0,200}?(?:initialize|not available)/i },
   // The runtime's own worker failed to boot.
   { rule: 'signature:runtime-worker', pattern: /Initializing node worker failed/i },
   // A package's WebAssembly build trapped in one of its threads (a native build would have crashed too).
@@ -71,9 +72,11 @@ const COMPILE_ERROR = /Module build failed|Failed to compile|Transform failed wi
 
 /** JSON.parse's report of text that is not JSON (an HTML page fetched as data): the app's code ran, it compiled. */
 const JSON_PARSE_ERROR = /is not valid JSON|in JSON at position \d/;
+/** A bundler's report of a project file that does not parse, a .json one included (webpack's, Vite's). */
+const MODULE_PARSE_ERROR = /Module parse failed|\[plugin:vite:json\]/;
 
-/** Whether a text reports a compile error, on a line that is not JSON.parse's error. */
-const compileError = (text: string) => text.split('\n').some((line) => COMPILE_ERROR.test(line) && !JSON_PARSE_ERROR.test(line));
+/** Whether a text reports a compile error, on a line that is not JSON.parse's error at run time. */
+const compileError = (text: string) => text.split('\n').some((line) => COMPILE_ERROR.test(line) && (!JSON_PARSE_ERROR.test(line) || MODULE_PARSE_ERROR.test(line)));
 
 /** What a run recorded, for classify(). */
 export interface ClassifyInput {
@@ -244,10 +247,9 @@ const UNRESOLVED_IMPORT = /(?:Failed to resolve module specifier|Could not resol
 function undeclaredImport(errors: string[], declared: string[]): string | null {
   for (const text of errors) for (const m of text.matchAll(UNRESOLVED_IMPORT)) {
     // Not a package: a path, a subpath import, a built-in, or an alias ("@/components", "$lib", "~/x";
-    // npm names never start with "_": __SERVER__). Nor one a runtime signature is about (esbuild-wasm).
-    const pkg = packageName(m[1]);
-    if (!pkg || declared.includes(pkg) || NODE_BUILTINS.includes(pkg)) continue;
-    if (!RUNTIME_SIGNATURES.some((s) => s.names && s.pattern.test(m[0]))) return pkg;
+    // npm names never start with "_": __SERVER__). Capitals count: a legacy package (JSONStream), a typo ("React").
+    const pkg = packageName(m[1], true);
+    if (pkg && !declared.includes(pkg) && !NODE_BUILTINS.includes(pkg)) return pkg;
   }
   return null;
 }

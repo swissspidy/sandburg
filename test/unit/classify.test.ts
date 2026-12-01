@@ -510,14 +510,23 @@ test("a SvelteKit app without src/app.html is an app bug that says so, not an un
   assert.notEqual(g?.rule, 'undeclared-import');
 });
 
-test("esbuild's WebAssembly build that is not there is the runtime's signature, not an undeclared import", () => {
-  const f = classify(input({ phases: failedAt('start', "Error: Cannot find module 'esbuild-wasm'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1)") }));
-  assert.deepEqual([f?.class, f?.rule], ['runtime-unsupported', 'signature:esbuild-wasm']);
-  // Another package that is not declared still is.
-  const g = classify(input({ phases: failedAt('start', "Error: Cannot find module 'esbuild-plugin-x'") }));
-  assert.deepEqual([g?.class, g?.rule, g?.message], ['app-bug', 'undeclared-import', 'imports undeclared package "esbuild-plugin-x"']);
-  // A timeout still wins.
-  assert.equal(classify(input({ phases: failedAt('start', "Cannot find module 'esbuild-wasm'", undefined, 'timeout') }))?.class, 'timeout');
+test("the app's own require of esbuild-wasm it does not declare is an undeclared import; esbuild's WebAssembly build failing is the runtime's", () => {
+  // The runtime's shim reads esbuild-wasm from its path: "Cannot find module" is the app's require.
+  const f = classify(input({ phases: failedAt('start', "Error: Cannot find module 'esbuild-wasm'\nRequire stack:\n- /app/scripts/build.js") }));
+  assert.deepEqual([f?.class, f?.rule, f?.message], ['app-bug', 'undeclared-import', 'imports undeclared package "esbuild-wasm"']);
+  const g = classify(input({ phases: failedAt('start', 'Error: esbuild.transformSync() is not available in the browser runtime (esbuild-wasm has no synchronous API there)') }));
+  assert.deepEqual([g?.class, g?.rule], ['runtime-unsupported', 'signature:esbuild-wasm']);
+});
+
+test('an unresolved import of a package named with capitals is undeclared (a legacy package, a typo), not the runtime', () => {
+  const f = (message: string) => classify(input({ phases: failedAt('ready', 'waiting for render'), pageErrors: [{ source: 'app', message }] }));
+  for (const [message, pkg] of [
+    ["Error: Cannot find module 'JSONStream'", 'JSONStream'],
+    ['Failed to resolve module specifier "React". Relative references must start with either "/", "./", or "../".', 'React'],
+    ['Failed to resolve import "@Tanstack/react-query" from "src/App.tsx". Does the file exist?', '@Tanstack/react-query'],
+  ]) {
+    assert.deepEqual([f(message)?.class, f(message)?.rule, f(message)?.message], ['app-bug', 'undeclared-import', `imports undeclared package "${pkg}"`], message);
+  }
 });
 
 test('an alias that did not resolve ("@/…", "$lib", "~/…") is not an undeclared package', () => {
@@ -537,7 +546,7 @@ test('a stubbed Node.js module is named as a module, not as part of a host', () 
   const f = (message: string) => classify(input({ phases: failedAt('ready', 'ready: the page did not render'), pageErrors: [{ source: 'app', message }] }));
   assert.notEqual(f('Error: GET https://api.weather.net/v1/today: 501 Not Implemented')?.class, 'runtime-unsupported');
   assert.notEqual(f('Error: fetch http://net.example.org/x: not supported')?.class, 'runtime-unsupported');
-  for (const message of ['Error: net.createServer is not supported', "Error: Module 'node:dgram' is not implemented", 'child_process.fork() not implemented']) {
+  for (const message of ['Error: net.createServer is not supported', "Error: Module 'node:dgram' is not implemented", 'child_process.fork() not implemented', 'node:dns/promises is not implemented']) {
     assert.deepEqual([f(message)?.class, f(message)?.rule], ['runtime-unsupported', 'signature:stubbed-builtin'], message);
   }
 });
@@ -547,6 +556,9 @@ test("JSON.parse's error for an HTML answer is not a compile error", () => {
   assert.notEqual(f(`SyntaxError: Unexpected token '<', "<!doctype "... is not valid JSON`)?.rule, 'compile-error');
   assert.notEqual(f('SyntaxError: Unexpected token < in JSON at position 0')?.rule, 'compile-error');
   assert.equal(f("SyntaxError: Unexpected token '<'")?.rule, 'compile-error');
+  // A bundler's report of the project's .json file that does not parse is one.
+  assert.equal(f('Module parse failed: Unexpected token } in JSON at position 12 while parsing near \'{"a": 1,}\'')?.rule, 'compile-error');
+  assert.equal(f('[plugin:vite:json] Failed to parse JSON file. Unexpected token } in JSON at position 12')?.rule, 'compile-error');
 });
 
 test("a stack through a CDN's script is not the project's own; one the sandbox serves is", () => {
