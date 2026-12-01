@@ -24,6 +24,7 @@ export function readZip(buf: Buffer): ZipEntry[] {
   if (cdOffset === 0xffffffff || count === 0xffff) throw new Error('zip64 archives are not supported');
 
   const entries: ZipEntry[] = [];
+  const seen = new Set<string>();
   let total = 0;
   let p = cdOffset;
   for (let i = 0; i < count; i++) {
@@ -46,6 +47,9 @@ export function readZip(buf: Buffer): ZipEntry[] {
       throw new Error(`zip entry path escapes project root: ${name}`);
     }
     if (flags & 0x1) throw new Error(`encrypted zip entries are not supported: ${name}`);
+    // Two entries for one file (`a/b.js` and `a\\b.js`): which one is the app's is not for the reader to guess.
+    if (seen.has(name)) throw new Error(`zip has two entries for ${name}`);
+    seen.add(name);
     total += size;
     if (total > MAX_TOTAL_BYTES) throw new Error('zip expands beyond 256 MB');
 

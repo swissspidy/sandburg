@@ -181,8 +181,8 @@ export function frameworkInfo(framework: Framework): FrameworkInfo | undefined {
  * A package.json's text as an object, as Node.js and npm read it: a leading byte order mark (Windows
  * editors write one) is not part of the JSON. Throws on invalid JSON.
  */
-export function parsePackageJson(text: string): PackageJson {
-  return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as PackageJson;
+export function parsePackageJson<T = PackageJson>(text: string): T {
+  return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as T;
 }
 
 /** Which framework a project uses, from its dependencies and config files. */

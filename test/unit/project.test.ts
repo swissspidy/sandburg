@@ -4,7 +4,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectFramework, loadProject, projectFromFiles } from '../../src/project.ts';
-import { subProject } from '../../src/adapters/node/plan.ts';
+import { linkedBin, subProject } from '../../src/adapters/node/plan.ts';
+import { planOf } from '../../src/adapters/node/local-packages.ts';
+import { expandScript } from '../../src/adapters/node/scripts.ts';
 import { tempDir } from './temp-dir.ts';
 
 const fixture = fileURLToPath(new URL('../../fixtures/vite-react-counter', import.meta.url));
@@ -74,12 +76,18 @@ test("build output (dist, build, coverage) is left out at the project's root onl
 });
 
 test('a package.json saved with a byte order mark (Windows editors) is read, and kept as it is', async () => {
-  const pkg = '\uFEFF{"name":"app","workspaces":["packages/*"],"devDependencies":{"vite":"^6.0.0"}}';
-  const fromFiles = projectFromFiles({ 'package.json': pkg, 'packages/ui/package.json': '\uFEFF{"name":"ui"}' }, { name: 'dir', path: '/x' });
+  const pkg = '\uFEFF{"name":"app","workspaces":["packages/*"],"scripts":{"dev":"vite"},"devDependencies":{"vite":"^6.0.0"}}';
+  const ui = '\uFEFF{"name":"ui","version":"1.0.0","bin":{"ui-cli":"cli.js"}}';
+  const fromFiles = projectFromFiles({ 'package.json': pkg, 'packages/ui/package.json': ui, 'packages/ui/cli.js': '' }, { name: 'dir', path: '/x' });
   assert.equal(fromFiles.packageJson?.name, 'app');
   assert.equal(fromFiles.framework, 'vite');
   assert.equal(fromFiles.files['package.json'], pkg);
   assert.equal(subProject(fromFiles, 'packages/ui').packageJson?.name, 'ui');
+  // The install plan links the workspace package, and its bin is found; scripts expand.
+  const plan = planOf(fromFiles);
+  assert.deepEqual(plan.workspaces, { ui: 'packages/ui' });
+  assert.equal(linkedBin(fromFiles, plan, 'ui-cli'), 'node_modules/ui/cli.js');
+  assert.notDeepEqual(expandScript(fromFiles.files, '', 'npm run dev'), []);
 
   // From disk, a monorepo's package found through its root's workspaces.
   const dir = tempDir('sandburg-project-');

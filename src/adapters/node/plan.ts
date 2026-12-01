@@ -114,7 +114,7 @@ export function linkedBin(project: Project, plan: InstallPlan, bin: string): str
     const text = project.files[`${dir}/package.json`];
     if (typeof text !== 'string') continue;
     try {
-      const pkg = JSON.parse(text) as { name?: unknown; bin?: unknown };
+      const pkg = parsePackageJson<{ name?: unknown; bin?: unknown }>(text);
       const name = link.slice('node_modules/'.length);
       const file = typeof pkg.bin === 'string' ? (name.split('/').pop() === bin ? pkg.bin : null) : pkg.bin && typeof pkg.bin === 'object' ? (pkg.bin as Record<string, unknown>)[bin] : null;
       if (typeof file !== 'string') continue;

@@ -145,7 +145,7 @@ function settingsFiles(files: FileTree): FileTree {
 function normalizedPackageJson(content: FileTree[string]): string {
   if (typeof content !== 'string') return JSON.stringify(content);
   try {
-    const { name: _n, version: _v, description: _d, private: _p, author: _a, license: _l, ...rest } = parsePackageJson(content) as Record<string, unknown>;
+    const { name: _n, version: _v, description: _d, private: _p, author: _a, license: _l, ...rest } = parsePackageJson<Record<string, unknown>>(content);
     return JSON.stringify(rest);
   } catch {
     return content;

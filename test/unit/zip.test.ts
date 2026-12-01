@@ -132,6 +132,7 @@ test('names: UTF-8 without the flag (Info-ZIP), the Unicode Path field, Latin-1 
 test("backslash separators (PowerShell 5.1's Compress-Archive) are folders, and still cannot escape", () => {
   const entries = stripCommonRoot(readZip(makeZip({ 'myapp\\': '', 'myapp\\package.json': '{}', 'myapp\\src\\main.ts': '' })));
   assert.deepEqual(entries.map((e) => e.path), ['package.json', 'src/main.ts']);
+  assert.throws(() => readZip(makeZip({ 'app/a/b.js': '1', 'app\\a\\b.js': '2' })), /two entries for app\/a\/b\.js/);
   for (const evil of ['..\\..\\evil.txt', 'app\\..\\..\\evil.txt', '\\evil.txt']) assert.throws(() => readZip(makeZip({ [evil]: 'x' })), /escapes project root/, evil);
 });
 
