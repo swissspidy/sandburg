@@ -85,11 +85,22 @@ export const recordLayout = (record: string): number | null => {
 
 /**
  * Whether an install's .sandburg-complete says its lockfile may start another install's resolution
- * (Installer.startFromClosest): npm resolved it itself. One a project's lockfile (or pnpm/yarn pins)
- * seeded holds what that project chose, which another project's install must never take: a record
- * from before this was told (no `lends`) is not lent either.
+ * (Installer.startFromClosest): npm resolved it itself, with no alias in its tree. One a project's
+ * lockfile (or pnpm/yarn pins) seeded holds what that project chose, and one with an alias puts
+ * another package at a name (`"ms": "npm:is-number@2.1.0"`, the project's or a dependency's), which
+ * a later install wanting that name would keep: another project's install must never take either.
+ * A record from before this was told (no `lends`) is not lent either.
  */
-const recordLends =(record: string): boolean => /\blends\b/.test(record);
+const recordLends = (record: string): boolean => /\blends\b/.test(record);
+
+/** Whether a resolved lockfile has an entry whose package is not the one its location names (an `npm:` alias). */
+function hasAlias(lock: { packages?: Record<string, { name?: unknown } | null> }): boolean {
+  return Object.entries(lock.packages ?? {}).some(([loc, e]) => {
+    if (loc === '' || !e || typeof e.name !== 'string') return false;
+    const at = loc.lastIndexOf('node_modules/');
+    return at === -1 || loc.slice(at + 'node_modules/'.length) !== e.name;
+  });
+}
 
 /** The file system's reads of a record (recordOf); tests stand in their own. */
 interface RecordReads {
@@ -363,8 +374,11 @@ export class Installer {
         // The index is written with the install (see loadIndex): this process walked it anyway.
         const index = walkIndex(tmp);
         await writeFile(join(tmp, INDEX_FILE), JSON.stringify(index));
-        // Lent to later installs only when npm resolved it from no project's lockfile or pins (recordLends).
-        await writeFile(join(tmp, '.sandburg-complete'), completeRecord(lock === null && (manifest as Manifest).sandburgPins === undefined));
+        // Lent to later installs only when npm resolved it from no project's lockfile or pins, and the
+        // lockfile it lends (as the install left it) has no alias (recordLends).
+        const lent = await readFile(join(tmp, 'package-lock.json'), 'utf8').then((text) => JSON.parse(text) as Parameters<typeof hasAlias>[0], () => null);
+        const lends = lock === null && (manifest as Manifest).sandburgPins === undefined && lent !== null && !hasAlias(lent);
+        await writeFile(join(tmp, '.sandburg-complete'), completeRecord(lends));
         if (await settle(tmp, dir, done)) this.indexes.set(key, Promise.resolve(index));
       } catch (err) {
         // A failed install's directory is nobody's: sweep() only knows complete installs by their key.
