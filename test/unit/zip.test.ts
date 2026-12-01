@@ -133,6 +133,9 @@ test("backslash separators (PowerShell 5.1's Compress-Archive) are folders, and 
   const entries = stripCommonRoot(readZip(makeZip({ 'myapp\\': '', 'myapp\\package.json': '{}', 'myapp\\src\\main.ts': '' })));
   assert.deepEqual(entries.map((e) => e.path), ['package.json', 'src/main.ts']);
   assert.throws(() => readZip(makeZip({ 'app/a/b.js': '1', 'app\\a\\b.js': '2' })), /two entries for app\/a\/b\.js/);
+  // Other spellings of one path are duplicates too, and an entry is stored under its plain spelling.
+  for (const twin of ['app/./a/b.js', 'app//a/b.js', './app/a/b.js']) assert.throws(() => readZip(makeZip({ 'app/a/b.js': '1', [twin]: '2' })), /two entries for app\/a\/b\.js/, twin);
+  assert.deepEqual(readZip(makeZip({ 'app/./a//b.js': '1' })).map((e) => e.path), ['app/a/b.js']);
   for (const evil of ['..\\..\\evil.txt', 'app\\..\\..\\evil.txt', '\\evil.txt']) assert.throws(() => readZip(makeZip({ [evil]: 'x' })), /escapes project root/, evil);
 });
 

@@ -39,13 +39,15 @@ export function readZip(buf: Buffer): ZipEntry[] {
     const localOffset = buf.readUInt32LE(p + 42);
     const rawName = buf.subarray(p + 46, p + 46 + nameLen);
     // Windows PowerShell 5.1's Compress-Archive separates with backslashes.
-    const name = entryName(rawName, flags, buf.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen)).replace(/\\/g, '/');
+    const spelled = entryName(rawName, flags, buf.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen)).replace(/\\/g, '/');
     p += 46 + nameLen + extraLen + commentLen;
 
-    if (name.endsWith('/')) continue; // directory
-    if (name.startsWith('/') || /^[a-z]:/i.test(name) || name.split('/').includes('..')) {
-      throw new Error(`zip entry path escapes project root: ${name}`);
+    if (spelled.endsWith('/')) continue; // directory
+    if (spelled.startsWith('/') || /^[a-z]:/i.test(spelled) || spelled.split('/').includes('..')) {
+      throw new Error(`zip entry path escapes project root: ${spelled}`);
     }
+    // One spelling per file: `a/./b.js` and `a//b.js` are `a/b.js`, so they count as duplicates of it.
+    const name = spelled.split('/').filter((part) => part !== '' && part !== '.').join('/');
     if (flags & 0x1) throw new Error(`encrypted zip entries are not supported: ${name}`);
     // Two entries for one file (`a/b.js` and `a\\b.js`): which one is the app's is not for the reader to guess.
     if (seen.has(name)) throw new Error(`zip has two entries for ${name}`);
