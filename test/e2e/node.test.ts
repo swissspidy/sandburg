@@ -607,6 +607,32 @@ test('a dev script whose API answers GET / with plain text sent as text/html sho
   assert.equal(result.status, 'passed', JSON.stringify(result.failure ?? result.checks.filter((c) => c.status !== 'passed'), null, 2));
 });
 
+// A dev script of several commands (pagePort) whose only server streams a body sent as text/html that
+// tells nothing (no markup) and keeps it open on the probe: the probe gives up on it, and the server is
+// the app once nothing else is starting, not a wait without end.
+test('a dev script whose only server keeps a text/html answer without markup open on the first GET / is the app', async () => {
+  const project = projectFromFiles(
+    {
+      'package.json': JSON.stringify({ name: 'dev-open-text-html', private: true, type: 'module', scripts: { dev: 'echo starting && node server.mjs' } }),
+      'server.mjs': [
+        "import { createServer } from 'node:http';",
+        'let first = true;',
+        'createServer((q, s) => {',
+        "  s.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });",
+        "  if (first && q.url === '/') { first = false; s.write('Loading'); return; }",
+        "  s.end('<h1>the app</h1>');",
+        '}).listen(Number(process.env.PORT || 3000));',
+      ].join('\n'),
+    },
+    { name: 'dev-open-text-html', path: 'dev-open-text-html' },
+  );
+  const result = await session.run(project, {
+    outDir,
+    checks: { renders: async ({ app, expect }) => expect(app.getByRole('heading', { level: 1 })).toHaveText('the app') },
+  });
+  assert.equal(result.status, 'passed', JSON.stringify(result.failure ?? result.checks.filter((c) => c.status !== 'passed'), null, 2));
+});
+
 // esbuild runs its WebAssembly build in the runtime (install-rules.ts): relative entry points and
 // output paths are the working directory's, as under Node, not / (#194).
 test("esbuild.build() with relative entry points and packages: 'external' builds into the project", async () => {

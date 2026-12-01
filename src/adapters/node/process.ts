@@ -331,7 +331,12 @@ export class NodeProcess {
       probed.add(port);
       lastPort = Date.now();
       const channel = new MessageChannel();
+      let decided = false;
+      let sniffTimer: ReturnType<typeof setTimeout> | undefined;
       const done = (page: boolean) => {
+        if (decided) return;
+        decided = true;
+        clearTimeout(sniffTimer);
         if (page && found === null) found = port;
         settled++;
         channel.port1.close();
@@ -339,7 +344,8 @@ export class NodeProcess {
       };
       // An answer without a Content-Type (a hand-written http server) is a page if its body starts as HTML does;
       // one sent as text/html, if its body has markup (see probeAnswer). Its first bytes are kept until they
-      // tell (a chunk can end inside the first tag), or it ends.
+      // tell (a chunk can end inside the first tag), or it ends, or SERVER_PROBE_MS pass: a body that stays
+      // open with a few bytes that tell nothing is not the page, and must not keep pagePort from settling.
       let sniffed: Uint8Array | null = null;
       let sniff: (bytes: Uint8Array) => boolean | null = sniffHtml;
       channel.port1.onmessage = (e) => {
@@ -363,6 +369,7 @@ export class NodeProcess {
           if (type !== undefined) sniff = sniffMarkup;
           if (m.type === 'full') return done(!!m.body && sniff(new Uint8Array(m.body)) === true);
           sniffed = new Uint8Array(0);
+          sniffTimer = setTimeout(() => done(false), SERVER_PROBE_MS);
         }
       };
       this.request(port, { method: 'GET', url: '/', headers: [['accept', 'text/html']], body: null }, channel.port2);
