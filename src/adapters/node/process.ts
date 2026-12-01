@@ -117,9 +117,9 @@ const UPGRADE_REQUIRED = 426;
 const SERVER_PROBE_MS = 2000;
 
 /**
- * What the head of an answer to pagePort's probe (GET /) tells: whether it is the page (null: no
- * Content-Type, the body tells), and whether it said it serves something else (notPage: a status
- * of 400 or more, or a Content-Type other than HTML or plain text, as an API's JSON).
+ * What the head of an answer to pagePort's probe (GET /) tells: whether it is the page (null: the
+ * body tells, see sniffHtml and sniffMarkup), and whether it said it serves something else (notPage:
+ * a status of 400 or more, or a Content-Type other than HTML or plain text, as an API's JSON).
  */
 export function probeAnswer(status: number, contentType: string | undefined): { page: boolean | null; notPage: boolean } {
   // A WebSocket-only server (Vite's HMR server in middleware mode, on 24678): neither the page nor an API.
@@ -127,6 +127,9 @@ export function probeAnswer(status: number, contentType: string | undefined): { 
   if (status >= 400) return { page: false, notPage: true };
   if (contentType === undefined) return { page: null, notPage: false };
   const html = /html/i.test(contentType);
+  // HTML by its Content-Type, but Express's res.send('API server running') says text/html of any
+  // string (#199): a 2xx answer is the page only if its body has markup. A redirect is taken as it says.
+  if (html && status < 300) return { page: null, notPage: false };
   return { page: html, notPage: !html && !/^\s*text\/plain/i.test(contentType) };
 }
 
@@ -162,6 +165,19 @@ export function sniffHtml(bytes: Uint8Array): boolean | null {
 /** Whether a whole body without a Content-Type is HTML (see sniffHtml). */
 export function looksLikeHtml(bytes: Uint8Array): boolean {
   return sniffHtml(bytes) === true;
+}
+
+/**
+ * Whether a body sent as text/html has markup: a whole tag, a doctype or a comment in its first bytes
+ * (a page may start with a fragment, as `<h1>`), not only text, as a server's plain-text status line
+ * sent as text/html (Express's res.send of a string). null while the bytes so far have none.
+ */
+export function sniffMarkup(bytes: Uint8Array): boolean | null {
+  const head = new TextDecoder().decode(bytes.subarray(0, SNIFF_BYTES));
+  // A whole start or end tag, a doctype or a comment: not a lone `<` in text (`a<b`). A quoted
+  // attribute value may hold `<` or `>` (`<input value="<">`).
+  if (/<!--|<!doctype\s|<\/?[a-z][a-z0-9-]*(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>/i.test(head)) return true;
+  return bytes.length >= SNIFF_BYTES ? false : null;
 }
 
 export class NodeProcess {
@@ -317,24 +333,36 @@ export class NodeProcess {
       probed.add(port);
       lastPort = Date.now();
       const channel = new MessageChannel();
+      let decided = false;
+      let sniffTimer: ReturnType<typeof setTimeout> | undefined;
       const done = (page: boolean) => {
+        if (decided) return;
+        decided = true;
+        clearTimeout(sniffTimer);
         if (page && found === null) found = port;
         settled++;
         channel.port1.close();
+        // The rest of an answer decided before its end is not read: it may still end by itself (a page's
+        // render), but one still open SERVER_PROBE_MS later is cancelled, as a client that went away. Its
+        // server learns it, and the request no longer counts as in flight (activity()).
+        setTimeout(() => this.cancel(id), SERVER_PROBE_MS);
         for (const w of this.waiters) w();
       };
-      // An answer without a Content-Type (a hand-written http server) is a page if its body starts as HTML does.
-      // Its first bytes are kept until they tell (a chunk can end inside the first tag), or it ends.
+      // An answer without a Content-Type (a hand-written http server) is a page if its body starts as HTML does;
+      // one sent as text/html, if its body has markup (see probeAnswer). Its first bytes are kept until they
+      // tell (a chunk can end inside the first tag), or it ends, or SERVER_PROBE_MS pass: a body that stays
+      // open with a few bytes that tell nothing is not the page, and must not keep pagePort from settling.
       let sniffed: Uint8Array | null = null;
+      let sniff: (bytes: Uint8Array) => boolean | null = sniffHtml;
       channel.port1.onmessage = (e) => {
         const m = e.data as { type: string; status?: number; headers?: [string, string][]; body?: ArrayBuffer; chunk?: Uint8Array };
         if (sniffed) {
-          if (m.type !== 'chunk') return done(m.type === 'end' && looksLikeHtml(sniffed));
+          if (m.type !== 'chunk') return done(m.type === 'end' && sniff(sniffed) === true);
           const joined = new Uint8Array(Math.min(sniffed.length + m.chunk!.length, SNIFF_BYTES));
           joined.set(sniffed);
           joined.set(m.chunk!.subarray(0, joined.length - sniffed.length), sniffed.length);
           sniffed = joined;
-          const page = sniffHtml(sniffed);
+          const page = sniff(sniffed);
           return page === null ? undefined : done(page);
         }
         if (m.type === 'start' || m.type === 'full' || m.type === 'error') {
@@ -344,11 +372,16 @@ export class NodeProcess {
           const answer = probeAnswer(m.status!, type);
           if (answer.notPage) notPage = true;
           if (answer.page !== null) return done(answer.page);
-          if (m.type === 'full') return done(!!m.body && looksLikeHtml(new Uint8Array(m.body)));
+          if (type !== undefined) sniff = sniffMarkup;
+          if (m.type === 'full') return done(!!m.body && sniff(new Uint8Array(m.body)) === true);
           sniffed = new Uint8Array(0);
+          sniffTimer = setTimeout(() => {
+            done(false);
+            this.cancel(id);
+          }, SERVER_PROBE_MS);
         }
       };
-      this.request(port, { method: 'GET', url: '/', headers: [['accept', 'text/html']], body: null }, channel.port2);
+      const id = this.request(port, { method: 'GET', url: '/', headers: [['accept', 'text/html']], body: null }, channel.port2);
     };
     const tick = setInterval(() => {
       for (const w of this.waiters) w();
@@ -430,14 +463,14 @@ export class NodeProcess {
    * Forwards a request from the service worker to the server on `port`; the response streams back over
    * `reply`. `byLocalUrl`: the page asked for the server by its localhost URL (/__sandburg_backend/<port>/…).
    */
-  request(port: number, request: BridgedRequest, reply: BridgeReply, byLocalUrl = false): void {
+  request(port: number, request: BridgedRequest, reply: BridgeReply, byLocalUrl = false): number | null {
     // A program that only exited may leave child processes serving (see 'exit'); one that failed (also
     // after it exited: the page's compiler, a WebAssembly thread) may never answer.
     const gone = this.terminated ? `${this.label} stopped` : this.failure ? `${this.label} crashed: ${this.failure.message.split('\n')[0]}` : null;
     if (gone) {
       reply.postMessage({ type: 'error', message: gone });
       reply.close();
-      return;
+      return null;
     }
     const id = this.nextId++;
     this.pending.set(id, reply);
@@ -454,6 +487,19 @@ export class NodeProcess {
     // The server is at localhost:<port>, as on the developer's machine (a service worker's request carries no Host).
     headers.push(['host', `localhost:${port}`]);
     this.send({ type: 'request', id, port, method: request.method, url: request.url, headers, body: request.body }, request.body ? [request.body] : []);
+    return id;
+  }
+
+  /**
+   * Gives up on a request still waiting for (the rest of) its answer, as a client that went away: its
+   * server learns it, and it no longer counts as in flight (activity()). Its reply port is the caller's.
+   */
+  private cancel(id: number | null): void {
+    if (id === null || !this.pending.delete(id)) return;
+    this.sent.delete(id);
+    this.answering.delete(id);
+    this.fromProgram.delete(id);
+    this.send({ type: 'request-cancel', id });
   }
 
   /**
