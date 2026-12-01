@@ -536,11 +536,19 @@ export class Session {
         const browser = this.browser;
         // Opened once the app's port is known: only the app's own host and port bypass the proxy, not
         // every port on *.sandburg.localhost (a TURN server over TCP, say, on another of the host's ports).
-        const open = async (appHost?: string) => {
+        // Not once the start phase has ended (its deadline passed: the run closes what it has and goes
+        // on without waiting for the runtime's start). One context per run: a held tab reuses it.
+        const open = async (appHost?: string, signal?: AbortSignal) => {
+          if (context) return context.pages()[0] ?? context.newPage();
+          signal?.throwIfAborted();
           const opened = await browser.newContext({
             viewport: { width: 1280, height: 800 },
             proxy: { server: own.server, bypass: appHost ? `<-loopback>,${appHost}` : '<-loopback>' },
           });
+          if (signal?.aborted) {
+            await opened.close().catch(() => {});
+            signal.throwIfAborted();
+          }
           context = opened;
           recordRequestFailures(opened, run);
           recordDocuments(opened, run);
@@ -714,7 +722,7 @@ export class Session {
   private async runNode(
     node: NodeRuntime,
     run: RunState,
-    open: (appHost?: string) => Promise<Page>,
+    open: (appHost?: string, signal?: AbortSignal) => Promise<Page>,
     project: Project,
     runId: string,
     outDir: string,
@@ -728,12 +736,13 @@ export class Session {
       await run.phase('mount', timeouts.mount, () => node.mount(project));
       run.install = await run.phase('install', timeouts.install, () => node.install());
       // The tab's routes and capture for the app's origin are part of starting it: an error there is the phase's.
-      const started = await run.phase('start', timeouts.start, async () => {
+      const started = await run.phase('start', timeouts.start, async (signal) => {
         const { port } = await node.start();
         // *.sandburg.localhost resolves to loopback; this host and port alone bypass the proxy.
         const host = `${runId.toLowerCase()}-ref.${SANDBOX_DOMAIN}:${port}`;
         const origin = `http://${host}`;
-        const opened = (page = await open(host));
+        const opened = (page = await open(host, signal));
+        signal.throwIfAborted();
         await this.egress.attach(opened.context(), origin, node.egress, run.network ?? undefined, { routeAll: true });
         run.capture(opened, origin);
         return { origin, page: opened };

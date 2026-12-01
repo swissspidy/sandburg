@@ -126,28 +126,38 @@ const WEBRTC_IP_HANDLING = ['--webrtc-ip-handling-policy=disable_non_proxied_udp
  * reach the network around the egress gateway. A peer connection with no ICE servers gathers its host
  * candidates, UDP ones, at once where UDP is allowed; under the policy it gathers none, and the check
  * ends when gathering is complete (~125 ms in the page, ~200 ms with its context: Chrome for Testing
- * 158 and its headless shell).
+ * 158 and its headless shell). Gathering that does not complete within `timeoutMs` fails the check too:
+ * a session that cannot tell does not open, rather than hang.
  */
-export async function refuseWebRtcUdp(browser: Browser, executablePath = process.env.SANDBURG_CHROMIUM): Promise<void> {
+export async function refuseWebRtcUdp(browser: Browser, executablePath = process.env.SANDBURG_CHROMIUM, timeoutMs = 5_000): Promise<void> {
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
+    // A candidate it gathered (null: none, false: gathering did not complete in time).
     const candidate = await page.evaluate(
-      () =>
-        new Promise<string | null>((resolve) => {
+      (timeoutMs) =>
+        new Promise<string | null | false>((resolve) => {
           const pc = new RTCPeerConnection();
-          const end = (found: string | null) => {
+          const end = (found: string | null | false) => {
+            clearTimeout(timer);
             pc.close();
             resolve(found);
           };
+          const timer = setTimeout(() => end(false), timeoutMs);
           pc.addEventListener('icecandidate', (e) => e.candidate?.candidate && e.candidate.type !== 'relay' && end(e.candidate.candidate));
           pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && end(null));
           pc.createDataChannel('check');
           void pc.createOffer().then((offer) => pc.setLocalDescription(offer));
         }),
+      timeoutMs,
     );
     if (candidate === null) return;
     const named = executablePath ? ` ${executablePath} (SANDBURG_CHROMIUM or executablePath) is that browser: use Playwright's Chromium, or a build that knows one of the switches.` : '';
+    if (candidate === false) {
+      throw new BrowserSetupError(
+        `Chromium ${browser.version()} did not finish gathering WebRTC candidates within ${timeoutMs} ms, so Sandburg cannot tell whether it keeps WebRTC off UDP (${WEBRTC_IP_HANDLING.join(' and ')}), and runs no app in it.${named}`,
+      );
+    }
     throw new BrowserSetupError(
       `Chromium ${browser.version()} gives WebRTC UDP despite ${WEBRTC_IP_HANDLING.join(' and ')} (it gathered "${candidate}"): an app could reach the network around the egress gateway, so Sandburg runs no app in it.${named}`,
     );

@@ -17,7 +17,7 @@ import { chromium, type Browser, type BrowserContext, type Frame, type LaunchOpt
 import { BrowserSetupError, launchOptions, missingBrowser, refuseWebRtcUdp } from '../../src/orchestrator/launch.ts';
 import { EgressProxy } from '../../src/orchestrator/egress-proxy.ts';
 import { newEgressStats, originMatcher } from '../../src/orchestrator/egress.ts';
-import { Session, type NodeRuntime } from '../../src/orchestrator/session.ts';
+import { Session, type NodeRuntime, type SessionOptions } from '../../src/orchestrator/session.ts';
 import { tempDir } from '../unit/temp-dir.ts';
 
 let udp: Socket;
@@ -111,6 +111,8 @@ for (const [name, options] of browsers) {
     await proxy.listen();
     try {
       await refuseWebRtcUdp(browser, options.executablePath);
+      // Gathering that does not complete in time fails the check (here: before it can).
+      await assert.rejects(refuseWebRtcUdp(browser, undefined, 0), /did not finish gathering WebRTC candidates within 0 ms/);
       // As Session.openTab: the context's own egress proxy, only the host server bypassing it.
       const context: BrowserContext = await browser.newContext({ proxy: { server: proxy.server, bypass: '<-loopback>,*.sandburg.localhost:1' } });
       const page = await context.newPage();
@@ -156,8 +158,50 @@ test('a Chromium that gives WebRTC UDP is refused, naming the browser', async (t
   }
 });
 
-test("the reference runtime's page reaches no other port on *.sandburg.localhost: WebRTC's TURN over TCP goes to its egress proxy", async () => {
-  // A TCP server another port of the host's: what a TURN server over TCP would be.
+/** A fake reference runtime whose start() serves `html` once `starting` lets it; `app` is its server. */
+function fakeRuntime(html: string, starting: Promise<void> = Promise.resolve()): NodeRuntime & { app: Server } {
+  const app = createHttpServer((_, res) => res.setHeader('content-type', 'text/html').end(html));
+  return {
+    app,
+    name: 'fake-reference',
+    version: '1',
+    egress: [],
+    probe: () => ({ verdict: 'supported' }),
+    mount: async () => {},
+    install: async () => ({ resolution: 'none', lockfileHonored: false, dependencies: {} }),
+    start: async () => {
+      await starting;
+      await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+      return { port: (app.address() as AddressInfo).port };
+    },
+    logs: () => [],
+    dispose: async () => void app.close(),
+  };
+}
+
+/** A project directory for a fake runtime's run. */
+function project(): string {
+  const dir = tempDir('sandburg-webrtc-');
+  writeFileSync(join(dir, 'package.json'), '{"name":"webrtc-app","private":true}');
+  return dir;
+}
+
+/** An open Session; skips the test if its browser is not installed (never in CI). */
+async function openSession(t: TestContext, dir: string): Promise<Session | null> {
+  const options: SessionOptions = { spareTab: false, storeDir: join(dir, '.store'), cacheDir: join(dir, '.cache'), codeCacheDir: null };
+  const s = new Session(options);
+  try {
+    await s.open();
+    return s;
+  } catch (err) {
+    if (!(err instanceof BrowserSetupError && /is not installed/.test(err.message)) || process.env.CI) throw err;
+    t.skip(`not installed: ${err.message}`);
+    return null;
+  }
+}
+
+test("the reference runtime's page reaches no other port on *.sandburg.localhost: WebRTC's TURN over TCP goes to its egress proxy", async (t) => {
+  // A TCP server on another port of the host's: what a TURN server over TCP would be.
   const connections: string[] = [];
   const tcp: Server = createTcpServer((socket) => {
     connections.push(`from ${socket.remotePort}`);
@@ -166,44 +210,55 @@ test("the reference runtime's page reaches no other port on *.sandburg.localhost
   });
   tcp.on('error', () => {});
   await new Promise<void>((resolve) => tcp.listen(0, '127.0.0.1', resolve));
-  const tcpPort = (tcp.address() as AddressInfo).port;
-  const connected = new Promise<void>((resolve) => tcp.once('connection', () => resolve()));
-  // The app: a page that asks for that TURN server, and says when gathering is complete.
-  const html = `<!doctype html><body><script>
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: 'turn:other.sandburg.localhost:${tcpPort}?transport=tcp', username: 'u', credential: 'c' }] });
-    pc.createDataChannel('x');
-    pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { pc.close(); document.body.dataset.gathered = ''; } });
-    pc.createOffer().then((o) => pc.setLocalDescription(o));
-  </script></body>`;
-  const app = createHttpServer((_, res) => res.setHeader('content-type', 'text/html').end(html));
-  const runtime: NodeRuntime = {
-    name: 'fake-reference',
-    version: '1',
-    egress: [],
-    probe: () => ({ verdict: 'supported' }),
-    mount: async () => {},
-    install: async () => ({ resolution: 'none', lockfileHonored: false, dependencies: {} }),
-    start: async () => {
-      await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
-      return { port: (app.address() as AddressInfo).port };
-    },
-    logs: () => [],
-    dispose: async () => void app.close(),
-  };
-  const dir = tempDir('sandburg-webrtc-');
-  writeFileSync(join(dir, 'package.json'), '{"name":"webrtc-app","private":true}');
-  writeFileSync(join(dir, 'index.html'), html);
-  const s = new Session({ spareTab: false, storeDir: join(dir, '.store'), cacheDir: join(dir, '.cache'), codeCacheDir: null });
-  await s.open();
+  let s: Session | null = null;
   try {
-    const run = s.run(dir, { nodeRuntime: () => runtime, readySelector: 'body[data-gathered]', outDir: join(dir, '.out') });
+    const tcpPort = (tcp.address() as AddressInfo).port;
+    const connected = new Promise<void>((resolve) => tcp.once('connection', () => resolve()));
+    // The app: a page that asks for that TURN server, and says when gathering is complete.
+    const html = `<!doctype html><body><script>
+      const pc = new RTCPeerConnection({ iceServers: [{ urls: 'turn:other.sandburg.localhost:${tcpPort}?transport=tcp', username: 'u', credential: 'c' }] });
+      pc.createDataChannel('x');
+      pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { pc.close(); document.body.dataset.gathered = ''; } });
+      pc.createOffer().then((o) => pc.setLocalDescription(o));
+    </script></body>`;
+    const dir = project();
+    s = await openSession(t, dir);
+    if (!s) return;
+    const run = s.run(dir, { nodeRuntime: () => fakeRuntime(html), readySelector: 'body[data-gathered]', outDir: join(dir, '.out') });
     const result = await Promise.race([run, connected.then(() => null)]);
     assert.deepEqual(connections, [], 'TCP reached another port on the host');
     assert.ok(result, 'the run ended');
     assert.equal(result.phases.find((p) => p.name === 'ready')?.status, 'ok', JSON.stringify(result.failure));
     assert.ok(result.network.blocked.some((b) => b.method === 'CONNECT' && b.url.includes(`other.sandburg.localhost:${tcpPort}`)), JSON.stringify(result.network.blocked));
   } finally {
-    await s.close();
+    await s?.close();
     tcp.close();
+  }
+});
+
+test("a reference runtime that starts after its start phase timed out gets no browser context: the run had closed what it had", async (t) => {
+  const dir = project();
+  const s = await openSession(t, dir);
+  if (!s) return;
+  try {
+    let release = () => {};
+    const starting = new Promise<void>((resolve) => (release = resolve));
+    const runtime = fakeRuntime('<p>late</p>', starting);
+    t.after(() => void runtime.app.close());
+    const result = await s.run(dir, { nodeRuntime: () => runtime, infraRetries: 0, timeouts: { start: 50 }, outDir: join(dir, '.out') });
+    assert.equal(result.phases.find((p) => p.name === 'start')?.status, 'timeout');
+    const browser = (s as unknown as { browser: Browser }).browser;
+    release();
+    await new Promise((resolve) => runtime.app.once('listening', resolve));
+    // The late start's continuation runs in the microtasks after it returns; a context it asked for is
+    // created before one asked for after it (one connection to the browser, in order).
+    await new Promise((resolve) => setImmediate(resolve));
+    const probe = await browser.newContext();
+    await probe.close();
+    // The session's own (the code cache compiles axe-core in one while it opens) aside.
+    const contexts = browser.contexts().filter((c) => !c.pages().some((p) => p.url().startsWith('http://code-cache.sandburg.invalid/')));
+    assert.deepEqual(contexts.map((c) => c.pages().map((p) => p.url())), []);
+  } finally {
+    await s.close();
   }
 });
