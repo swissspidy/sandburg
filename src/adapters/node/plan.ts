@@ -5,7 +5,7 @@
  */
 import { expandScript, frontendProxy, isTsRunner, runnerPositionals } from './scripts.ts';
 import { extraDependencies } from './install-rules.ts';
-import { detectFramework } from '../../framework.ts';
+import { detectFramework, parsePackageJson } from '../../framework.ts';
 import type { Project } from '../../types.ts';
 import type { HostInstall } from './browser.ts';
 import { planOf, type InstallPlan } from './local-packages.ts';
@@ -45,7 +45,7 @@ export function subProject(project: Project, dir: string): Project {
   for (const [path, content] of Object.entries(project.files)) if (path.startsWith(prefix)) files[path.slice(prefix.length)] = content;
   let packageJson: Project['packageJson'] = null;
   try {
-    packageJson = typeof files['package.json'] === 'string' ? JSON.parse(files['package.json']) : null;
+    packageJson = typeof files['package.json'] === 'string' ? parsePackageJson(files['package.json']) : null;
   } catch {
     // reported by npm at install
   }
