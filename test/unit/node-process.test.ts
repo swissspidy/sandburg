@@ -102,7 +102,8 @@ test("a runtime that does not say what the app read is waited for no longer than
   assert.equal(proc.projectReadsWaiting, 0);
 });
 
-test("pagePort gives up on a text/html answer that stays open without markup: the request is cancelled, not left in flight (#199)", async (t) => {
+/** pagePort on a NodeProcess whose only server answers its probe with a text/html body that stays open after `body`. */
+async function probeKeptOpen(t: TestContext, body: string) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const { proc, from, sent } = start(t);
   from({ type: 'listening', port: 3000 });
@@ -112,13 +113,50 @@ test("pagePort gives up on a text/html answer that stays open without markup: th
   const probe = sent.find((m) => m.type === 'request')!;
   assert.ok(probe, 'the probe was sent');
   from({ type: 'response-start', id: probe.id, status: 200, statusText: 'OK', headers: [['content-type', 'text/html; charset=utf-8']] });
-  from({ type: 'response-chunk', id: probe.id, chunk: new TextEncoder().encode('Loading') });
+  from({ type: 'response-chunk', id: probe.id, chunk: new TextEncoder().encode(body) });
   await new Promise((resolve) => setImmediate(resolve));
+  const cancels = () => sent.filter((m) => m.type === 'request-cancel');
+  return { proc, from, port, probe, cancels };
+}
+
+test('pagePort gives up on a text/html answer that stays open without markup: the request is cancelled, not left in flight (#199)', async (t) => {
+  const { proc, port, probe, cancels } = await probeKeptOpen(t, 'Loading');
   assert.equal(proc.activity().inflight, 1);
   t.mock.timers.tick(2_000);
-  assert.deepEqual(sent.filter((m) => m.type === 'request-cancel'), [{ type: 'request-cancel', id: probe.id }]);
+  assert.deepEqual(cancels(), [{ type: 'request-cancel', id: probe.id }]);
   assert.equal(proc.activity().inflight, 0);
   // Not the page, but the only port: taken once the patience is over.
   t.mock.timers.tick(1_000);
   assert.equal(await port, 3000);
+});
+
+test('a probe decided before its answer ended cancels the request if it is still open SERVER_PROBE_MS later (#199)', async (t) => {
+  for (const [body, page] of [
+    ['<!doctype html><h1>the page</h1>', true],
+    ['x'.repeat(512), false],
+  ] as const) {
+    await t.test(page ? 'markup' : '512 bytes without markup', async (t) => {
+      const { proc, port, probe, cancels } = await probeKeptOpen(t, body);
+      if (page) assert.equal(await port, 3000);
+      // Decided, but the rest of the answer may still end by itself: not cancelled yet.
+      assert.deepEqual(cancels(), []);
+      assert.equal(proc.activity().inflight, 1);
+      t.mock.timers.tick(2_000);
+      assert.deepEqual(cancels(), [{ type: 'request-cancel', id: probe.id }]);
+      assert.equal(proc.activity().inflight, 0);
+      if (!page) {
+        t.mock.timers.tick(1_000);
+        assert.equal(await port, 3000);
+      }
+    });
+  }
+});
+
+test("a probe's answer that ends by itself after the probe decided is not cancelled", async (t) => {
+  const { proc, from, port, probe, cancels } = await probeKeptOpen(t, '<h1>the page</h1>');
+  assert.equal(await port, 3000);
+  from({ type: 'response-end', id: probe.id });
+  assert.equal(proc.activity().inflight, 0);
+  t.mock.timers.tick(2_000);
+  assert.deepEqual(cancels(), []);
 });

@@ -341,6 +341,10 @@ export class NodeProcess {
         if (page && found === null) found = port;
         settled++;
         channel.port1.close();
+        // The rest of an answer decided before its end is not read: it may still end by itself (a page's
+        // render), but one still open SERVER_PROBE_MS later is cancelled, as a client that went away. Its
+        // server learns it, and the request no longer counts as in flight (activity()).
+        setTimeout(() => this.cancel(id), SERVER_PROBE_MS);
         for (const w of this.waiters) w();
       };
       // An answer without a Content-Type (a hand-written http server) is a page if its body starts as HTML does;
@@ -372,7 +376,6 @@ export class NodeProcess {
           sniffed = new Uint8Array(0);
           sniffTimer = setTimeout(() => {
             done(false);
-            // Its server is told the client went away, and the request no longer counts as in flight (activity()).
             this.cancel(id);
           }, SERVER_PROBE_MS);
         }
