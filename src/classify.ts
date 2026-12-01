@@ -119,6 +119,10 @@ export function classify(input: ClassifyInput): Failure | null {
     return failure('runtime-unsupported', 'probe', 'probe-unsupported', input.probe.reason, []);
   }
 
+  const template = missingAppTemplate(output);
+  if (template) {
+    return failure('app-bug', failedPhase?.name ?? 'checks', 'missing-app-template', `${template} is missing: SvelteKit renders every page into it`, [`${template} does not exist`, ...appErrors]);
+  }
   if (undeclared) {
     return failure('app-bug', failedPhase?.name ?? 'checks', 'undeclared-import', `imports undeclared package "${undeclared}"`, appErrors);
   }
@@ -183,12 +187,29 @@ function sourceTimeout(failedPhase: PhaseRecord | undefined, input: ClassifyInpu
   return failure('app-bug', 'ready', found.rule, describeFinding(found), [`ready timed out; the app read ${found.file}, ${whatIsWrong(found)}`, ...input.pageErrors.filter((e) => e.source === 'app').map((e) => e.message)]);
 }
 
+/**
+ * SvelteKit's page template (src/app.html, or kit.files.appTemplate) is not there: SvelteKit logs
+ * "<path> does not exist" and writes no `__SERVER__/internal.js`, so every page answers 500 with
+ * "Cannot find module '__SERVER__/internal.js'". The template's path, or null.
+ */
+function missingAppTemplate(output: string[]): string | null {
+  const lines = output.map(unprefixed);
+  if (!lines.some((l) => /Cannot find module ['"]__SERVER__\/internal\.js['"]/.test(l))) return null;
+  for (const l of lines) {
+    // The configured path as SvelteKit prints it: any name (not only .html), spaces included.
+    const m = /^\s*(\S.*?) does not exist$/.exec(l);
+    if (m) return m[1];
+  }
+  return null;
+}
+
 /** How the browser, esbuild, Vite and Node report an import that resolves to nothing. */
 const UNRESOLVED_IMPORT = /(?:Failed to resolve module specifier|Could not resolve|Failed to resolve import|Cannot find (?:module|package)) ["']([^"']+)["']/g;
 
 function undeclaredImport(errors: string[], declared: string[]): string | null {
   for (const text of errors) for (const m of text.matchAll(UNRESOLVED_IMPORT)) {
-    if (m[1].startsWith('.') || m[1].startsWith('/') || m[1].startsWith('#') || m[1].startsWith('node:')) continue;
+    // Not a package: a path, a subpath import, a built-in, or an alias (npm names never start with "_": __SERVER__).
+    if (m[1].startsWith('.') || m[1].startsWith('/') || m[1].startsWith('#') || m[1].startsWith('_') || m[1].startsWith('node:')) continue;
     const parts = m[1].split('/');
     const pkg = m[1].startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
     if (!declared.includes(pkg) && !NODE_BUILTINS.includes(pkg)) return pkg;
