@@ -370,10 +370,14 @@ export class NodeProcess {
           if (type !== undefined) sniff = sniffMarkup;
           if (m.type === 'full') return done(!!m.body && sniff(new Uint8Array(m.body)) === true);
           sniffed = new Uint8Array(0);
-          sniffTimer = setTimeout(() => done(false), SERVER_PROBE_MS);
+          sniffTimer = setTimeout(() => {
+            done(false);
+            // Its server is told the client went away, and the request no longer counts as in flight (activity()).
+            this.cancel(id);
+          }, SERVER_PROBE_MS);
         }
       };
-      this.request(port, { method: 'GET', url: '/', headers: [['accept', 'text/html']], body: null }, channel.port2);
+      const id = this.request(port, { method: 'GET', url: '/', headers: [['accept', 'text/html']], body: null }, channel.port2);
     };
     const tick = setInterval(() => {
       for (const w of this.waiters) w();
@@ -455,14 +459,14 @@ export class NodeProcess {
    * Forwards a request from the service worker to the server on `port`; the response streams back over
    * `reply`. `byLocalUrl`: the page asked for the server by its localhost URL (/__sandburg_backend/<port>/…).
    */
-  request(port: number, request: BridgedRequest, reply: BridgeReply, byLocalUrl = false): void {
+  request(port: number, request: BridgedRequest, reply: BridgeReply, byLocalUrl = false): number | null {
     // A program that only exited may leave child processes serving (see 'exit'); one that failed (also
     // after it exited: the page's compiler, a WebAssembly thread) may never answer.
     const gone = this.terminated ? `${this.label} stopped` : this.failure ? `${this.label} crashed: ${this.failure.message.split('\n')[0]}` : null;
     if (gone) {
       reply.postMessage({ type: 'error', message: gone });
       reply.close();
-      return;
+      return null;
     }
     const id = this.nextId++;
     this.pending.set(id, reply);
@@ -479,6 +483,19 @@ export class NodeProcess {
     // The server is at localhost:<port>, as on the developer's machine (a service worker's request carries no Host).
     headers.push(['host', `localhost:${port}`]);
     this.send({ type: 'request', id, port, method: request.method, url: request.url, headers, body: request.body }, request.body ? [request.body] : []);
+    return id;
+  }
+
+  /**
+   * Gives up on a request still waiting for (the rest of) its answer, as a client that went away: its
+   * server learns it, and it no longer counts as in flight (activity()). Its reply port is the caller's.
+   */
+  private cancel(id: number | null): void {
+    if (id === null || !this.pending.delete(id)) return;
+    this.sent.delete(id);
+    this.answering.delete(id);
+    this.fromProgram.delete(id);
+    this.send({ type: 'request-cancel', id });
   }
 
   /**

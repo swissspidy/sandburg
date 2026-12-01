@@ -8,7 +8,8 @@ Object.assign(globalThis, { location: { origin: 'https://sandbox.test', host: 's
 
 /** A NodeProcess on a runtime worker that only takes messages (ended with the test), and what it hears back from it. */
 function start(t: TestContext) {
-  const worker = { postMessage() {}, terminate() {}, onmessage: null, onerror: null } as unknown as Worker;
+  const sent: { type: string; id?: number }[] = [];
+  const worker = { postMessage: (m: { type: string; id?: number }) => sent.push(m), terminate() {}, onmessage: null, onerror: null } as unknown as Worker;
   const proc = new NodeProcess({ files: {}, env: {}, installKey: null, nodeModules: null, log: () => {}, worker });
   t.after(() => proc.terminate());
   const from = (m: Partial<FromWorker>) => (worker.onmessage as (e: { data: unknown }) => void)({ data: m });
@@ -18,7 +19,7 @@ function start(t: TestContext) {
     proc.request(3000, { method: 'GET', url: '/', headers: [], body: null }, reply);
     return got;
   };
-  return { proc, from, ask };
+  return { proc, from, ask, sent };
 }
 
 test('requests waiting when the runtime crashes or is stopped get an error, as do those sent after', (t) => {
@@ -99,4 +100,25 @@ test("a runtime that does not say what the app read is waited for no longer than
   from({ type: 'project-reads', id: 2, reads: ['src/a.ts'], installed: [] });
   assert.deepEqual(await answered, { reads: ['src/a.ts'], installed: [] });
   assert.equal(proc.projectReadsWaiting, 0);
+});
+
+test("pagePort gives up on a text/html answer that stays open without markup: the request is cancelled, not left in flight (#199)", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const { proc, from, sent } = start(t);
+  from({ type: 'listening', port: 3000 });
+  const port = proc.pagePort(1_000);
+  // Let pagePort send its probe.
+  for (let i = 0; i < 10 && !sent.some((m) => m.type === 'request'); i++) await Promise.resolve();
+  const probe = sent.find((m) => m.type === 'request')!;
+  assert.ok(probe, 'the probe was sent');
+  from({ type: 'response-start', id: probe.id, status: 200, statusText: 'OK', headers: [['content-type', 'text/html; charset=utf-8']] });
+  from({ type: 'response-chunk', id: probe.id, chunk: new TextEncoder().encode('Loading') });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(proc.activity().inflight, 1);
+  t.mock.timers.tick(2_000);
+  assert.deepEqual(sent.filter((m) => m.type === 'request-cancel'), [{ type: 'request-cancel', id: probe.id }]);
+  assert.equal(proc.activity().inflight, 0);
+  // Not the page, but the only port: taken once the patience is over.
+  t.mock.timers.tick(1_000);
+  assert.equal(await port, 3000);
 });
