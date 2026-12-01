@@ -9,6 +9,8 @@ import { FsError, norm, type VStat, type Vfs } from '../vfs.ts';
 import { bindContext } from '../async-context.ts';
 import { realpath } from '../links.ts';
 import { onLaterIo, PROMISIFY_CUSTOM, received } from './process.ts';
+import { netServers } from './net.ts';
+import { servers as httpServers } from './http.ts';
 
 type PathLike = string | Buffer | URL;
 type Encoding = BufferEncoding | null | undefined;
@@ -173,8 +175,12 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   /** How far descriptor 0 has been read: what stdin holds, read once, as a pipe is. */
   let stdinRead = 0;
   const stdinLeft = () => (stdin() ?? new Uint8Array()).subarray(stdinRead);
-  /** A path as an absolute, normal one; `syscall` names the call in its error, as Node's does. */
-  const abs = (p: PathLike, syscall = 'open'): string => {
+  /**
+   * A path as an absolute, normal one; `syscall` names the call in its error, as Node's does. With
+   * `made` (a recursive mkdir), a missing directory a `..` walks through is made, as mkdir -p makes
+   * each part in turn; the first made goes in `made`.
+   */
+  const abs = (p: PathLike, syscall = 'open', made?: string[]): string => {
     let s = typeof p === 'string' ? p : p instanceof URL ? decodeURIComponent(p.pathname) : Buffer.isBuffer(p) ? p.toString() : String(p);
     if (s.startsWith('file://')) s = decodeURIComponent(new URL(s).pathname);
     // An empty path is no file (not the working directory).
@@ -186,12 +192,20 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
       const parts = full.split('/');
       for (let i = 1; i < parts.length; i++) {
         if (parts[i] !== '..') continue;
-        const kind = vfs.kind(norm(parts.slice(0, i).join('/') || '/'));
-        if (kind !== 'dir') throw new FsError(kind ? 'ENOTDIR' : 'ENOENT', syscall, path);
+        const dir = norm(parts.slice(0, i).join('/') || '/');
+        const kind = vfs.kind(dir);
+        if (!kind && made) {
+          const first = vfs.mkdir(dir, true);
+          if (first && !made.length) made.push(first);
+        } else if (kind !== 'dir') throw new FsError(kind ? 'ENOTDIR' : 'ENOENT', syscall, path);
       }
     }
     if (full.length > 1 && full.endsWith('/') && vfs.kind(path) === 'file') throw new FsError('ENOTDIR', syscall, path);
     return path;
+  };
+  /** A file made at a path with a trailing slash: EISDIR, as open(2) with O_CREAT has it (not a file without the slash). */
+  const noSlashedFile = (p: PathLike, path: string) => {
+    if (typeof p === 'string' && p.length > 1 && p.endsWith('/') && !vfs.exists(path)) throw new FsError('EISDIR', 'open', path);
   };
   const enc = (o: EncOpt): Encoding => (typeof o === 'string' || o === null ? o : o?.encoding);
   const toBytes = (data: unknown, e?: Encoding): Uint8Array => {
@@ -228,6 +242,7 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     const path = abs(p);
     if (f & constants.O_CREAT && f & constants.O_EXCL && vfs.exists(path)) throw new FsError('EEXIST', 'open', path);
     if (!(f & constants.O_CREAT)) vfs.stat(path, 'open');
+    noSlashedFile(p, path);
     if (f & constants.O_APPEND) vfs.write(path, bytes, true);
     else if (f & constants.O_TRUNC || !vfs.exists(path)) vfs.write(path, bytes);
     else vfs.writeAt(path, bytes, 0);
@@ -315,6 +330,16 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     };
     await copy(abs(from, 'cp'), abs(to, 'cp'), cpShown(from), cpShown(to));
   }
+  /**
+   * What chmod, chown and utimes change must be there: a file, a directory, or a socket a server
+   * listens on, which has no file here (Nuxt chmods its vite-node socket once it listens).
+   */
+  function metadataTarget(p: PathLike, syscall: string): void {
+    const path = abs(p, syscall);
+    if (vfs.exists(path)) return;
+    for (const key of [p, path]) if (typeof key === 'string' && (netServers.has(key) || httpServers.has(key))) return;
+    throw new FsError('ENOENT', syscall, path);
+  }
   function accessSync(p: PathLike): void {
     vfs.stat(abs(p, 'access'), 'access');
   }
@@ -372,6 +397,7 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     const f = openFlags(flags);
     if (!vfs.exists(path)) {
       if (!(f & constants.O_CREAT)) vfs.stat(path, 'open');
+      noSlashedFile(p, path);
       vfs.write(path, new Uint8Array());
     } else if (f & constants.O_CREAT && f & constants.O_EXCL) throw new FsError('EEXIST', 'open', path);
     else if (vfs.stat(path).kind === 'dir') {
@@ -485,13 +511,31 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     lstatSync: statSync,
     readFileSync,
     writeFileSync,
-    appendFileSync: (p: PathLike | number, data: unknown, o?: EncOpt) => (typeof p === 'number' ? void writeSync(p, toBytes(data, enc(o))) : vfs.write(abs(p), toBytes(data, enc(o)), true)),
+    appendFileSync: (p: PathLike | number, data: unknown, o?: EncOpt) => {
+      if (typeof p === 'number') return void writeSync(p, toBytes(data, enc(o)));
+      const path = abs(p);
+      noSlashedFile(p, path);
+      vfs.write(path, toBytes(data, enc(o)), true);
+    },
     readdirSync,
-    mkdirSync: (p: PathLike, o?: { recursive?: boolean } | number) => vfs.mkdir(abs(p, 'mkdir'), typeof o === 'object' && !!o?.recursive),
+    mkdirSync: (p: PathLike, o?: { recursive?: boolean } | number) => {
+      const recursive = typeof o === 'object' && !!o?.recursive;
+      const made: string[] = [];
+      const first = vfs.mkdir(abs(p, 'mkdir', recursive ? made : undefined), recursive);
+      return made[0] ?? first;
+    },
     rmdirSync: (p: PathLike, o?: { recursive?: boolean }) => vfs.rmdir(abs(p, 'rmdir'), !!o?.recursive),
     rmSync,
     unlinkSync: (p: PathLike) => vfs.unlink(abs(p, 'unlink')),
-    renameSync: (a: PathLike, b: PathLike) => vfs.rename(abs(a, 'rename'), abs(b, 'rename')),
+    renameSync: (a: PathLike, b: PathLike) => {
+      const from = abs(a, 'rename');
+      const to = abs(b, 'rename');
+      vfs.rename(from, to);
+      // An open descriptor follows its file, as an inode does: writes after go to where it is now.
+      for (const f of fds.values()) {
+        if (f.path === from || f.path.startsWith(`${from}/`)) f.path = to + f.path.slice(from.length);
+      }
+    },
     copyFileSync,
     cpSync,
     accessSync,
@@ -509,8 +553,8 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     fsyncSync: () => {},
     fdatasyncSync: () => {},
     // Modes, owners and times are not kept: these check their arguments and that the file is there, as Node's.
-    chmodSync: (p: PathLike) => void vfs.stat(abs(p, 'chmod'), 'chmod'),
-    chownSync: (p: PathLike) => void vfs.stat(abs(p, 'chown'), 'chown'),
+    chmodSync: (p: PathLike) => metadataTarget(p, 'chmod'),
+    chownSync: (p: PathLike) => metadataTarget(p, 'chown'),
     fchmodSync: (fd: number, mode: number | string) => {
       checkFd(fd, 'fchmod');
       checkMode(mode);
@@ -525,9 +569,9 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
       checkOwner(gid, 'gid');
       if (!vfs.exists(abs(p))) throw new FsError('ENOENT', 'lchown', abs(p));
     },
-    utimesSync: (p: PathLike) => void vfs.stat(abs(p, 'utime'), 'utime'),
+    utimesSync: (p: PathLike) => metadataTarget(p, 'utime'),
     futimesSync: () => {},
-    lutimesSync: (p: PathLike) => void vfs.stat(abs(p, 'lutime'), 'lutime'),
+    lutimesSync: (p: PathLike) => metadataTarget(p, 'lutime'),
     symlinkSync: (_t: PathLike, p: PathLike) => {
       throw new FsError('EINVAL', 'symlink', abs(p));
     },
@@ -784,6 +828,8 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     const w = new EventEmitter() as EventEmitter & { close(): void; ref(): unknown; unref(): unknown };
     let queued: [string, string][] = [];
     let closed = false;
+    // Listeners run in the async context fs.watch was called in, as other fs callbacks do.
+    const bound = bindContext((() => flush()) as never) as () => void;
     const flush = () => {
       const batch = queued;
       queued = [];
@@ -791,7 +837,7 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     };
     const off = vfs.watchPath(root, recursive, (event, changed) => {
       const name = changed === root ? changed.slice(changed.lastIndexOf('/') + 1) : changed.slice(root === '/' ? 1 : root.length + 1);
-      if (!queued.length) later(flush);
+      if (!queued.length) later(bound);
       queued.push([event, name]);
     });
     if (cb) w.on('change', cb);
@@ -814,17 +860,18 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     let prev = now();
     let pending = false;
     let stopped = false;
+    const onChange = bindContext((() => {
+      pending = false;
+      if (stopped) return;
+      const curr = now();
+      const was = prev;
+      prev = curr;
+      cb(curr, was);
+    }) as never) as () => void;
     const unwatch = vfs.watchPath(path, false, (_e, changed) => {
       if (changed !== path || pending) return;
       pending = true;
-      later(() => {
-        pending = false;
-        if (stopped) return;
-        const curr = now();
-        const was = prev;
-        prev = curr;
-        cb(curr, was);
-      });
+      later(onChange);
     });
     const off = () => {
       stopped = true;

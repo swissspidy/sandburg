@@ -237,3 +237,86 @@ test('fs: an empty path, a trailing slash after a file and a .. after a missing 
     handleFd: -1,
   });
 });
+
+test('fs: a recursive mkdir makes what a .. walks through; a file is not made at a path with a trailing slash; a descriptor follows its file when renamed; watch listeners keep their async context', async () => {
+  const out = await h.run(
+    {
+      'main.js': `
+        const fs = require('fs');
+        const { AsyncLocalStorage } = require('async_hooks');
+        ${CODE}
+        const o = {};
+        o.mkdirDotdot = code(() => fs.mkdirSync('/app/d/m1/../m2', { recursive: true }));
+        o.made = fs.readdirSync('/app/d').sort();
+        o.mkdirDotdotNotRecursive = code(() => fs.mkdirSync('/app/d/x1/../x2'));
+        o.mkdirDeep = code(() => fs.mkdirSync('/app/d/a/b/../../c/e', { recursive: true }));
+        o.madeDeep = fs.readdirSync('/app/d', { recursive: true }).sort();
+        fs.writeFileSync('/app/d/f', 'f');
+        o.mkdirDotdotFile = code(() => fs.mkdirSync('/app/d/f/../g', { recursive: true }));
+        o.writeSlash = code(() => fs.writeFileSync('/app/d/nf/', 'x'));
+        o.appendSlash = code(() => fs.appendFileSync('/app/d/nf/', 'x'));
+        o.openSlash = code(() => fs.openSync('/app/d/nf/', 'w'));
+        o.slashMade = fs.existsSync('/app/d/nf');
+        o.writeSlashDir = code(() => fs.writeFileSync('/app/d/c/', 'x'));
+        const fd = fs.openSync('/app/d/old', 'w');
+        fs.writeSync(fd, 'a');
+        fs.renameSync('/app/d/old', '/app/d/new');
+        fs.writeSync(fd, 'b');
+        fs.closeSync(fd);
+        o.fdAfterRename = [fs.existsSync('/app/d/old'), fs.readFileSync('/app/d/new', 'utf8')];
+        const als = new AsyncLocalStorage();
+        const contexts = [];
+        let w;
+        als.run('watch', () => {
+          w = fs.watch('/app/d/c', () => {
+            if (contexts.length) return;
+            contexts.push(als.getStore());
+            als.run('file', () => fs.watchFile('/app/d/c/z', () => {
+              contexts.push(als.getStore());
+              fs.unwatchFile('/app/d/c/z');
+              w.close();
+              o.contexts = contexts;
+              console.log(JSON.stringify(o));
+            }));
+            setTimeout(() => fs.writeFileSync('/app/d/c/z', '2'), 20);
+          });
+        });
+        fs.writeFileSync('/app/d/c/y', '1');`,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), {
+    mkdirDotdot: '/app/d',
+    made: ['m1', 'm2'],
+    mkdirDotdotNotRecursive: 'ENOENT/mkdir',
+    mkdirDeep: '/app/d/a',
+    madeDeep: ['a', 'a/b', 'c', 'c/e', 'm1', 'm2'],
+    mkdirDotdotFile: 'ENOTDIR/mkdir',
+    writeSlash: 'EISDIR/open',
+    appendSlash: 'EISDIR/open',
+    openSlash: 'EISDIR/open',
+    slashMade: false,
+    writeSlashDir: 'EISDIR/open',
+    fdAfterRename: [false, 'ab'],
+    contexts: ['watch', 'file'],
+  });
+});
+
+test("fs: chmod of a socket a server listens on succeeds, as Node's (Nuxt's vite-node socket)", async () => {
+  const out = await h.run(
+    {
+      'main.js': `
+        const fs = require('fs');
+        const net = require('net');
+        const server = net.createServer().listen('/app/s.sock', () => {
+          let r = 'ok';
+          try { fs.chmodSync('/app/s.sock', 0o600); } catch (e) { r = e.code; }
+          server.close(() => console.log(r));
+        });`,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.equal(out.stdout, 'ok\n');
+});
