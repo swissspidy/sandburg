@@ -257,20 +257,18 @@ export class Session {
       await this.host.close();
       throw missingBrowser(err) ?? sandboxUnavailable(err) ?? err;
     }
-    // A browser that gives WebRTC UDP runs no app (~200 ms, while the first tab and axe-core get ready).
-    const webRtc = refuseWebRtcUdp(this.browser, this.options.executablePath ?? process.env.SANDBURG_CHROMIUM);
+    // A browser that gives WebRTC UDP runs no app: each run waits for the check (~200 ms) before the
+    // app's code runs , not open(), whose callers' first tab and run go on meanwhile.
+    this.webRtc = refuseWebRtcUdp(this.browser, this.options.executablePath ?? process.env.SANDBURG_CHROMIUM);
+    this.webRtc.catch(() => {}); // each run throws it
     // axe-core's compiled code, for the checks of every run (read from disk, or produced in a context of its own).
     void this.codeCache.prepare(AXE_SCRIPT);
     // The first run's tab opens while the run loads its project and the host installs it.
     this.prepareTab(getAdapter(DEFAULT_RUNTIME));
-    try {
-      await webRtc;
-    } catch (err) {
-      await this.close().catch(() => {});
-      this.browser = null;
-      throw err;
-    }
   }
+
+  /** The browser's WebRTC check (refuseWebRtcUdp), started as the session opens. */
+  private webRtc: Promise<void> = Promise.resolve();
 
   /** The next run's tab, opening (see Tab). */
   private spare: Promise<Tab> | null = null;
@@ -555,6 +553,8 @@ export class Session {
           await opened.addInitScript(PAGE_QUIET_SCRIPT);
           return opened.newPage();
         };
+        // Before the app starts: a browser that gives WebRTC UDP fails the run (BrowserSetupError).
+        await this.webRtc;
         await this.runNode(node, run, open, project, runId, outDir, timeouts, checks, options);
         run.skipRemaining();
         return await run.finish(outDir);
@@ -619,6 +619,8 @@ export class Session {
         ).then(unwrap);
       };
 
+      // Before the app's code runs (mount): a browser that gives WebRTC UDP fails the run (BrowserSetupError).
+      if (ok) await this.webRtc;
       if (ok) {
         const steps = async () => {
           const watch = <T>(p: Promise<T>) => failFastOnRuntimeFetch(p, run, runtimeAllow);

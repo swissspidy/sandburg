@@ -36,7 +36,7 @@ and the host must hold against, each of these:
   sends it to any host and port, around the gateway and the proxy. Chromium is launched with WebRTC's
   IP handling policy at `disable_non_proxied_udp` (no UDP at all; TURN over TCP through the context's
   proxy, which refuses it), enforced by the browser for every frame and popup; a browser that gives
-  WebRTC UDP all the same is refused when the session opens. The reference runtime's context bypasses
+  WebRTC UDP all the same runs no app: checked as the session opens, each run fails before the app's code runs. The reference runtime's context bypasses
   the proxy for its app's own host and port only, not every port on `*.sandburg.localhost` (a TURN
   server over TCP there would be reached directly). Added after this round.
 - **Installation** (`src/adapters/node/install.ts`, `resolver.ts`, `package-store.ts`): the host runs
@@ -91,7 +91,7 @@ and the host must hold against, each of these:
 | The file channel frame reader never crashes the host | `host-socket.ts` `readFrames` | `unit/parser-fuzz` (mutation fuzzing across chunk boundaries), `unit/host-socket` |
 | One sandbox cannot exhaust the host's file descriptors through the file channel | `host-server.ts` (per-sandbox cap) | `unit/host-server` (a sandbox refused past its bound, a slot freed on close, another sandbox unaffected) |
 | CONNECT targets parse to a bracketless host and a valid port, or nothing | `egress-proxy.ts` `parseConnectTarget` | `unit/parser-fuzz` (mutation fuzzing of the target), `unit/egress-proxy` |
-| A page sends no UDP with WebRTC (STUN, TURN, data channels); its TURN over TCP goes to the egress proxy, refused and recorded | `launch.ts` (`WEBRTC_IP_HANDLING`: Chrome's and the headless shell's switch; `refuseWebRtcUdp` at `Session.open`), `session.ts` (the reference runtime's proxy bypass: its app's port only) | `runtime/webrtc` (a UDP socket on 127.0.0.1 gets nothing from the page, its frames, a fresh iframe or a popup, in the headless shell and in Chromium; a browser without the switches refused; a reference runtime's TURN over TCP to another local port refused and recorded), `unit/launch` |
+| A page sends no UDP with WebRTC (STUN, TURN, data channels); its TURN over TCP goes to the egress proxy, refused and recorded | `launch.ts` (`WEBRTC_IP_HANDLING`: Chrome's and the headless shell's switch; `refuseWebRtcUdp`, started at `Session.open`, awaited by each run before the app's code), `session.ts` (the reference runtime's proxy bypass: its app's port only) | `runtime/webrtc` (a UDP socket on 127.0.0.1 gets nothing from the page, its frames, a fresh iframe or a popup, in the headless shell and in Chromium; a browser without the switches refused; a reference runtime's TURN over TCP to another local port refused and recorded), `unit/launch` |
 
 The round-3 boundary table (ADR 0043) stands; this adds the installer's spec allowlist to it and
 extends the parser coverage.
