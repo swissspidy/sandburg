@@ -240,10 +240,33 @@ function normalize(path: string): string | null {
 /** Comments out of JSON with comments (tsconfig.json), where they are not inside a string; null when it does not parse. */
 function parseJsonc(source: string): unknown {
   try {
-    return JSON.parse(source.replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, s: string | undefined) => s ?? '').replace(/,(\s*[}\]])/g, '$1'));
+    return JSON.parse(withoutComments(source).replace(/,(\s*[}\]])/g, '$1'));
   } catch {
     return null;
   }
+}
+
+/**
+ * JSON with comments without them, in one pass (a pattern backtracks: an unclosed "/*" made one
+ * look for its end from every one, seconds for a large file). An unclosed comment or string runs to
+ * the end, which then does not parse.
+ */
+function withoutComments(source: string): string {
+  let out = '';
+  let from = 0;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (c === '"') {
+      for (i++; i < source.length && source[i] !== '"'; i++) if (source[i] === '\\') i++;
+    } else if (c === '/' && (source[i + 1] === '/' || source[i + 1] === '*')) {
+      const end = source[i + 1] === '/' ? source.indexOf('\n', i + 2) : source.indexOf('*/', i + 2);
+      out += source.slice(from, i);
+      if (end < 0) return out;
+      from = source[i + 1] === '/' ? end : end + 2;
+      i = from - 1;
+    }
+  }
+  return out + source.slice(from);
 }
 
 /** One `<script>` element of an HTML-like file: its attributes' text, and where its content starts and ends (equal when it has none). */
@@ -778,13 +801,22 @@ function declaredFor(files: FileTree): { declared: (file: string) => Set<string>
   };
 }
 
-/** The package a bare specifier names, or null for anything else (a relative path, a URL, an alias, a built-in, an asset). */
-function packageOf(specifier: string): string | null {
+/**
+ * The package a specifier names, or null for anything else: a relative path, a URL, an alias, a
+ * built-in, a name npm does not allow ("__SERVER__"). classify() reads an unresolved import with it.
+ */
+export function packageName(specifier: string): string | null {
   // Relative, absolute, a scheme (node:, virtual:, astro:, https:), subpath imports (#) and aliases (~, $lib, @/).
-  if (/^[./#~$]|^@\/|^[a-z][a-z0-9+.-]*:/i.test(specifier) || ASSET.test(specifier)) return null;
+  if (/^[./#~$]|^@\/|^[a-z][a-z0-9+.-]*:/i.test(specifier)) return null;
   const parts = specifier.split('/');
   const name = specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
-  return PACKAGE_NAME.test(name) && !BUILTINS.has(name) && !PROVIDED.has(name) ? name : null;
+  return PACKAGE_NAME.test(name) && !BUILTINS.has(name) ? name : null;
+}
+
+/** The package a bare specifier names, or null for anything else (packageName's, an asset, a package frameworks provide). */
+function packageOf(specifier: string): string | null {
+  const name = ASSET.test(specifier) ? null : packageName(specifier);
+  return name && !PROVIDED.has(name) ? name : null;
 }
 
 /** Whether a package is declared, or a configured alias covers the specifier. */

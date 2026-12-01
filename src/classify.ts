@@ -5,21 +5,42 @@
  */
 import { builtinModules } from 'node:module';
 import type { CheckResult, Failure, PageError, PhaseName, PhaseRecord, ProbeVerdict } from './types.ts';
-import { describeFinding, type SourceFinding } from './source-check.ts';
+import { describeFinding, packageName, type SourceFinding } from './source-check.ts';
 
 /** Node's built-in modules (`sqlite` is only listed with its prefix, as node:sqlite). */
 const NODE_BUILTINS = [...builtinModules.filter((m) => !m.startsWith('node:')), 'sqlite'];
 
-/** Error texts that point at a limitation of the in-browser runtime, not the app. */
-const RUNTIME_SIGNATURES: { rule: string; pattern: RegExp }[] = [
+/**
+ * A Node.js module the runtime stubs, named as a module ("net.Socket", "'node:dgram'",
+ * "child_process.fork"), then that it is not supported or implemented, on one line; not a part of a
+ * host or a path ("https://api.weather.net/…"). The two are looked for apart, as one pattern for both
+ * backtracks over the rest of the line from every name: seconds on an app's long line.
+ */
+const STUBBED_MODULE = /(?<![\w./@-])(?:net|tls|dgram|dns|cluster|worker_threads|child_process)\b(?![/-])/i;
+const NOT_SUPPORTED = /not (?:supported|implemented)/i;
+const stubbedBuiltin = {
+  test: (text: string) =>
+    text.split('\n').some((line) => {
+      const at = line.search(STUBBED_MODULE);
+      return at >= 0 && NOT_SUPPORTED.test(line.slice(at));
+    }),
+};
+
+/**
+ * Error texts that point at a limitation of the in-browser runtime, not the app. A signature that
+ * `names` a module is about that module: an import of it that resolves to nothing is the runtime's,
+ * not an undeclared package (undeclaredImport). Each takes linear time: the texts are the app's.
+ */
+const RUNTIME_SIGNATURES: { rule: string; pattern: { test(text: string): boolean }; names?: true }[] = [
   { rule: 'signature:bare-specifier', pattern: /Failed to resolve module specifier|Relative references must start with/i },
   { rule: 'signature:native-addon', pattern: /\.node['"]? (?:is not|cannot)|native (?:module|addon)|node-gyp|NODE_MODULE_VERSION/i },
-  { rule: 'signature:stubbed-builtin', pattern: /\b(net|tls|dgram|dns|cluster|worker_threads|child_process)\b.*not (?:supported|implemented)/i },
+  { rule: 'signature:stubbed-builtin', pattern: stubbedBuiltin },
   // A Node.js built-in the runtime does not implement.
-  { rule: 'signature:missing-builtin', pattern: new RegExp(`Cannot find module ['"](?:node:)?(?:${NODE_BUILTINS.join('|')})(?:/[a-z_/]+)?['"]`) },
+  { rule: 'signature:missing-builtin', pattern: new RegExp(`Cannot find module ['"](?:node:)?(?:${NODE_BUILTINS.join('|')})(?:/[a-z_/]+)?['"]`), names: true },
   // The runtime's emulated Node.js is older than the framework requires.
-  { rule: 'signature:node-version', pattern: /Node\.js version >=? ?v?\d+[.\d]* is required|requires Node\.js/i },
-  { rule: 'signature:esbuild-wasm', pattern: /esbuild(-wasm)?.*(initialize|not available)|Cannot find module ['"]esbuild-wasm['"]/i },
+  { rule: 'signature:node-version', pattern: /Node\.js version >=? ?v?\d+(?:\.\d+)* is required|requires Node\.js/i },
+  // esbuild's WebAssembly build, which the runtime installs in place of esbuild's binary (install-rules.ts).
+  { rule: 'signature:esbuild-wasm', pattern: /esbuild(?:-wasm)?[^\n]{0,200}?(?:initialize|not available)|Cannot find module ['"]esbuild-wasm['"]/i, names: true },
   // The runtime's own worker failed to boot.
   { rule: 'signature:runtime-worker', pattern: /Initializing node worker failed/i },
   // A package's WebAssembly build trapped in one of its threads (a native build would have crashed too).
@@ -27,7 +48,7 @@ const RUNTIME_SIGNATURES: { rule: string; pattern: RegExp }[] = [
 ];
 
 /** A runtime's own download came back broken (an error page instead of an archive, a reset). */
-const INFRA_SIGNATURE = /^npm registry: |runtime asset failed to load|404 Not Found - GET https:\/\/registry\.npmjs\.org\/\S+\/-\/\S+\.tgz|Could not unzip file\. Error code: \d+\. File size: \d+ bytes|ERR_TUNNEL_CONNECTION_FAILED|ECONNRESET|socket hang up|upstream proxy refused/i;
+const INFRA_SIGNATURE = /^npm registry: |runtime asset failed to load|404 Not Found - GET https:\/\/registry\.npmjs\.org\/[^\s/]+(?:\/[^\s/]+)?\/-\/[^\s/]+\.tgz|Could not unzip file\. Error code: \d+\. File size: \d+ bytes|ERR_TUNNEL_CONNECTION_FAILED|ECONNRESET|socket hang up|upstream proxy refused/i;
 
 /**
  * npm cannot find a package or version (ETARGET, or E404 for a package document), or the host a git
@@ -47,6 +68,12 @@ const RUNTIME_BOOT_FETCH = /Failed to fetch dynamically imported module|WebWorke
 
 /** Compile errors reported by dev servers and esbuild for the project's sources. */
 const COMPILE_ERROR = /Module build failed|Failed to compile|Transform failed with \d+ error|\[plugin:vite:[a-z-]+\]|Expected [^\n]{1,40} but found|Unexpected token|Unterminated (string|template)/i;
+
+/** JSON.parse's report of text that is not JSON (an HTML page fetched as data): the app's code ran, it compiled. */
+const JSON_PARSE_ERROR = /is not valid JSON|in JSON at position \d/;
+
+/** Whether a text reports a compile error, on a line that is not JSON.parse's error. */
+const compileError = (text: string) => text.split('\n').some((line) => COMPILE_ERROR.test(line) && !JSON_PARSE_ERROR.test(line));
 
 /** What a run recorded, for classify(). */
 export interface ClassifyInput {
@@ -147,7 +174,7 @@ export function classify(input: ClassifyInput): Failure | null {
     const trap = output.find((l) => WASM_TRAP.test(l)) ?? (devServerTrap ? message : undefined);
     if (trap) return failure('runtime-unsupported', failedPhase.name, 'signature:wasm-trap', (trap === message ? message.split('\n').filter((l) => l.trim()).join(' ') : trap).replace(/^\[runtime:std(?:out|err)\] /, ''), [trap, ...evidence]);
     // The project's own source does not compile (dev servers report this for syntax errors).
-    const compile = [message, ...appErrors, ...(input.runtimeErrors ?? [])].find((e) => COMPILE_ERROR.test(e));
+    const compile = [message, ...appErrors, ...(input.runtimeErrors ?? [])].find(compileError);
     if (compile) return failure('app-bug', failedPhase.name, 'compile-error', compile.split('\n').slice(0, 3).join('\n'), evidence);
     // The runtime came up, but the app never rendered and threw from its own sources.
     if (failedPhase.name === 'ready' && hasProjectStack(input.pageErrors)) {
@@ -194,25 +221,33 @@ function sourceTimeout(failedPhase: PhaseRecord | undefined, input: ClassifyInpu
  */
 function missingAppTemplate(output: string[]): string | null {
   const lines = output.map(unprefixed);
-  if (!lines.some((l) => /Cannot find module ['"]__SERVER__\/internal\.js['"]/.test(l))) return null;
-  for (const l of lines) {
-    // The configured path as SvelteKit prints it: any name (not only .html), spaces included.
-    const m = /^\s*(\S.*?) does not exist$/.exec(l);
+  const failed = lines.findIndex((l) => /Cannot find module ['"]__SERVER__\/internal\.js['"]/.test(l));
+  // SvelteKit's load_template throws before it writes the module: the closest such line above the
+  // first request that failed for it, not another tool's "… does not exist" elsewhere in the output.
+  for (let i = failed - 1; i >= 0; i--) {
+    const m = TEMPLATE_MISSING.exec(lines[i]);
     if (m) return m[1];
   }
   return null;
 }
+
+/**
+ * load_template's error: the configured path relative to the project, as SvelteKit prints it (thrown,
+ * so with "Error: " when its stack is logged). A file's path: any name with an extension (not only
+ * .html), spaces included; not a message (a "[tag]", "name: …", quotes).
+ */
+const TEMPLATE_MISSING = /^\s*(?:Error: )?((?:\.\.\/)*[\w@$~+-][^:"'<>|*?]*\.[\w-]+) does not exist$/;
 
 /** How the browser, esbuild, Vite and Node report an import that resolves to nothing. */
 const UNRESOLVED_IMPORT = /(?:Failed to resolve module specifier|Could not resolve|Failed to resolve import|Cannot find (?:module|package)) ["']([^"']+)["']/g;
 
 function undeclaredImport(errors: string[], declared: string[]): string | null {
   for (const text of errors) for (const m of text.matchAll(UNRESOLVED_IMPORT)) {
-    // Not a package: a path, a subpath import, a built-in, or an alias (npm names never start with "_": __SERVER__).
-    if (m[1].startsWith('.') || m[1].startsWith('/') || m[1].startsWith('#') || m[1].startsWith('_') || m[1].startsWith('node:')) continue;
-    const parts = m[1].split('/');
-    const pkg = m[1].startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
-    if (!declared.includes(pkg) && !NODE_BUILTINS.includes(pkg)) return pkg;
+    // Not a package: a path, a subpath import, a built-in, or an alias ("@/components", "$lib", "~/x";
+    // npm names never start with "_": __SERVER__). Nor one a runtime signature is about (esbuild-wasm).
+    const pkg = packageName(m[1]);
+    if (!pkg || declared.includes(pkg) || NODE_BUILTINS.includes(pkg)) continue;
+    if (!RUNTIME_SIGNATURES.some((s) => s.names && s.pattern.test(m[0]))) return pkg;
   }
   return null;
 }
@@ -299,10 +334,28 @@ function matchSignature(texts: string[]): string | null {
 }
 
 /**
- * An error whose stack runs through the project's own files (not dependencies or runtime code): served
- * to the page, bundled by webpack (webpack-internal:///(…)/./pages/index.tsx), or run in the runtime.
+ * Where a stack frame names a file of the project, then its location: served to the page by the
+ * sandbox's own origin (http://<id>.sandburg.localhost:<port>/, the reference's too; not a CDN's
+ * script), bundled by webpack (webpack-internal:///(…)/./pages/index.tsx), or run in the runtime.
  */
-const PROJECT_FRAME = /(?:https?:\/\/[^/\s]+\/|webpack-internal:\/\/\/(?:\([^)]*\)\/)?\.\/|file:\/\/\/app\/|\(\/app\/)(?!@|__sandburg\/|_next\/)(?![^\s()]*?(?<=\/)(?:node_modules|\.next|\.nuxt|\.output|\.svelte-kit|\.angular|\.astro)\/)[^\s:?()]+\.(?:[cm]?[jt]sx?|vue|svelte|astro)\b/;
+const FRAME_LOCATION = /(?:https?:\/\/[\w.-]{0,253}\.sandburg\.localhost(?::\d{1,5})?\/|webpack-internal:\/\/\/(?:\([^)\s]{0,200}\)\/)?\.\/|file:\/\/\/app\/|\(\/app\/)([^\s()]*)/g;
+/** What is not the project's own: the runtime's (/@fs/, /@id/, /__sandburg/), Next.js's, dependencies and build output. */
+const NOT_PROJECT = /^(?:@|__sandburg\/|_next\/)|(?:^|\/)(?:node_modules|\.next|\.nuxt|\.output|\.svelte-kit|\.angular|\.astro)\//;
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/;
+
+/**
+ * Whether a text holds a stack frame through the project's own files (not dependencies or runtime
+ * code). One pass over it, each location once: a pattern that looked ahead from every URL took
+ * seconds on an app's long stacks.
+ */
+function hasProjectFrame(text: string): boolean {
+  for (const m of text.matchAll(FRAME_LOCATION)) {
+    // The file's path, without its line and column or query (src/App.tsx?t=1:3:9).
+    const path = m[1].split(/[:?]/, 1)[0];
+    if (SOURCE_FILE.test(path) && !NOT_PROJECT.test(path)) return true;
+  }
+  return false;
+}
 
 /**
  * A page error's stack, or a console error's text when it reports a thrown error and carries its stack (Angular's ErrorHandler logs
@@ -324,7 +377,7 @@ function thrown(text: string): boolean {
 }
 
 function hasProjectStack(errors: PageError[]): boolean {
-  return errors.some((e) => e.source === 'app' && PROJECT_FRAME.test(stackOf(e)));
+  return errors.some((e) => e.source === 'app' && hasProjectFrame(stackOf(e)));
 }
 
 /**
@@ -352,7 +405,7 @@ function serverRenderError(lines: string[], appPath: string | null): { rule: 'se
     }
   }
   for (let i = 1; i < clean.length; i++) {
-    if (!/^\s+at /.test(clean[i]) || !PROJECT_FRAME.test(clean[i])) continue;
+    if (!/^\s+at /.test(clean[i]) || !hasProjectFrame(clean[i])) continue;
     // The error the stack belongs to: the nearest line above that is not a stack frame.
     let k = i - 1;
     while (k > 0 && /^\s+at /.test(clean[k])) k--;

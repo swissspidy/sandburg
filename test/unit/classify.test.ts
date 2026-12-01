@@ -509,3 +509,81 @@ test("a SvelteKit app without src/app.html is an app bug that says so, not an un
   const g = classify(input({ checks: [failedCheck], runtimeOutput: runtimeOutput.slice(1), declaredDependencies: ['@sveltejs/kit'] }));
   assert.notEqual(g?.rule, 'undeclared-import');
 });
+
+test("esbuild's WebAssembly build that is not there is the runtime's signature, not an undeclared import", () => {
+  const f = classify(input({ phases: failedAt('start', "Error: Cannot find module 'esbuild-wasm'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1)") }));
+  assert.deepEqual([f?.class, f?.rule], ['runtime-unsupported', 'signature:esbuild-wasm']);
+  // Another package that is not declared still is.
+  const g = classify(input({ phases: failedAt('start', "Error: Cannot find module 'esbuild-plugin-x'") }));
+  assert.deepEqual([g?.class, g?.rule, g?.message], ['app-bug', 'undeclared-import', 'imports undeclared package "esbuild-plugin-x"']);
+  // A timeout still wins.
+  assert.equal(classify(input({ phases: failedAt('start', "Cannot find module 'esbuild-wasm'", undefined, 'timeout') }))?.class, 'timeout');
+});
+
+test('an alias that did not resolve ("@/…", "$lib", "~/…") is not an undeclared package', () => {
+  for (const specifier of ['@/components/ui/button', '$lib/stores', '~/utils/format', 'virtual:pwa-register']) {
+    const f = classify(input({
+      phases: failedAt('ready', 'ready: the page did not render'),
+      runtimeOutput: [`[runtime:stderr] 12:00:01 [vite] Pre-transform error: Failed to resolve import "${specifier}" from "src/App.tsx". Does the file exist?`],
+    }));
+    assert.notEqual(f?.rule, 'undeclared-import', `${specifier}: ${f?.message}`);
+  }
+  // A scoped package is one.
+  const g = classify(input({ phases: failedAt('ready', 'x'), runtimeOutput: ['[vite] Pre-transform error: Failed to resolve import "@tanstack/react-query" from "src/App.tsx". Does the file exist?'] }));
+  assert.equal(g?.message, 'imports undeclared package "@tanstack/react-query"');
+});
+
+test('a stubbed Node.js module is named as a module, not as part of a host', () => {
+  const f = (message: string) => classify(input({ phases: failedAt('ready', 'ready: the page did not render'), pageErrors: [{ source: 'app', message }] }));
+  assert.notEqual(f('Error: GET https://api.weather.net/v1/today: 501 Not Implemented')?.class, 'runtime-unsupported');
+  assert.notEqual(f('Error: fetch http://net.example.org/x: not supported')?.class, 'runtime-unsupported');
+  for (const message of ['Error: net.createServer is not supported', "Error: Module 'node:dgram' is not implemented", 'child_process.fork() not implemented']) {
+    assert.deepEqual([f(message)?.class, f(message)?.rule], ['runtime-unsupported', 'signature:stubbed-builtin'], message);
+  }
+});
+
+test("JSON.parse's error for an HTML answer is not a compile error", () => {
+  const f = (message: string) => classify(input({ phases: failedAt('ready', 'ready: the page did not render'), pageErrors: [{ source: 'app', message }] }));
+  assert.notEqual(f(`SyntaxError: Unexpected token '<', "<!doctype "... is not valid JSON`)?.rule, 'compile-error');
+  assert.notEqual(f('SyntaxError: Unexpected token < in JSON at position 0')?.rule, 'compile-error');
+  assert.equal(f("SyntaxError: Unexpected token '<'")?.rule, 'compile-error');
+});
+
+test("a stack through a CDN's script is not the project's own; one the sandbox serves is", () => {
+  const f = (stack: string) => classify(input({ phases: failedAt('ready', 'ready: the page did not render'), pageErrors: [{ source: 'app', message: 'TypeError: x is undefined', stack }] }))?.rule;
+  for (const url of ['https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js', 'https://unpkg.com/htmx.org@2.0.4/dist/htmx.js', 'https://esm.sh/v135/preact@10.19.3/es2022/preact.mjs']) {
+    assert.notEqual(f(`TypeError: x is undefined\n    at r (${url}:5:1234)`), 'app-error-before-ready', url);
+  }
+  assert.equal(f('TypeError: x is undefined\n    at r (http://r-1-ref.sandburg.localhost:41234/src/main.js?t=1:5:12)'), 'app-error-before-ready');
+  assert.notEqual(f('TypeError: x is undefined\n    at r (http://s-1.sandburg.localhost:39303/node_modules/.vite/deps/alpinejs.js:5:12)'), 'app-error-before-ready');
+});
+
+test("SvelteKit's missing template is the path on the line closest above the failed request, not another tool's", () => {
+  const server = "[runtime:stderr] 5:31:11 PM [vite] (ssr) Error when evaluating SSR module /node_modules/@sveltejs/kit/src/runtime/server/index.js: Cannot find module '__SERVER__/internal.js' imported from '/app/node_modules/@sveltejs/kit/src/runtime/server/index.js'";
+  const f = (lines: string[]) => classify(input({ checks: [failedCheck], runtimeOutput: lines, declaredDependencies: ['@sveltejs/kit'] }));
+  const g = f(['[runtime:stdout] [dotenv] .env.local does not exist', '[runtime:stderr] Error: src/app.html does not exist', '[runtime:stderr]     at load_template (/app/node_modules/@sveltejs/kit/src/core/config/index.js:82:9)', server, '[runtime:stderr] cache.json does not exist']);
+  assert.deepEqual([g?.rule, g?.message], ['missing-app-template', 'src/app.html is missing: SvelteKit renders every page into it']);
+  // A message, not a path, is no template.
+  assert.notEqual(f(['[runtime:stderr] [vite] warning: the cache does not exist', server])?.rule, 'missing-app-template');
+});
+
+test("classifying cannot stall the host: the app's long texts take linear time", () => {
+  // Each took seconds before (a pattern backtracked over the rest of the text from each match): the
+  // stubbed-built-in signature 8 s on 256 KB, the project-frame pattern 7 s on 100 stacks of 16 KB,
+  // the broken-download signature 0.8 s on 64 KB (more than 10 s on 256 KB).
+  const n = 256 * 1024;
+  const long = (s: string, length = n) => s.repeat(Math.ceil(length / s.length)).slice(0, length);
+  const cases: Partial<ClassifyInput>[] = [
+    { phases: failedAt('ready', long('net ')) },
+    { phases: failedAt('ready', 'x'), pageErrors: Array.from({ length: 100 }, () => ({ source: 'app' as const, message: 'TypeError: x', stack: long('http://a/', 16_384) })) },
+    { phases: failedAt('ready', 'x'), pageErrors: Array.from({ length: 100 }, () => ({ source: 'app' as const, message: 'TypeError: x', stack: long('http://a.sandburg.localhost/', 16_384) })) },
+    { phases: failedAt('ready', `404 Not Found - GET https://registry.npmjs.org/${long('/-/')}`) },
+    { phases: failedAt('ready', long('esbuild ')) },
+  ];
+  for (const over of cases) {
+    const started = performance.now();
+    classify(input(over));
+    const ms = performance.now() - started;
+    assert.ok(ms < 2_000, `took ${ms.toFixed(0)} ms`);
+  }
+});
