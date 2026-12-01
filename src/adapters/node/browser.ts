@@ -274,7 +274,7 @@ export function createAdapter(): RuntimeAdapter {
 
     async mount(tree: FileTree, ctx: AdapterContext) {
       if (startsThreads(tree, ctx.framework)) prepared?.worker.postMessage({ type: 'spares' });
-      files = { ...tree };
+      files = { ...frameworkInfo(ctx.framework)?.node?.mountFiles?.(tree), ...tree };
       if (ctx.framework === 'static') files[START] = STATIC_SERVER;
       else if (!ctx.packageJson) throw new AdapterError('APP', 'package.json is missing or invalid');
       if (ctx.framework === 'next') files[START] = NEXT_DEV;

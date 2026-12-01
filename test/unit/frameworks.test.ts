@@ -78,3 +78,15 @@ test("the Docker reference's probe names the frameworks it starts, from the tabl
   const verdict = run.probe({ name: 'x', path: '/x', files: {}, packageJson: { scripts: { dev: 'astro dev' } }, framework: 'astro' } as unknown as Parameters<typeof run.probe>[0]);
   assert.deepEqual(verdict, { verdict: 'unsupported', reason: 'the Docker reference runs Next.js, Angular and Vite dev servers, not "astro"' });
 });
+
+test("SvelteKit: an empty .svelte-kit/tsconfig.json beside a config that extends it and has none (#202)", () => {
+  const stubs = FRAMEWORKS.sveltekit.node!.mountFiles!;
+  const extending = '{\n  // the template\'s\n  "extends": "./.svelte-kit/tsconfig.json",\n  "compilerOptions": { "strict": true }\n}\n';
+  assert.deepEqual(stubs({ 'tsconfig.json': extending, 'package.json': '{}' }), { '.svelte-kit/tsconfig.json': '{}\n' });
+  assert.deepEqual(stubs({ 'jsconfig.json': '{ "extends": ".svelte-kit/tsconfig.json" }' }), { '.svelte-kit/tsconfig.json': '{}\n' });
+  assert.deepEqual(stubs({ 'apps/web/tsconfig.json': extending }), { 'apps/web/.svelte-kit/tsconfig.json': '{}\n' });
+  // The project's own, a config that does not extend it, and packages' configs are left as they are.
+  assert.deepEqual(stubs({ 'tsconfig.json': extending, '.svelte-kit/tsconfig.json': '{ "compilerOptions": {} }' }), {});
+  assert.deepEqual(stubs({ 'tsconfig.json': '{ "compilerOptions": { "strict": true } }' }), {});
+  assert.deepEqual(stubs({ 'node_modules/x/tsconfig.json': extending }), {});
+});
