@@ -1,7 +1,7 @@
 /** pagePort's test for a page whose server sends no Content-Type (src/adapters/node/process.ts). */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { looksLikeHtml, pagePortSettled, probeAnswer, sniffHtml } from '../../src/adapters/node/process.ts';
+import { looksLikeHtml, pagePortSettled, probeAnswer, sniffHtml, sniffMarkup } from '../../src/adapters/node/process.ts';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -35,14 +35,17 @@ test("pagePort takes a port that sent no HTML once no process is starting, unles
 
 test("the head of an answer to pagePort's probe: the page, an API's, or the body tells", () => {
   const page = { page: true, notPage: false };
+  const markup = { page: null, notPage: false };
   const other = { page: false, notPage: true };
   const text = { page: false, notPage: false };
   const sniff = { page: null, notPage: false };
   for (const [status, type, expected] of [
-    [200, 'text/html', page],
-    [200, 'text/html; charset=utf-8', page],
-    [200, 'TEXT/HTML', page],
-    [200, 'application/xhtml+xml', page],
+    // HTML by its Content-Type: the page if its body has markup (Express sends any string as text/html, #199).
+    [200, 'text/html', markup],
+    [200, 'text/html; charset=utf-8', markup],
+    [200, 'TEXT/HTML', markup],
+    [200, 'application/xhtml+xml', markup],
+    [302, 'text/html', page],
     [200, 'application/json', other],
     [200, 'Application/JSON; charset=utf-8', other],
     [200, 'image/svg+xml', other],
@@ -57,3 +60,10 @@ test("the head of an answer to pagePort's probe: the page, an API's, or the body
   ] as const) assert.deepEqual(probeAnswer(status, type), expected, `${status} ${type}`);
 });
 
+
+test('a body sent as text/html is the page if it has markup, not if it is only text (#199)', () => {
+  for (const body of ['<!doctype html><html>', '<h1>the page</h1>', '\n<div id="root"></div>', 'Hello <b>world</b>', '<!-- app -->', '</p>']) assert.equal(sniffMarkup(enc(body)), true, body);
+  // Express's res.send('API server running (run npm run build to serve frontend).')
+  for (const body of ['API server running (run npm run build to serve frontend).', 'a < b', '']) assert.equal(sniffMarkup(enc(body)), null, body);
+  assert.equal(sniffMarkup(enc('x'.repeat(512))), false, 'no markup, up to the limit');
+});

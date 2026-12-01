@@ -584,6 +584,29 @@ test('a single-command dev script that starts an API, then a slower page server,
   assert.equal(result.status, 'passed', JSON.stringify(result.failure ?? result.checks.filter((c) => c.status !== 'passed'), null, 2));
 });
 
+// The API answers GET / with a line of text, as Express's res.send('…') does, which sends any string
+// as text/html: not the page, whose server listens seconds later (#199).
+test('a dev script whose API answers GET / with plain text sent as text/html shows the slower page server', async () => {
+  const project = projectFromFiles(
+    {
+      'package.json': JSON.stringify({ name: 'dev-text-html-api', private: true, type: 'module', scripts: { dev: 'node dev.mjs' } }),
+      'dev.mjs': [
+        "import { spawn } from 'node:child_process';",
+        "spawn(process.execPath, ['api.mjs'], { env: { ...process.env, PORT: '4000' }, stdio: 'inherit' });",
+        "spawn(process.execPath, ['front.mjs'], { env: { ...process.env }, stdio: 'inherit' });",
+      ].join('\n'),
+      'api.mjs': "import { createServer } from 'node:http';\ncreateServer((q, s) => s.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('API server running (run npm run build to serve frontend).')).listen(Number(process.env.PORT), () => console.log('API listening'));\n",
+      'front.mjs': "import { createServer } from 'node:http';\nsetTimeout(() => createServer((q, s) => s.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><html><body><h1>the page</h1></body></html>')).listen(Number(process.env.PORT || 3000)), 3000);\n",
+    },
+    { name: 'dev-text-html-api', path: 'dev-text-html-api' },
+  );
+  const result = await session.run(project, {
+    outDir,
+    checks: { renders: async ({ app, expect }) => expect(app.getByRole('heading', { level: 1 })).toHaveText('the page') },
+  });
+  assert.equal(result.status, 'passed', JSON.stringify(result.failure ?? result.checks.filter((c) => c.status !== 'passed'), null, 2));
+});
+
 // esbuild runs its WebAssembly build in the runtime (install-rules.ts): relative entry points and
 // output paths are the working directory's, as under Node, not / (#194).
 test("esbuild.build() with relative entry points and packages: 'external' builds into the project", async () => {
