@@ -21,6 +21,7 @@ import { esmSourcefile, patchAsyncFunction, patchFunctionImport, patchInterop } 
 import { ESM_MARKER } from '../../node-runtime/names.ts';
 import { contextAwaits, mayRewrite } from '../../node-runtime/await-context.ts';
 import type { Project } from '../../types.ts';
+import { parsePackageJson } from '../../framework.ts';
 import { deferImports } from './deferred-imports.ts';
 import { emnapiOverrides, emnapiToAlign, NEXT_SWC_WASM, SOURCE_PATCHES, WASM_BUILDS, wasiBindings, wasiPlacements } from './install-rules.ts';
 import { Resolver } from './resolver.ts';
@@ -366,7 +367,7 @@ export class Installer {
     const resolved: Record<string, string> = {};
     for (const name of Object.keys((manifest as { dependencies: object }).dependencies)) {
       try {
-        resolved[name] = (JSON.parse(await readFile(join(dir, 'node_modules', name, 'package.json'), 'utf8')) as { version: string }).version;
+        resolved[name] = parsePackageJson<{ version: string }>(await readFile(join(dir, 'node_modules', name, 'package.json'), 'utf8')).version;
       } catch {
         // not installed (e.g. optional); the runtime reports it on require
       }
@@ -392,7 +393,7 @@ export class Installer {
       if (recordLayout(done) !== LAYOUT_VERSION) continue;
       let other: Manifest;
       try {
-        other = JSON.parse(await readFile(join(this.root, key, 'package.json'), 'utf8')) as Manifest;
+        other = parsePackageJson<Manifest>(await readFile(join(this.root, key, 'package.json'), 'utf8'));
       } catch {
         continue;
       }
@@ -637,7 +638,7 @@ function packageType(installDir: string, rel: string, index: FileIndex): Promise
       if (!dir) return 'commonjs';
       if (`${dir}/package.json` in index) {
         try {
-          return (JSON.parse(await readFile(join(installDir, dir, 'package.json'), 'utf8')) as { type?: string }).type === 'module' ? 'module' : 'commonjs';
+          return parsePackageJson<{ type?: string }>(await readFile(join(installDir, dir, 'package.json'), 'utf8')).type === 'module' ? 'module' : 'commonjs';
         } catch {
           // unreadable: keep walking up, as before
         }
@@ -661,7 +662,7 @@ function packageType(installDir: string, rel: string, index: FileIndex): Promise
  */
 export async function sideEmnapiOverrides(side: string, bindings: string[]): Promise<Record<string, Record<string, string>> | null> {
   const nm = join(side, 'node_modules');
-  const manifest = (dir: string) => readFile(join(dir, 'package.json'), 'utf8').then((t) => JSON.parse(t) as { version?: string; peerDependencies?: Record<string, string> }, () => null);
+  const manifest = (dir: string) => readFile(join(dir, 'package.json'), 'utf8').then((t) => parsePackageJson<{ version?: string; peerDependencies?: Record<string, string> }>(t), () => null);
   // What a binding resolves: nested in it, else at the top.
   const resolved = async (binding: string, name: string) => (await manifest(join(nm, binding, 'node_modules', name))) ?? (await manifest(join(nm, name)));
   const overrides: Record<string, Record<string, string>> = {};

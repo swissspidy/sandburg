@@ -5,7 +5,7 @@
  */
 import { expandScript, frontendProxy, isTsRunner, runnerPositionals } from './scripts.ts';
 import { extraDependencies } from './install-rules.ts';
-import { detectFramework } from '../../framework.ts';
+import { detectFramework, parsePackageJson } from '../../framework.ts';
 import type { Project } from '../../types.ts';
 import type { HostInstall } from './browser.ts';
 import { planOf, type InstallPlan } from './local-packages.ts';
@@ -45,7 +45,7 @@ export function subProject(project: Project, dir: string): Project {
   for (const [path, content] of Object.entries(project.files)) if (path.startsWith(prefix)) files[path.slice(prefix.length)] = content;
   let packageJson: Project['packageJson'] = null;
   try {
-    packageJson = typeof files['package.json'] === 'string' ? JSON.parse(files['package.json']) : null;
+    packageJson = typeof files['package.json'] === 'string' ? parsePackageJson(files['package.json']) : null;
   } catch {
     // reported by npm at install
   }
@@ -114,7 +114,7 @@ export function linkedBin(project: Project, plan: InstallPlan, bin: string): str
     const text = project.files[`${dir}/package.json`];
     if (typeof text !== 'string') continue;
     try {
-      const pkg = JSON.parse(text) as { name?: unknown; bin?: unknown };
+      const pkg = parsePackageJson<{ name?: unknown; bin?: unknown }>(text);
       const name = link.slice('node_modules/'.length);
       const file = typeof pkg.bin === 'string' ? (name.split('/').pop() === bin ? pkg.bin : null) : pkg.bin && typeof pkg.bin === 'object' ? (pkg.bin as Record<string, unknown>)[bin] : null;
       if (typeof file !== 'string') continue;
