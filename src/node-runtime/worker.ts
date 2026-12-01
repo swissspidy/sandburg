@@ -549,10 +549,12 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
     log: emit('stdout'), info: emit('stdout'), debug: emit('stdout'),
     warn: emit('stderr'), error: emit('stderr'),
     trace: (...a: unknown[]) => emit('stderr')(`Trace: ${nodeUtil.format(...a)}\n${new Error().stack?.split('\n').slice(2).join('\n')}`),
-    dir: (v: unknown, o?: object) => write('stdout', nodeUtil.inspect(v, o) + '\n'),
+    // As Node's: without the value's own [inspect.custom].
+    dir: (v: unknown, o?: object) => write('stdout', indent + nodeUtil.inspect(v, { customInspect: false, ...o }).replaceAll('\n', `\n${indent}`) + '\n'),
     dirxml: emit('stdout'),
     table: (v: unknown) => emit('stdout')(v),
-    assert: (ok: unknown, ...a: unknown[]) => { if (!ok) emit('stderr')('Assertion failed' + (a.length ? `: ${nodeUtil.format(...a)}` : '')); },
+    // As Node's: the message is the first argument, which may be a format string for the rest.
+    assert: (ok: unknown, ...a: unknown[]) => { if (!ok) emit('stderr')(`Assertion failed${a.length ? `: ${a[0]}` : ''}`, ...a.slice(1)); },
     count: (l = 'default') => { counts.set(l, (counts.get(l) ?? 0) + 1); emit('stdout')(`${l}: ${counts.get(l)}`); },
     countReset: (l = 'default') => counts.delete(l),
     time: (l = 'default') => times.set(l, performance.now()),
