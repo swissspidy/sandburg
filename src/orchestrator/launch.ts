@@ -108,6 +108,19 @@ const WASM_TIERING_BUDGET = 1_300_000_000;
 const DISABLED_FEATURES = ['PreconnectToSearch', 'AutofillServerCommunication'];
 
 /**
+ * WebRTC sends UDP (STUN, TURN, ICE checks, data channels) from the browser's network process
+ * straight to any host and port, around the egress gateway and proxy: an app could reach the network
+ * with nothing recorded in network.blocked. `disable_non_proxied_udp` leaves WebRTC no UDP at all,
+ * only TURN over TCP through the context's proxy, which the egress proxy refuses (and records) like
+ * any other tunnel. The browser enforces it for every page, frame and popup, before any script runs,
+ * where deleting RTCPeerConnection from script would not hold (a fresh iframe's own copy). The two
+ * Chromium builds name the switch differently: Chrome's (Chrome for Testing 158) is
+ * --webrtc-ip-handling-policy, the headless shell's --force-webrtc-ip-handling-policy; each ignores
+ * the other's.
+ */
+const WEBRTC_IP_HANDLING = ['--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'];
+
+/**
  * Each site in a renderer process of its own, frames included. Each run already has its own browser
  * context, so its own renderer; without this switch the headless shell keeps a cross-site frame in
  * its parent's renderer (Chrome Headless Shell 141 and 156), and with it a frame of another site is
@@ -153,6 +166,7 @@ export function launchOptions(options: SessionOptions): LaunchOptions {
     args: [
       SITE_ISOLATION,
       `--js-flags=--wasm-tiering-budget=${WASM_TIERING_BUDGET}`,
+      ...WEBRTC_IP_HANDLING,
       ...(spki.length ? [`--ignore-certificate-errors-spki-list=${spki.join(',')}`] : []),
       ...(features ? [`--disable-features=${[...features, ...DISABLED_FEATURES].join(',')}`] : []),
     ],

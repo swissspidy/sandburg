@@ -32,6 +32,10 @@ and the host must hold against, each of these:
   URLs, methods and headers, and upstream responses and redirects.
 - **The egress proxy** (`src/orchestrator/egress-proxy.ts`): the context's proxy for what the gateway
   cannot see. Parses CONNECT targets; refuses plain HTTP and, for intercepted contexts, every tunnel.
+- **WebRTC** (`src/orchestrator/launch.ts`): the one way a page sends UDP. Chromium's network process
+  sends it to any host and port, around the gateway and the proxy. Chromium is launched with WebRTC's
+  IP handling policy at `disable_non_proxied_udp` (no UDP at all; TURN over TCP through the context's
+  proxy, which refuses it), enforced by the browser for every frame and popup. Added after this round.
 - **Installation** (`src/adapters/node/install.ts`, `resolver.ts`, `package-store.ts`): the host runs
   npm over the app's `package.json`, `overrides` and lockfile, and unpacks package tarballs. This is
   the widest parser surface the host exposes to app-controlled input.
@@ -84,6 +88,7 @@ and the host must hold against, each of these:
 | The file channel frame reader never crashes the host | `host-socket.ts` `readFrames` | `unit/parser-fuzz` (mutation fuzzing across chunk boundaries), `unit/host-socket` |
 | One sandbox cannot exhaust the host's file descriptors through the file channel | `host-server.ts` (per-sandbox cap) | `unit/host-server` (a sandbox refused past its bound, a slot freed on close, another sandbox unaffected) |
 | CONNECT targets parse to a bracketless host and a valid port, or nothing | `egress-proxy.ts` `parseConnectTarget` | `unit/parser-fuzz` (mutation fuzzing of the target), `unit/egress-proxy` |
+| A page sends no UDP with WebRTC (STUN, TURN, data channels); its TURN over TCP goes to the egress proxy, refused and recorded | `launch.ts` (`WEBRTC_IP_HANDLING`: Chrome's and the headless shell's switch) | `runtime/webrtc` (a UDP socket on 127.0.0.1 gets nothing from the page, its frames, a fresh iframe or a popup), `unit/launch` |
 
 The round-3 boundary table (ADR 0043) stands; this adds the installer's spec allowlist to it and
 extends the parser coverage.
