@@ -187,6 +187,10 @@ test('${VAR-word} uses word if VAR is unset, ${VAR:-word} if unset or empty; = a
   await s.exit;
   assert.deepEqual(s.ran[0].argv, ['node', 'a.js', '3000', '1', '2', 's', 's', 's', 'sz']);
   assert.deepEqual(s.ran[1].argv, ['node', 'b.js', '4', '4', '5', '5', 'on', 'on', '.']);
+  // The word's quotes are removed.
+  const q = run(`node a.js \${U:-"a b"} \${U:-'x y'} "\${U:-"c d"}" \${U:-"$S"z} \${S:+'on'}`, { env: { S: 's' } });
+  await q.exit;
+  assert.deepEqual(q.ran[0].argv, ['node', 'a.js', 'a b', 'x y', 'c d', 'sz', 'on']);
 });
 
 test('a word starting with # starts a comment, to the end of the line; a newline ends a command, a backslash before it continues the line', async () => {
@@ -217,6 +221,33 @@ test('( list ) runs in a subshell: its cd stays in it; $( ) is said to be unsupp
   const open = run('(node a.js');
   assert.equal(await open.exit, 2);
   assert.match(open.err.join(''), /syntax error/);
+  // A here-document's lines are not commands: it is said to be unsupported.
+  const here = run('node s.js <<EOF\nhello\nEOF');
+  assert.equal(await here.exit, 2);
+  assert.deepEqual(here.ran, []);
+  assert.deepEqual(here.err, ['sh: here-documents (<<) are not supported in the browser runtime\n']);
+  // A piped subshell is named in the note.
+  const piped = run('(node a.js) | pino-pretty');
+  await piped.exit;
+  assert.deepEqual(piped.err, ['sh: pipes are not supported; running "(node a.js)" alone\n']);
+});
+
+test("what a subshell, sh -c or npm script sets stays in it, as in sh: the shell that runs it doesn't see it", async () => {
+  const files = { '/app/package.json': JSON.stringify({ scripts: { setx: 'export X=1' } }) };
+  const s = run(`(export X=1); node a.js $X; (X=1); node b.js "$X"; sh -c 'export X=1'; npm run setx; node c.js "\${X-unset}"`, { files });
+  await s.exit;
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    [
+      ['node', 'a.js'],
+      ['node', 'b.js', ''],
+      ['node', 'c.js', 'unset'],
+    ],
+  );
+  // What the shell set reaches the subshell.
+  const into = run('X=2; (node a.js $X)');
+  await into.exit;
+  assert.deepEqual(into.ran[0].argv, ['node', 'a.js', '2']);
 });
 
 test("npm run runs a script's pre and post scripts, the post one only if the script succeeded; arguments go to the script", async () => {
@@ -239,6 +270,16 @@ test("npm run runs a script's pre and post scripts, the post one only if the scr
   const p = run('npm run x', { files, code: fails });
   assert.equal(await p.exit, 1);
   assert.deepEqual(p.argv(), ['fail-pre.js']);
+  // --ignore-scripts, before or after the name: the script alone, without the flag.
+  for (const script of ['npm run build --ignore-scripts', 'npm run --ignore-scripts build']) {
+    const i = run(script, { files });
+    assert.equal(await i.exit, 0, script);
+    assert.deepEqual(i.argv(), ['build.js'], script);
+  }
+  // After --, it is the script's.
+  const a = run('npm run build -- --ignore-scripts', { files });
+  await a.exit;
+  assert.deepEqual(a.argv(), ['pre.js', 'build.js --ignore-scripts', 'post.js']);
 });
 
 test('a command that is not a Node program exits with 127, as sh does for one it cannot find', async () => {

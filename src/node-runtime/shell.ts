@@ -12,7 +12,7 @@
  * `export`, `echo`, `true`, `false`, `exit`, `sleep`, `cross-env`, `env`, `sh -c`/`bash -c`.
  * Redirections are parsed and ignored (`2>&1`, `>/dev/null`: the output all goes to the log; to or
  * from a file, with a note). Pipes are not: the left-hand command runs and the rest is dropped (with a
- * note). `$( )` is a syntax error here.
+ * note). `$( )` and here-documents (`<<`) are syntax errors here.
  */
 import { parseWorkspace, WORKSPACE_FILE } from './links.ts';
 
@@ -155,7 +155,9 @@ function tokenize(script: string): Token[] {
       const fd = !quoted && !parts.length && /^\d+$/.test(text) ? text : '';
       if (fd) text = '';
       flush();
-      const op = /^(&>>|&>|>>|>&|>\||<&|<>|<<-?|>|<)/.exec(script.slice(i))![0];
+      const op = /^(&>>|&>|>>|>&|>\||<&|<>|<<|>|<)/.exec(script.slice(i))![0];
+      // Its lines would run as commands.
+      if (op === '<<') throw new ShellSyntaxError('here-documents (<<) are not supported in the browser runtime');
       tokens.push({ redirect: fd + op });
       i += op.length - 1;
     } else if (c === '&' || c === '|' || c === ';') {
@@ -192,7 +194,29 @@ function parameter(expr: string, env: Record<string, string>, assign: (name: str
   const value = Object.hasOwn(env, name) ? env[name] : undefined;
   if (!op) return value ?? '';
   const unset = value === undefined || (colon === ':' && value === '');
-  const text = () => word.replace(/\$\{([^}]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_, braced: string | undefined, bare: string | undefined) => parameter(braced ?? bare ?? '', env, assign));
+  // The word, its parameters expanded and its quotes removed (${PORT:-"a b"}).
+  const text = () => {
+    let out = '';
+    let q: string | null = null;
+    for (let i = 0; i < word.length; i++) {
+      const c = word[i];
+      if (q === "'") {
+        if (c === "'") q = null;
+        else out += c;
+      } else if (c === '\\' && i + 1 < word.length && (!q || /["\\$`]/.test(word[i + 1]))) out += word[++i];
+      else if (c === '"') q = q ? null : '"';
+      else if (c === "'" && !q) q = "'";
+      else {
+        const m = c === '$' ? /^\$(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(word.slice(i)) : null;
+        if (!m) out += c;
+        else {
+          out += parameter(m[1] ?? m[2], env, assign);
+          i += m[0].length - 1;
+        }
+      }
+    }
+    return out;
+  };
   if (op === '+') return unset ? '' : text();
   if (value !== undefined && !unset) return value;
   const fallback = text();
@@ -276,9 +300,6 @@ function fileRunner(cmd: string, args: string[]): { argv: string[]; typescript: 
 export function runScript(script: string, cwd: string, env: Record<string, string>, host: ShellHost): { kill(): void } {
   const running = new Set<{ kill(): void }>();
   let killed = false;
-  // What the script itself set (A=1, export B=2), over the environment of each command list: not a
-  // copy of `env`, which would undo what a list is run with (NODE_ENV=production npm run serve).
-  const shellEnv: Record<string, string> = {};
 
   const join = (dir: string, rel: string) => {
     if (rel.startsWith('/')) return normalize(rel);
@@ -337,7 +358,10 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       args.splice(i, a === flag || a === 'workspace' ? 2 : 1);
       break;
     }
-    args = args.filter((a) => !/^(--silent|-s|--if-present|--no-color|--loglevel=.*)$/.test(a));
+    // The package manager's flags, before the script's `--`: --ignore-scripts runs the script without its pre and post ones.
+    const end = args.indexOf('--') < 0 ? args.length : args.indexOf('--');
+    const ignoreScripts = args.slice(0, end).includes('--ignore-scripts');
+    args = [...args.slice(0, end).filter((a) => !/^(--silent|-s|--if-present|--no-color|--loglevel=.*|--ignore-scripts)$/.test(a)), ...args.slice(end)];
     let name: string | undefined;
     if (args[0] === 'run' || args[0] === 'run-script') name = args[1];
     else if (args[0] === 'start' || args[0] === 'test' || args[0] === 'dev') name = args[0];
@@ -361,7 +385,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       [`pre${name}`, scripts[`pre${name}`]],
       [name, withArgs],
       [`post${name}`, scripts[`post${name}`]],
-    ].filter((s): s is [string, string] => !!s[1]);
+    ].filter((s): s is [string, string] => !!s[1] && (s[0] === name || !ignoreScripts));
     return { scripts: lifecycle, cwd: target };
   };
 
@@ -400,7 +424,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
   };
 
   /** Runs one command; calls done(exit code). */
-  const command = (input: string[], dir: string, env: Record<string, string>, done: (code: number, cwd?: string) => void) => {
+  const command = (input: string[], dir: string, env: Record<string, string>, scope: Record<string, string>, done: (code: number, cwd?: string) => void) => {
     const words = [...input];
     const assigned: Record<string, string> = {};
     while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
@@ -409,7 +433,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
     }
     const localEnv = { ...env, ...assigned };
     if (!words.length) {
-      Object.assign(shellEnv, assigned);
+      Object.assign(scope, assigned);
       return done(0);
     }
     const [cmd, ...args] = words;
@@ -424,7 +448,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         return later(0, to);
       }
       case 'export':
-        for (const a of args) if (a.includes('=')) shellEnv[a.slice(0, a.indexOf('='))] = a.slice(a.indexOf('=') + 1);
+        for (const a of args) if (a.includes('=')) scope[a.slice(0, a.indexOf('='))] = a.slice(a.indexOf('=') + 1);
         return later(0);
       case 'echo':
         host.write(1, `${args.join(' ')}\n`);
@@ -466,7 +490,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       }
       case 'cross-env':
       case 'env':
-        return command(args, dir, localEnv, done);
+        return command(args, dir, localEnv, scope, done);
       case 'sh':
       case 'bash':
       case '/bin/sh':
@@ -475,10 +499,10 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         break;
     }
     if (SCRIPT_RUNNERS.test(cmd)) {
-      if (cmd === 'npm' && args[0] === 'exec') return command(args.slice(1).filter((a) => a !== '--' && !/^(-y|--yes)$/.test(a)), dir, localEnv, done);
-      if ((cmd === 'pnpm' || cmd === 'yarn') && (args[0] === 'exec' || args[0] === 'dlx')) return command(args.slice(1), dir, localEnv, done);
+      if (cmd === 'npm' && args[0] === 'exec') return command(args.slice(1).filter((a) => a !== '--' && !/^(-y|--yes)$/.test(a)), dir, localEnv, scope, done);
+      if ((cmd === 'pnpm' || cmd === 'yarn') && (args[0] === 'exec' || args[0] === 'dlx')) return command(args.slice(1), dir, localEnv, scope, done);
       // `bun x vite` is bunx; `--bun` (run it with Bun instead of Node) has no meaning here.
-      if (cmd === 'bun' && args[0] === 'x') return command(args.slice(1).filter((a) => a !== '--bun' && a !== '--'), dir, localEnv, done);
+      if (cmd === 'bun' && args[0] === 'x') return command(args.slice(1).filter((a) => a !== '--bun' && a !== '--'), dir, localEnv, scope, done);
       const target = packageScript(words, dir);
       if (target && 'error' in target) {
         host.write(2, `sh: ${target.error}\n`);
@@ -498,7 +522,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
     }
     if (cmd === 'npx' || cmd === 'bunx') {
       const rest = args.filter((a) => !/^(-y|--yes|--no-install|-q|--quiet|--bun)$/.test(a));
-      return command(rest, dir, localEnv, done);
+      return command(rest, dir, localEnv, scope, done);
     }
     let argv: string[] | null = null;
     const runner = FILE_RUNNERS.test(cmd) ? fileRunner(cmd, args) : null;
@@ -541,6 +565,10 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       host.write(2, `sh: ${error.message}\n`);
       return host.sync ? done(2) : queueMicrotask(() => done(2));
     }
+    // What the script itself sets (A=1, export B=2), over `env` for each command after it: not a copy
+    // of `env`, which would undo what a list is run with (NODE_ENV=production npm run serve). Its own:
+    // a ( subshell ), sh -c or npm script sets nothing in the shell that runs it.
+    const scope: Record<string, string> = {};
     let cwd = dir;
     let last = 0;
     let background = 0;
@@ -562,8 +590,8 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       const step = list[i];
       if (skip) return next(i + 1, step.then === '&&' ? last !== 0 : step.then === '||' ? last === 0 : false);
       // Expanded now, with what the commands before set (`export X=1 && node a.js $X`).
-      const vars = { ...env, ...shellEnv };
-      const assign = (name: string, value: string) => (shellEnv[name] = vars[name] = value);
+      const vars = { ...env, ...scope };
+      const assign = (name: string, value: string) => (scope[name] = vars[name] = value);
       const words = step.words.map((w) => expand(w, vars, assign)).filter((w) => w !== null);
       for (const r of step.redirects) {
         const target = expand(r.target, vars, assign) ?? '';
@@ -571,8 +599,8 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         if (/[<>]&$/.test(r.op) || target === '/dev/null') continue;
         host.write(2, r.op.includes('<') && r.op !== '<>' ? `sh: redirection from ${target} is not supported\n` : `sh: redirection to ${target} is not supported; the output goes to the log\n`);
       }
-      if (step.piped) host.write(2, `sh: pipes are not supported; running "${words.join(' ')}" alone\n`);
-      const run = (then: (code: number, newDir?: string) => void) => (step.group !== undefined ? sequence(step.group, cwd, vars, (code) => then(code)) : command(words, cwd, vars, then));
+      if (step.piped) host.write(2, `sh: pipes are not supported; running "${step.group !== undefined ? `(${step.group})` : words.join(' ')}" alone\n`);
+      const run = (then: (code: number, newDir?: string) => void) => (step.group !== undefined ? sequence(step.group, cwd, vars, (code) => then(code)) : command(words, cwd, vars, scope, then));
       if (step.then === '&') {
         background++;
         run(() => {
