@@ -37,9 +37,34 @@ export interface FrameworkInfo {
     compileAhead?: string[];
     /** Options for its dev command, when it would start more Node processes than the server needs (each is a runtime here). */
     devCommand?(command: string, argv: string[]): { execArgv: string[]; argv: string[] } | null;
+    /**
+     * Files its dev server needs before it starts that a project's `prepare` script makes on a local
+     * install (an install here runs no lifecycle scripts): added to the mounted files, never in place of
+     * the project's own.
+     */
+    mountFiles?(files: FileTree): Record<string, string>;
   };
   /** How the Docker reference (reference/docker.ts) starts its dev server: the script and the arguments for where it listens. */
   reference?: { script(pkg: PackageJson | null): string; listen(host: string, port: number): string[] };
+}
+
+/**
+ * An empty .svelte-kit/tsconfig.json beside each tsconfig.json or jsconfig.json that extends it, where
+ * there is none (#202). The template's tsconfig extends it, and `svelte-kit sync` (the `prepare`
+ * script) writes it on a local install. Vite 8 fails to transform a TypeScript module when an
+ * "extends" target is missing, which it does before sveltekit() writes the file when an earlier
+ * plugin loads one in configureServer; sveltekit() then overwrites the stub with the full config.
+ */
+function svelteKitTsconfigStubs(files: FileTree): Record<string, string> {
+  const stubs: Record<string, string> = {};
+  for (const [path, content] of Object.entries(files)) {
+    const m = /^((?:[^/]+\/)*)[jt]sconfig\.json$/.exec(path);
+    if (!m || typeof content !== 'string' || m[1].split('/').includes('node_modules')) continue;
+    if (!/["'](?:\.\/)?\.svelte-kit\/tsconfig\.json["']/.test(content)) continue;
+    const stub = `${m[1]}.svelte-kit/tsconfig.json`;
+    if (!(stub in files)) stubs[stub] = '{}\n';
+  }
+  return stubs;
 }
 
 const configFile = (name: string) => (paths: string[]) => paths.some((p) => new RegExp(`^${name}\\.config\\.[cm]?[jt]s$`).test(p));
@@ -88,7 +113,7 @@ export const FRAMEWORKS: Record<Exclude<Framework, 'unknown'>, FrameworkInfo> = 
     detect: (deps) => '@sveltejs/kit' in deps,
     buildDirs: ['.svelte-kit'],
     nodeModulesCaches: ['.svelte-kit'],
-    node: { sparesAtMount: true },
+    node: { sparesAtMount: true, mountFiles: svelteKitTsconfigStubs },
   },
   astro: {
     title: 'Astro',
