@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Project } from '../../types.ts';
+import { hashFiles } from '../../store.ts';
 import { CompileCache } from './compile-cache.ts';
 import { tmpSuffix } from './install.ts';
 import { devCacheRoot } from './installs.ts';
@@ -27,12 +28,7 @@ import { bundleHead, bundleHeader } from '../../bundle-format.ts';
 export const DEV_CACHE_DIRS = [...allOf('devCaches'), 'node_modules/.cache/jiti'];
 
 export function devCacheKey(project: Project, installKey: string): string {
-  const h = createHash('sha256').update(installKey);
-  for (const path of Object.keys(project.files).sort()) {
-    const content = project.files[path];
-    h.update(path).update('\0').update(typeof content === 'string' ? content : JSON.stringify(content)).update('\0');
-  }
-  return h.digest('hex').slice(0, 24);
+  return hashFiles(createHash('sha256').update(installKey), project.files).digest('hex').slice(0, 24);
 }
 
 /**

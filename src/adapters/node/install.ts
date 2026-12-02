@@ -21,6 +21,7 @@ import { esmSourcefile, patchAsyncFunction, patchFunctionImport, patchInterop } 
 import { ESM_MARKER } from '../../node-runtime/names.ts';
 import { contextAwaits, mayRewrite } from '../../node-runtime/await-context.ts';
 import type { Project } from '../../types.ts';
+import { parsePackageJson } from '../../framework.ts';
 import { deferImports } from './deferred-imports.ts';
 import { emnapiOverrides, emnapiToAlign, NEXT_SWC_WASM, SOURCE_PATCHES, WASM_BUILDS, wasiBindings, wasiPlacements } from './install-rules.ts';
 import { Resolver } from './resolver.ts';
@@ -72,15 +73,35 @@ export const tmpSuffix = () => `${process.pid}-${randomBytes(6).toString('hex')}
 
 /**
  * What an install (or side install) writes to its .sandburg-complete when it is finished: when, its
- * layout, and a random record id that no other install of the same key has (see recordOf).
+ * layout, a random record id that no other install of the same key has (see recordOf), and `lends`
+ * when npm resolved its tree itself, from no lockfile or pins of a project (see recordLends).
  */
-const completeRecord = () => `${new Date().toISOString()} layout ${LAYOUT_VERSION} record ${randomBytes(16).toString('hex')}\n`;
+const completeRecord = (lends = false) => `${new Date().toISOString()} layout ${LAYOUT_VERSION} record ${randomBytes(16).toString('hex')}${lends ? ' lends' : ''}\n`;
 
 /** The layout an install's (or side install's) .sandburg-complete records, or null for none. */
 export const recordLayout = (record: string): number | null => {
   const layout = /\blayout (\d+)\b/.exec(record)?.[1];
   return layout === undefined ? null : Number(layout);
 };
+
+/**
+ * Whether an install's .sandburg-complete says its lockfile may start another install's resolution
+ * (Installer.startFromClosest): npm resolved it itself, with no alias in its tree. One a project's
+ * lockfile (or pnpm/yarn pins) seeded holds what that project chose, and one with an alias puts
+ * another package at a name (`"ms": "npm:is-number@2.1.0"`, the project's or a dependency's), which
+ * a later install wanting that name would keep: another project's install must never take either.
+ * A record from before this was told (no `lends`) is not lent either.
+ */
+const recordLends = (record: string): boolean => /\blends\b/.test(record);
+
+/** Whether a resolved lockfile has an entry whose package is not the one its location names (an `npm:` alias). */
+function hasAlias(lock: { packages?: Record<string, { name?: unknown } | null> }): boolean {
+  return Object.entries(lock.packages ?? {}).some(([loc, e]) => {
+    if (loc === '' || !e || typeof e.name !== 'string') return false;
+    const at = loc.lastIndexOf('node_modules/');
+    return at === -1 || loc.slice(at + 'node_modules/'.length) !== e.name;
+  });
+}
 
 /** The file system's reads of a record (recordOf); tests stand in their own. */
 interface RecordReads {
@@ -354,7 +375,11 @@ export class Installer {
         // The index is written with the install (see loadIndex): this process walked it anyway.
         const index = walkIndex(tmp);
         await writeFile(join(tmp, INDEX_FILE), JSON.stringify(index));
-        await writeFile(join(tmp, '.sandburg-complete'), completeRecord());
+        // Lent to later installs only when npm resolved it from no project's lockfile or pins, and the
+        // lockfile it lends (as the install left it) has no alias (recordLends).
+        const lent = await readFile(join(tmp, 'package-lock.json'), 'utf8').then((text) => JSON.parse(text) as Parameters<typeof hasAlias>[0], () => null);
+        const lends = lock === null && (manifest as Manifest).sandburgPins === undefined && lent !== null && !hasAlias(lent);
+        await writeFile(join(tmp, '.sandburg-complete'), completeRecord(lends));
         if (await settle(tmp, dir, done)) this.indexes.set(key, Promise.resolve(index));
       } catch (err) {
         // A failed install's directory is nobody's: sweep() only knows complete installs by their key.
@@ -366,7 +391,7 @@ export class Installer {
     const resolved: Record<string, string> = {};
     for (const name of Object.keys((manifest as { dependencies: object }).dependencies)) {
       try {
-        resolved[name] = (JSON.parse(await readFile(join(dir, 'node_modules', name, 'package.json'), 'utf8')) as { version: string }).version;
+        resolved[name] = parsePackageJson<{ version: string }>(await readFile(join(dir, 'node_modules', name, 'package.json'), 'utf8')).version;
       } catch {
         // not installed (e.g. optional); the runtime reports it on require
       }
@@ -378,7 +403,7 @@ export class Installer {
    * Starts a new install's resolution from the lockfile of the finished install that shares most of
    * its dependencies, so that npm only resolves the difference and, as with the install cache
    * itself, versions that installs share stay the ones npm picked for the first. The packages
-   * themselves come from the package store.
+   * themselves come from the package store. Only an install npm resolved itself lends (recordLends).
    */
   protected async startFromClosest(manifest: Manifest, tmp: string, hasLock: boolean): Promise<{ key: string; shared: number } | null> {
     if (hasLock) return null;
@@ -389,10 +414,11 @@ export class Installer {
     for (const key of await readdir(this.root).catch(() => [] as string[])) {
       if (!/^[0-9a-f]{24}$/.test(key)) continue;
       const done = await readFile(join(this.root, key, '.sandburg-complete'), 'utf8').catch(() => '');
-      if (recordLayout(done) !== LAYOUT_VERSION) continue;
+      // Never a tree a project's lockfile or pins chose: that project would choose this one's packages.
+      if (recordLayout(done) !== LAYOUT_VERSION || !recordLends(done)) continue;
       let other: Manifest;
       try {
-        other = JSON.parse(await readFile(join(this.root, key, 'package.json'), 'utf8')) as Manifest;
+        other = parsePackageJson<Manifest>(await readFile(join(this.root, key, 'package.json'), 'utf8'));
       } catch {
         continue;
       }
@@ -637,7 +663,7 @@ function packageType(installDir: string, rel: string, index: FileIndex): Promise
       if (!dir) return 'commonjs';
       if (`${dir}/package.json` in index) {
         try {
-          return (JSON.parse(await readFile(join(installDir, dir, 'package.json'), 'utf8')) as { type?: string }).type === 'module' ? 'module' : 'commonjs';
+          return parsePackageJson<{ type?: string }>(await readFile(join(installDir, dir, 'package.json'), 'utf8')).type === 'module' ? 'module' : 'commonjs';
         } catch {
           // unreadable: keep walking up, as before
         }
@@ -661,7 +687,7 @@ function packageType(installDir: string, rel: string, index: FileIndex): Promise
  */
 export async function sideEmnapiOverrides(side: string, bindings: string[]): Promise<Record<string, Record<string, string>> | null> {
   const nm = join(side, 'node_modules');
-  const manifest = (dir: string) => readFile(join(dir, 'package.json'), 'utf8').then((t) => JSON.parse(t) as { version?: string; peerDependencies?: Record<string, string> }, () => null);
+  const manifest = (dir: string) => readFile(join(dir, 'package.json'), 'utf8').then((t) => parsePackageJson<{ version?: string; peerDependencies?: Record<string, string> }>(t), () => null);
   // What a binding resolves: nested in it, else at the top.
   const resolved = async (binding: string, name: string) => (await manifest(join(nm, binding, 'node_modules', name))) ?? (await manifest(join(nm, name)));
   const overrides: Record<string, Record<string, string>> = {};
@@ -1107,8 +1133,9 @@ function runNpm(args: string[], cwd: string, log: (line: string) => void): Promi
 
 /**
  * An install's own overrides: the project's, without those that pin a pnpm-lock.yaml's or yarn.lock's
- * versions (`sandburgPins`, local-packages.ts), or null for none. A closest install with other
- * pins can still lend its lockfile: npm applies this install's overrides to the tree it lends.
+ * versions (`sandburgPins`, local-packages.ts), or null for none. An install with pins can still
+ * start from a closest install's lockfile (one with pins never lends one, recordLends): npm applies
+ * its overrides to the tree it is lent.
  */
 export function ownOverrides(m: { overrides?: unknown; sandburgPins?: unknown }): Record<string, unknown> | null {
   if (!m.overrides || typeof m.overrides !== 'object') return null;

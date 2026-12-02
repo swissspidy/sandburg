@@ -12,8 +12,9 @@
  *
  * Pure: it reads only the project files.
  */
-import { FRAMEWORKS } from '../../framework.ts';
+import { FRAMEWORKS, parsePackageJson } from '../../framework.ts';
 import { workspaceDirs } from '../../workspaces.ts';
+import { NODE_VALUE_FLAGS } from '../../node-runtime/names.ts';
 import type { FileTree, PackageJson } from '../../types.ts';
 
 type Files = Record<string, string | Uint8Array | { base64: string }>;
@@ -40,6 +41,8 @@ export interface ProxyRule {
 }
 
 const CONCURRENTLY_VALUE_OPTS = /^(-n|--names|-c|--prefix-colors|-p|--prefix|-l|--prefix-length|-t|--timestamp-format|-m|--max-processes|-s|--success|--restart-tries|--restart-after|--default-input-target|--kill-signal|--passthrough-arguments-separator)$/;
+/** Those of nodemon, tsx, ts-node and ts-node-dev; they take node's too (NODE_VALUE_FLAGS). */
+const RUNNER_VALUE_OPTS = /^(--watch-path|--exec|-e|--ext|--ignore|-i|--delay|--signal|-x|--tsconfig|-P|--project|-C|--compiler|-O|--compiler-options)$/;
 const FRONTEND_DIRS = ['', 'client', 'frontend', 'web', 'app', 'ui'];
 /** Other packages a root without a dev script may start its front end from. */
 const OTHER_DIRS = ['server', 'backend', 'api'];
@@ -53,7 +56,7 @@ function readPackage(files: Files, dir: string): { scripts: Record<string, strin
   const raw = text(files, dir ? `${dir}/package.json` : 'package.json');
   if (!raw) return null;
   try {
-    const pkg = JSON.parse(raw) as { scripts?: Record<string, string>; main?: string; name?: string };
+    const pkg = parsePackageJson<{ scripts?: Record<string, string>; main?: string; name?: string }>(raw);
     return { scripts: pkg.scripts ?? {}, main: pkg.main, name: pkg.name };
   } catch {
     return null;
@@ -62,33 +65,89 @@ function readPackage(files: Files, dir: string): { scripts: Record<string, strin
 
 /** Splits a shell-ish command line into words, keeping quoted strings together. */
 export function splitWords(command: string): string[] {
-  const words: string[] = [];
-  const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
-  for (const m of command.matchAll(re)) words.push(m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : (m[2] ?? m[3]));
-  return words;
+  return tokens(command).map((t) => t.word);
 }
+
+/** The words of a command line and where each starts: `PORT="a b"` is one word, quotes removed. */
+function tokens(command: string): { word: string; start: number }[] {
+  const out: { word: string; start: number }[] = [];
+  for (const m of command.matchAll(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+|["'])+/g)) {
+    let word = '';
+    for (const part of m[0].matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|([^"']+|["'])/g)) word += part[1] !== undefined ? part[1].replace(/\\(.)/g, '$1') : (part[2] ?? part[3]);
+    out.push({ word, start: m.index });
+  }
+  return out;
+}
+
+/**
+ * Whether a command uses what only a shell does: expansions (`$PORT`, backticks) and escapes (`a\\ b`),
+ * not in single quotes; pipes and redirections, not in quotes. Run directly, they would be the
+ * program's arguments.
+ */
+function needsShell(command: string): boolean {
+  let open: string | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (open === "'") {
+      if (c === "'") open = null;
+    } else if (c === '$' || c === '`' || c === '\\') return true;
+    else if (open === '"') {
+      if (c === '"') open = null;
+    } else if (c === '"' || c === "'") open = c;
+    else if (c === '|' || c === '<' || c === '>') return true;
+  }
+  return false;
+}
+
+const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 
 interface Leaf {
   dir: string;
   words: string[];
+  /** The command from its program on: its environment assignments are in `env`. */
   command: string;
+  /** What `PORT=3001 node …` or `cross-env NODE_ENV=… npm run x` set for it, here or in a script that runs it. */
+  env: Record<string, string>;
+  /** Whether it, or a script that runs it, uses what only a shell does (needsShell). */
+  shell: boolean;
 }
 
 /** Expands a script into the leaf commands it starts, following npm run, concurrently, npm-run-all and cd. */
-export function expandScript(files: Files, dir: string, command: string, depth = 0): Leaf[] {
+export function expandScript(files: Files, dir: string, command: string, depth = 0, inherited: Pick<Leaf, 'env' | 'shell'> = { env: {}, shell: false }): Leaf[] {
   if (depth > 8) return [];
   const leaves: Leaf[] = [];
   let cwd = dir;
+  // A variable a part sets on its own (`PORT=4123; node server.js`) is the shell's: it reaches the
+  // commands after it only if exported already, so they run through the shell, as sh runs them.
+  let assigned = false;
   // `a && b`, `a & b`, `a; b`: every part runs (sequentially or in the background).
-  for (const part of command.split(/\s*(?:&&|\|\||;|(?<!&)&(?!&))\s*/)) {
-    const words = splitWords(part.trim());
-    // Environment assignments (PORT=3001 node …) and cross-env.
-    while (words.length && /^[A-Z_][A-Z0-9_]*=/.test(words[0])) words.shift();
-    if (words[0] === 'cross-env') {
-      words.shift();
-      while (words.length && /^[A-Z_][A-Z0-9_]*=/.test(words[0])) words.shift();
+  for (const raw of command.split(/\s*(?:&&|\|\||;|(?<!&)&(?!&))\s*/)) {
+    const part = raw.trim();
+    const toks = tokens(part);
+    // Environment assignments (PORT=3001 node …) and cross-env: what they start gets them.
+    const env = { ...inherited.env };
+    let at = 0;
+    const assignments = () => {
+      for (let m; at < toks.length && (m = ASSIGNMENT.exec(toks[at].word)); at++) env[m[1]] = toks[at].word.slice(m[0].length);
+    };
+    assignments();
+    // `env PORT=1 node …`, `exec node …`: the command they run. With options (`env -u X`, `exec -a`), the shell's.
+    let unusual = false;
+    for (let w; (w = toks[at]?.word) === 'cross-env' || w === 'env' || w === 'exec'; ) {
+      if (toks[at + 1]?.word.startsWith('-')) {
+        unusual = true;
+        break;
+      }
+      at++;
+      if (w !== 'exec') assignments();
     }
-    if (!words.length) continue;
+    if (at === toks.length) {
+      assigned ||= at > 0 && !/^(cross-env|env|exec)$/.test(toks[0].word);
+      continue;
+    }
+    const words = toks.slice(at).map((t) => t.word);
+    const ctx = { env, shell: inherited.shell || assigned || unusual || needsShell(part) };
+    const recurse = (d: string, script: string) => expandScript(files, d, script, depth + 1, ctx);
     const [cmd, ...args] = words;
     if (cmd === 'cd' && args[0]) {
       cwd = joinDir(cwd, args[0]);
@@ -96,14 +155,20 @@ export function expandScript(files: Files, dir: string, command: string, depth =
     }
     if (cmd === 'npx' || cmd === 'bunx' || ((cmd === 'pnpm' || cmd === 'yarn') && args[0] === 'exec') || (cmd === 'bun' && args[0] === 'x')) {
       const rest = (cmd === 'npx' || cmd === 'bunx' ? args : args.slice(1)).filter((a) => !/^(-y|--yes|--bun)$/.test(a));
-      leaves.push(...expandScript(files, cwd, rest.map(quote).join(' '), depth + 1));
+      leaves.push(...recurse(cwd, rest.map(quote).join(' ')));
+      continue;
+    }
+    const viaNode = nodeRun(cmd, args);
+    if (viaNode) {
+      const script = readPackage(files, cwd)?.scripts[viaNode.script];
+      if (script) leaves.push(...recurse(cwd, [script, ...viaNode.args.map(quote)].join(' ')));
       continue;
     }
     const run = npmRun(cmd, args);
     if (run) {
       const target = run.workspace !== undefined ? workspaceDir(files, cwd, run.workspace) : run.prefix ? joinDir(cwd, run.prefix) : cwd;
       const script = target === null ? undefined : readPackage(files, target)?.scripts[run.script];
-      if (script && target !== null) leaves.push(...expandScript(files, target, script, depth + 1));
+      if (script && target !== null) leaves.push(...recurse(target, [script, ...run.args.map(quote)].join(' ')));
       continue;
     }
     if (cmd === 'concurrently') {
@@ -118,9 +183,9 @@ export function expandScript(files: Files, dir: string, command: string, depth =
           const name = arg.slice(arg.indexOf(':') + 1);
           const scripts = readPackage(files, cwd)?.scripts ?? {};
           for (const key of Object.keys(scripts).filter((k) => (name.endsWith('*') ? k.startsWith(name.slice(0, -1)) : k === name))) {
-            leaves.push(...expandScript(files, cwd, scripts[key], depth + 1));
+            leaves.push(...recurse(cwd, scripts[key]));
           }
-        } else leaves.push(...expandScript(files, cwd, arg, depth + 1));
+        } else leaves.push(...recurse(cwd, arg));
       }
       continue;
     }
@@ -128,28 +193,30 @@ export function expandScript(files: Files, dir: string, command: string, depth =
       const scripts = readPackage(files, cwd)?.scripts ?? {};
       for (const name of args.filter((a) => !a.startsWith('-'))) {
         const pattern = new RegExp(`^${name.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*?/g, '.*')}$`);
-        for (const key of Object.keys(scripts).filter((k) => pattern.test(k))) leaves.push(...expandScript(files, cwd, scripts[key], depth + 1));
+        for (const key of Object.keys(scripts).filter((s) => pattern.test(s))) leaves.push(...recurse(cwd, scripts[key]));
       }
       continue;
     }
-    leaves.push({ dir: cwd, words: [cmd, ...args], command: part.trim() });
+    leaves.push({ dir: cwd, words, command: part.slice(toks[at].start), ...ctx });
   }
   return leaves;
 }
 
 function quote(word: string): string {
-  return /\s/.test(word) ? JSON.stringify(word) : word;
+  return word === '' || /\s/.test(word) ? JSON.stringify(word) : word;
 }
 
 /**
  * `npm run x`, `npm start`, `npm --prefix server run dev`, `yarn x`, `pnpm x`, `pnpm --dir server x`,
  * and in a workspace package: `npm run x -w web`, `pnpm --filter web x`, `yarn workspace web x`.
  */
-function npmRun(cmd: string, args: string[]): { script: string; prefix?: string; workspace?: string } | null {
+function npmRun(cmd: string, args: string[]): { script: string; args: string[]; prefix?: string; workspace?: string } | null {
   if (cmd !== 'npm' && cmd !== 'yarn' && cmd !== 'pnpm' && cmd !== 'bun') return null;
   let prefix: string | undefined;
   let workspace: string | undefined;
   const rest: string[] = [];
+  /** The script's arguments: what follows `--` (`npm run serve -- --port 4123`). */
+  let extra: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--prefix' || a === '-C' || a === '--dir' || a === '--cwd') prefix = args[++i];
@@ -158,14 +225,52 @@ function npmRun(cmd: string, args: string[]): { script: string; prefix?: string;
     else if ((cmd === 'npm' && a.startsWith('--workspace=')) || (cmd === 'pnpm' && a.startsWith('--filter='))) workspace = a.slice(a.indexOf('=') + 1);
     // Every workspace's script is not one script (shell.ts does not run it either).
     else if (/^(--workspaces|-ws|-r|--recursive)$/.test(a)) return null;
-    else if (a === '--') break;
+    else if (a === '--') {
+      extra = args.slice(i + 1);
+      break;
+    }
     else if (cmd === 'yarn' && a === 'workspace' && !rest.length && i + 1 < args.length) workspace = args[++i];
     else if (!a.startsWith('-')) rest.push(a);
   }
   if (!rest.length) return null;
-  if (rest[0] === 'run' || rest[0] === 'run-script') return rest[1] ? { script: rest[1], prefix, workspace } : null;
-  if (rest[0] === 'start' || rest[0] === 'dev' || cmd !== 'npm') return { script: rest[0], prefix, workspace };
+  if (rest[0] === 'run' || rest[0] === 'run-script') return rest[1] ? { script: rest[1], args: [...rest.slice(2), ...extra], prefix, workspace } : null;
+  if (rest[0] === 'start' || rest[0] === 'dev' || cmd !== 'npm') return { script: rest[0], args: [...rest.slice(1), ...extra], prefix, workspace };
   return null;
+}
+
+/**
+ * `node --run x [-- args]` (`--run=x`): the package's script x with the arguments, as npm run runs
+ * it. Only among node's own options: `node server.js --run fast` runs server.js, `node -e …` its code.
+ */
+function nodeRun(cmd: string, args: string[]): { script: string; args: string[] } | null {
+  if (cmd !== 'node') return null;
+  const { options, rest } = nodeArgs(args);
+  let script: string | undefined;
+  for (let i = 0; i < options.length; i++) {
+    const a = options[i];
+    if (/^(-e|--eval|-p|--print)$/.test(a) || /^--(eval|print)=/.test(a)) return null;
+    if (a === '--run') script = options[++i];
+    else if (a.startsWith('--run=')) script = a.slice('--run='.length);
+    else if (NODE_VALUE_FLAGS.has(a)) i++;
+  }
+  return script ? { script, args: rest } : null;
+}
+
+/** `node [options] [--] [entry args…]`: node's own options (with their values), and what follows them. */
+export function nodeArgs(args: string[]): { options: string[]; rest: string[] } {
+  const options: string[] = [];
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') {
+      i++;
+      break;
+    }
+    if (!a.startsWith('-') || a === '-') break;
+    options.push(a);
+    if (NODE_VALUE_FLAGS.has(a) && i + 1 < args.length) options.push(args[++i]);
+  }
+  return { options, rest: args.slice(i) };
 }
 
 /** A workspace package's directory, by name or by path (from `cwd`), or null if the project has none such. */
@@ -179,7 +284,7 @@ function workspaceDir(files: Files, cwd: string, value: string): string | null {
 
 function rootPackage(files: Files): PackageJson | null {
   try {
-    return JSON.parse(text(files, 'package.json') ?? 'null') as PackageJson | null;
+    return parsePackageJson<PackageJson | null>(text(files, 'package.json') ?? 'null');
   } catch {
     return null;
   }
@@ -206,21 +311,17 @@ export function isTsRunner(command: string): boolean {
  * entry file, then the program's own arguments (`node -r dotenv/config server.js 3000` → server.js, 3000).
  */
 export function runnerPositionals(cmd: string, args: string[]): string[] {
+  // node's options end at its entry: what follows is the program's (`node server.js --port 3000`).
+  if (cmd === 'node') return nodeArgs(args).rest;
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === 'watch' && positional.length === 0 && (cmd === 'tsx' || cmd === 'esno')) continue;
     // Flags that take a value. --watch names a path for nodemon and ts-node-dev; for the others it
     // is node's own switch.
-    if (/^(--watch-path|--exec|-e|--ext|--ignore|-i|--delay|--signal|-x|--tsconfig|-P|--project|--inspect-port)$/.test(a) && cmd !== 'node') {
-      i++;
-      continue;
-    }
-    if (/^(-w|--watch)$/.test(a) && /^(nodemon|ts-node-dev|node-dev)$/.test(cmd)) {
-      i++;
-      continue;
-    }
-    if (/^(-r|--require|--import|--loader|--env-file)$/.test(a)) {
+    // nodemon's -C is --on-change-only.
+    const runner = cmd !== 'node' && (RUNNER_VALUE_OPTS.test(a) || (/^(-w|--watch)$/.test(a) && /^(nodemon|ts-node-dev|node-dev)$/.test(cmd)));
+    if ((NODE_VALUE_FLAGS.has(a) || runner) && !(cmd === 'nodemon' && a === '-C')) {
       i++;
       continue;
     }

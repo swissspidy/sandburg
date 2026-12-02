@@ -54,7 +54,9 @@ In scope:
   bug (below).
 - **Egress-allowlist bypass.** An app reaching the network other than through the egress gateway and
   its sandbox's egress proxy, or reaching an origin its allowlist does not name (including the host's
-  own loopback services, beyond the host server's routes for that sandbox).
+  own loopback services, beyond the host server's routes for that sandbox). That includes protocols the
+  gateway and proxy do not carry, such as WebRTC's UDP (STUN, TURN, data channels), which Chromium is
+  launched without.
 - **`--save-files` writes outside the project.** A path an app chooses that makes `run --save-files`
   (or `collectFiles`/`onAppFiles`) write outside the project directory, through a symlink, or into
   `node_modules`, `.git` or a dot directory.

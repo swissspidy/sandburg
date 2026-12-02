@@ -16,6 +16,7 @@
  */
 import type { FileIndex, Installer } from './install.ts';
 import { ESM_MARKER, IMPORT_CONDITIONS, REQUIRE_CONDITIONS } from '../../node-runtime/names.ts';
+import { parsePackageJson } from '../../framework.ts';
 
 const REQUIRE = /\brequire\(\s*(["'])([^"'\n\\]+)\1\s*\)/g;
 
@@ -188,7 +189,7 @@ export class Prefetcher {
       this.raw.add(`${pkgDir}/package.json`);
       pkg = this.installer
         .raw(this.key, `${pkgDir}/package.json`)
-        .then((f) => (f ? (JSON.parse(f.body.toString('utf8')) as PackageJson | null) : null))
+        .then((f) => (f ? parsePackageJson<PackageJson | null>(f.body.toString('utf8')) : null))
         .catch(() => null);
       this.packages.set(pkgDir, pkg);
     }

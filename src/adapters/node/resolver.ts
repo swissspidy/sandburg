@@ -23,6 +23,7 @@ import { format } from 'node:url';
 import { Writable } from 'node:stream';
 import { UnsupportedDependencyError } from './spec-guard.ts';
 import { npmCliScript } from './npm-cli.ts';
+import { parsePackageJson } from '../../framework.ts';
 
 /** Bytes of packuments (by their length on the wire) the worker keeps. */
 const PACKUMENT_BYTES = 96 << 20;
@@ -506,7 +507,7 @@ class ReadAhead {
       // none: npm resolves every dependency
     }
     try {
-      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, unknown> | undefined>;
+      const pkg = parsePackageJson<Record<string, Record<string, unknown> | undefined>>(readFileSync(join(dir, 'package.json'), 'utf8'));
       for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) for (const name of Object.keys(pkg[field] ?? {})) this.placed.add(name);
     } catch {
       // npm reports it
