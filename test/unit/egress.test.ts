@@ -67,6 +67,15 @@ test('answers for one URL with different Accept headers are cached and fetched a
   // The same Accept, spaced or cased otherwise, is the same entry.
   assert.deepEqual(await get('Application/VND.npm.install-v1+json;q=1.0,  application/json;q=0.8'), { kind: 'abbreviated', hit: true });
   assert.equal(upstream, 2);
+  // Parameter values are kept as sent: their case, and the spaces in a quoted one, can mean something.
+  assert.deepEqual(await get('application/json; profile="https://example.org/A b"'), { kind: 'full', hit: false });
+  assert.deepEqual(await get('Application/JSON;PROFILE = "https://example.org/A b"'), { kind: 'full', hit: true });
+  assert.deepEqual(await get('application/json; profile="https://example.org/a b"'), { kind: 'full', hit: false });
+  assert.deepEqual(await get('application/json; profile="https://example.org/Ab"'), { kind: 'full', hit: false });
+  // A `,` or `;` in a quoted value does not split it.
+  assert.deepEqual(await get('application/json; profile="x, y; z"'), { kind: 'full', hit: false });
+  assert.deepEqual(await get('application/json;profile="x, y; z"'), { kind: 'full', hit: true });
+  assert.equal(upstream, 6);
 });
 
 test('a request without an Accept header has the cache key it had before Accept was in it: a restored cache still answers offline', async () => {

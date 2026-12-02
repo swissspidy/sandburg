@@ -282,7 +282,7 @@ export class EgressGateway {
     // Every forwarded header is part of the key (and so of the in-flight one): the registry answers
     // the installer's `accept` with the abbreviated package document and an app's fetch with the full one.
     // Without one, the key is what it was before `accept` was in it (a restored cache still answers).
-    const accept = forwarded.accept?.toLowerCase().replace(/\s+/g, '');
+    const accept = forwarded.accept === undefined ? undefined : acceptKey(forwarded.accept);
     const key = createHash('sha256')
       .update(`${method} ${url}\n${forwarded['user-agent'] ?? ''}${accept ? `\n${accept}` : ''}`)
       .digest('hex');
@@ -370,4 +370,44 @@ export async function writeCache(path: string, url: string, response: CachedResp
   await rename(`${tmp}.body`, `${path}.body`);
   await writeFile(`${tmp}.json`, JSON.stringify(meta));
   await rename(`${tmp}.json`, `${path}.json`);
+}
+
+/**
+ * An Accept header as a cache key: media types and parameter names lowercased and the whitespace
+ * around `,` `;` `=` dropped, as they mean the same either way; parameter values (quoted strings
+ * included) are kept as sent, as they need not.
+ */
+function acceptKey(accept: string): string {
+  return split(accept, ',')
+    .map((range) => {
+      const [type = '', ...params] = split(range, ';').map((s) => s.trim());
+      const named = params.filter(Boolean).map((param) => {
+        const eq = param.indexOf('=');
+        return eq === -1 ? param.toLowerCase() : `${param.slice(0, eq).trim().toLowerCase()}=${param.slice(eq + 1).trim()}`;
+      });
+      return [type.toLowerCase(), ...named].join(';');
+    })
+    .filter((range) => range !== '')
+    .join(',');
+}
+
+/** `value` split at each `sep` outside a quoted string (where `\\` escapes the next character). */
+function split(value: string, sep: string): string[] {
+  const parts: string[] = [];
+  let part = '';
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (quoted && c === '\\' && i + 1 < value.length) {
+      part += c + value[++i];
+      continue;
+    }
+    if (c === '"') quoted = !quoted;
+    if (c === sep && !quoted) {
+      parts.push(part);
+      part = '';
+    } else part += c;
+  }
+  parts.push(part);
+  return parts;
 }

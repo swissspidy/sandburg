@@ -94,7 +94,8 @@ export class EgressProxy {
     let opening: Socket | null = null;
     const early: Buffer[] = [head];
     const keep = (chunk: Buffer) => early.push(chunk);
-    const hungUp = () => opening?.destroy();
+    // With an error: a connect still under way settles (tcp waits for `connect` or `error` alone).
+    const hungUp = () => opening?.destroy(new Error('the browser hung up before the connection upstream was made'));
     const waited = () => {
       socket.off('data', keep);
       socket.off('end', hungUp);
@@ -183,6 +184,13 @@ function openUpstream(host: string, port: number, track: (s: Socket) => void): P
   } catch {
     return Promise.reject(new Error('HTTPS_PROXY is not a URL'));
   }
+  // Decoded before anything is dialled or timed: a `%` that does not decode fails this CONNECT alone.
+  let auth = '';
+  try {
+    if (p.username) auth = `Proxy-Authorization: Basic ${Buffer.from(`${decodeURIComponent(p.username)}:${decodeURIComponent(p.password)}`).toString('base64')}\r\n`;
+  } catch {
+    return Promise.reject(new Error("HTTPS_PROXY's user name or password is not percent-encoded"));
+  }
   const authority = host.includes(':') ? `[${host}]` : host;
   return tcp(p.hostname, Number(p.port || 80), track).then(
     (sock) =>
@@ -196,7 +204,6 @@ function openUpstream(host: string, port: number, track: (s: Socket) => void): P
         };
         const timer = setTimeout(() => fail(new Error(`upstream proxy did not answer CONNECT ${authority}:${port} within ${UPSTREAM_CONNECT_MS} ms`)), UPSTREAM_CONNECT_MS);
         const closed = () => fail(new Error(`upstream proxy closed before answering CONNECT ${authority}:${port}`));
-        const auth = p.username ? `Proxy-Authorization: Basic ${Buffer.from(`${decodeURIComponent(p.username)}:${decodeURIComponent(p.password)}`).toString('base64')}\r\n` : '';
         sock.write(`CONNECT ${authority}:${port} HTTP/1.1\r\nHost: ${authority}:${port}\r\n${auth}\r\n`);
         let buf = '';
         const onData = (chunk: Buffer) => {

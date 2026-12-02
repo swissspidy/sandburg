@@ -273,3 +273,21 @@ test('a browser that hangs up while the upstream proxy has not answered closes t
     await proxy.close();
   }
 });
+
+test("an HTTPS_PROXY password that does not percent-decode fails its CONNECT with a 502, recorded, and arms no deadline", { timeout: 10_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const upstream = await upstreamProxy(() => {});
+  process.env.HTTPS_PROXY = process.env.HTTPS_PROXY!.replace('http://', 'http://user:pass%zz@');
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    assert.match(await rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'), / 502 /);
+    assert.deepEqual(stats.failed.map((f) => f.reason), ["HTTPS_PROXY's user name or password is not percent-encoded"]);
+    // Nothing left to time out (a deadline armed before the decoding threw when it fired).
+    t.mock.timers.tick(UPSTREAM_CONNECT_MS);
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
+});
