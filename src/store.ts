@@ -162,7 +162,8 @@ async function atomicWrite(path: string, data: string | Buffer, { replace = true
         if (err.code !== 'EEXIST') return renameRetrying(tmp, path);
       });
   } finally {
-    // Best effort (a scanner may hold it on Windows): resolve() does not count a temp file.
-    await rm(tmp, { force: true, maxRetries: 3 }).catch(() => {});
+    // Best effort (a scanner may hold it on Windows): resolve() does not count a temp file. `recursive`
+    // only makes Node apply maxRetries; tmp is always a file.
+    await rm(tmp, { force: true, recursive: true, maxRetries: 3 }).catch(() => {});
   }
 }
