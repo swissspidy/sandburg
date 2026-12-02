@@ -175,14 +175,18 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   /** How far descriptor 0 has been read: what stdin holds, read once, as a pipe is. */
   let stdinRead = 0;
   const stdinLeft = () => (stdin() ?? new Uint8Array()).subarray(stdinRead);
+  /** A path as text, as given (a Buffer's or file URL's decoded), before abs resolves it. */
+  const text = (p: PathLike): string => {
+    const s = typeof p === 'string' ? p : p instanceof URL ? decodeURIComponent(p.pathname) : Buffer.isBuffer(p) ? p.toString() : String(p);
+    return s.startsWith('file://') ? decodeURIComponent(new URL(s).pathname) : s;
+  };
   /**
    * A path as an absolute, normal one; `syscall` names the call in its error, as Node's does. With
    * `made` (a recursive mkdir), a missing directory a `..` walks through is made, as mkdir -p makes
    * each part in turn; the first made goes in `made`.
    */
   const abs = (p: PathLike, syscall = 'open', made?: string[]): string => {
-    let s = typeof p === 'string' ? p : p instanceof URL ? decodeURIComponent(p.pathname) : Buffer.isBuffer(p) ? p.toString() : String(p);
-    if (s.startsWith('file://')) s = decodeURIComponent(new URL(s).pathname);
+    const s = text(p);
     // An empty path is no file (not the working directory).
     if (!s) throw new FsError('ENOENT', syscall, s);
     const full = s.startsWith('/') ? s : `${cwd()}/${s}`;
@@ -205,7 +209,8 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   };
   /** A file made at a path with a trailing slash: EISDIR, as open(2) with O_CREAT has it (not a file without the slash). */
   const noSlashedFile = (p: PathLike, path: string) => {
-    if (typeof p === 'string' && p.length > 1 && p.endsWith('/') && !vfs.exists(path)) throw new FsError('EISDIR', 'open', path);
+    const s = text(p);
+    if (s.length > 1 && s.endsWith('/') && !vfs.exists(path)) throw new FsError('EISDIR', 'open', path);
   };
   const enc = (o: EncOpt): Encoding => (typeof o === 'string' || o === null ? o : o?.encoding);
   const toBytes = (data: unknown, e?: Encoding): Uint8Array => {
@@ -270,7 +275,14 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     return out;
   }
   function rmSync(p: PathLike, o?: { recursive?: boolean; force?: boolean }): void {
-    const path = abs(p, 'rm');
+    let path: string;
+    try {
+      path = abs(p, 'rm');
+    } catch (e) {
+      // A `..` after a missing directory is a missing path too: force ignores it.
+      if (o?.force && (e as FsError).code === 'ENOENT') return;
+      throw e;
+    }
     if (!vfs.exists(path)) {
       if (o?.force) return;
       throw new FsError('ENOENT', 'rm', path);
@@ -300,7 +312,7 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     if (src === dest) throw cpError('ERR_FS_CP_EINVAL', `src and dest cannot be the same ${shownDest}`);
     if (from === 'dir' && to === 'file') throw cpError('ERR_FS_CP_DIR_TO_NON_DIR', `Cannot overwrite non-directory ${shownDest} with directory ${shownSrc}`);
     if (from === 'file' && to === 'dir') throw cpError('ERR_FS_CP_NON_DIR_TO_DIR', `Cannot overwrite directory ${shownDest} with non-directory ${shownSrc}`);
-    if (from === 'dir' && dest.startsWith(`${src}/`)) throw cpError('ERR_FS_CP_EINVAL', `Cannot copy ${shownSrc} to a subdirectory of self ${shownDest}`);
+    if (from === 'dir' && (src === '/' ? dest !== '/' : dest.startsWith(`${src}/`))) throw cpError('ERR_FS_CP_EINVAL', `Cannot copy ${shownSrc} to a subdirectory of self ${shownDest}`);
     if (from === 'dir' && !o.recursive) throw cpError('ERR_FS_EISDIR', `Recursive option not enabled, cannot copy a directory: ${shownSrc}`);
     if (from === 'dir') {
       if (!to) vfs.mkdir(dest, true);
@@ -312,20 +324,28 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
       throw Object.assign(new Error(`Target already exists: cp returned EEXIST (${shownDest} already exists) ${shownDest}`), { name: 'SystemError', code: 'ERR_FS_CP_EEXIST', errno: 17, syscall: 'cp', path: shownDest });
     }
     vfs.mkdir(dest.slice(0, dest.lastIndexOf('/')) || '/', true);
-    copyFileSync(src, dest, o.mode);
+    // Forced, the file there is replaced (Node removes it first), so COPYFILE_EXCL does not refuse it.
+    copyFileSync(src, dest, to && o.mode ? o.mode & ~constants.COPYFILE_EXCL : o.mode);
     return [];
   }
   function cpSync(from: PathLike, to: PathLike, o: CpOpts = {}): void {
     const copy = (src: string, dest: string, shownSrc: string, shownDest: string) => {
-      if (o.filter && !o.filter(shownSrc, shownDest)) return;
+      const keep = o.filter?.(shownSrc, shownDest) ?? true;
+      if (keep instanceof Promise) {
+        throw Object.assign(new TypeError('Expected boolean to be returned from the "filter" function but got an instance of Promise.'), { code: 'ERR_INVALID_RETURN_VALUE' });
+      }
+      if (!keep) return;
       for (const n of cpEntry(src, dest, shownSrc, shownDest, o)) copy(`${src}/${n}`, `${dest}/${n}`, `${shownSrc}/${n}`, `${shownDest}/${n}`);
     };
     copy(abs(from, 'cp'), abs(to, 'cp'), cpShown(from), cpShown(to));
   }
   /** fs.promises.cp: cpSync's copy, with a filter that may return a promise. */
   async function cp(from: PathLike, to: PathLike, o: CpOpts = {}): Promise<void> {
+    // The runtime's own awaits do not restore the async context (only user code's are rewritten):
+    // the filter is called in the caller's, after each await as before the first.
+    const filter = o.filter && bindContext(o.filter);
     const copy = async (src: string, dest: string, shownSrc: string, shownDest: string) => {
-      if (o.filter && !(await o.filter(shownSrc, shownDest))) return;
+      if (filter && !(await filter(shownSrc, shownDest))) return;
       for (const n of cpEntry(src, dest, shownSrc, shownDest, o)) await copy(`${src}/${n}`, `${dest}/${n}`, `${shownSrc}/${n}`, `${shownDest}/${n}`);
     };
     await copy(abs(from, 'cp'), abs(to, 'cp'), cpShown(from), cpShown(to));
@@ -337,7 +357,8 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   function metadataTarget(p: PathLike, syscall: string): void {
     const path = abs(p, syscall);
     if (vfs.exists(path)) return;
-    for (const key of [p, path]) if (typeof key === 'string' && (netServers.has(key) || httpServers.has(key))) return;
+    // A server's key is its path as given to listen: a relative one is resolved here (against the cwd now).
+    for (const key of [...netServers.keys(), ...httpServers.keys()]) if (typeof key === 'string' && (key === p || norm(key.startsWith('/') ? key : `${cwd()}/${key}`) === path)) return;
     throw new FsError('ENOENT', syscall, path);
   }
   function accessSync(p: PathLike): void {
@@ -679,6 +700,8 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     async sync() {}
     // A closed handle's fd is -1, as Node's: disposing of it then does nothing.
     async close() {
+      // Closed already (or being closed): nothing to do, as Node's.
+      if (this.fd === -1) return;
       closeSync(this.fd);
       this.fd = -1;
     }

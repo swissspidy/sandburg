@@ -320,3 +320,80 @@ test("fs: chmod of a socket a server listens on succeeds, as Node's (Nuxt's vite
   assert.equal(out.fatal, null, out.fatal ?? out.stderr);
   assert.equal(out.stdout, 'ok\n');
 });
+
+test('fs: Buffer and URL paths with a trailing slash, rm force through a missing ..; cp of / into itself, force over COPYFILE_EXCL, a sync filter that returns a promise, async filters in their context; FileHandle.close twice; chmod of a socket listened on by a relative path', async () => {
+  const out = await h.run(
+    {
+      'main.js': `
+        const fs = require('fs');
+        const net = require('net');
+        const { AsyncLocalStorage } = require('async_hooks');
+        ${CODE}
+        const o = {};
+        fs.mkdirSync('/app/c/src/sub', { recursive: true });
+        fs.writeFileSync('/app/c/src/a', 'a');
+        fs.writeFileSync('/app/c/src/sub/b', 'b');
+        o.bufferSlash = code(() => fs.writeFileSync(Buffer.from('/app/c/nb/'), 'x'));
+        o.urlSlash = code(() => fs.writeFileSync(new URL('file:///app/c/nu/'), 'x'));
+        o.slashMade = [fs.existsSync('/app/c/nb'), fs.existsSync('/app/c/nu')];
+        o.rmForceDotdot = code(() => fs.rmSync('/app/c/nope/../missing', { force: true }));
+        o.rmDotdot = code(() => fs.rmSync('/app/c/nope/../missing')).split('/')[0];
+        let calls = 0;
+        o.cpRoot = code(() => fs.cpSync('/', '/backup', { recursive: true, filter: () => calls++ < 20 }));
+        o.rootCopied = fs.existsSync('/backup');
+        fs.writeFileSync('/app/c/d', 'old');
+        o.cpExcl = code(() => fs.cpSync('/app/c/src/a', '/app/c/d', { mode: fs.constants.COPYFILE_EXCL }));
+        o.cpExclCopied = fs.readFileSync('/app/c/d', 'utf8');
+        fs.writeFileSync('/app/c/d', 'old');
+        o.cpExclNoForce = code(() => fs.cpSync('/app/c/src/a', '/app/c/d', { mode: fs.constants.COPYFILE_EXCL, force: false, errorOnExist: true }));
+        o.syncFilterPromise = code(() => fs.cpSync('/app/c/src', '/app/c/o1', { recursive: true, filter: async () => false }));
+        o.syncFilterCopied = fs.existsSync('/app/c/o1');
+        (async () => {
+          const als = new AsyncLocalStorage();
+          const seen = [];
+          const filter = async (src) => {
+            await new Promise((r) => setTimeout(r, 1));
+            seen.push(src.slice('/app/c/src'.length) + ':' + als.getStore());
+            return als.getStore() === 'cp';
+          };
+          await Promise.all([
+            als.run('cp', () => fs.promises.cp('/app/c/src', '/app/c/o2', { recursive: true, filter })),
+            als.run('other', async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 1)); }),
+          ]);
+          o.alsSeen = seen.sort();
+          o.alsCopied = fs.readdirSync('/app/c/o2', { recursive: true }).sort();
+          const fh = await fs.promises.open('/app/c/d');
+          await fh.close();
+          o.closeTwice = await fh.close().then(() => 'ok', (e) => e.code);
+          const fh2 = await fs.promises.open('/app/c/d');
+          o.closeConcurrent = await Promise.all([fh2.close(), fh2.close()]).then(() => 'ok', (e) => e.code);
+          process.chdir('/app');
+          const server = net.createServer().listen('rel.sock', () => {
+            o.chmodSocket = code(() => fs.chmodSync('/app/rel.sock', 0o600));
+            server.close(() => console.log(JSON.stringify(o)));
+          });
+        })();`,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), {
+    bufferSlash: 'EISDIR/open',
+    urlSlash: 'EISDIR/open',
+    slashMade: [false, false],
+    rmForceDotdot: 'ok',
+    rmDotdot: 'ENOENT',
+    cpRoot: 'ERR_FS_CP_EINVAL',
+    rootCopied: false,
+    cpExcl: 'ok',
+    cpExclCopied: 'a',
+    cpExclNoForce: 'ERR_FS_CP_EEXIST/cp',
+    syncFilterPromise: 'ERR_INVALID_RETURN_VALUE',
+    syncFilterCopied: false,
+    alsSeen: ['/a:cp', '/sub/b:cp', '/sub:cp', ':cp'],
+    alsCopied: ['a', 'sub', 'sub/b'],
+    closeTwice: 'ok',
+    closeConcurrent: 'ok',
+    chmodSocket: 'ok',
+  });
+});
