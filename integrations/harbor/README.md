@@ -59,7 +59,9 @@ ANTHROPIC_API_KEY=… PYTHONPATH=integrations/harbor .venv/bin/harbor run \
 - `tests/`: `test.sh` runs `sandburg run . --install-in browser` with the eval's checks
   (`checks.ts` loads them from `evals/app-gen/suite.ts`), and `reward.mjs` writes
   `reward.json`: `score` (the share of checks that passed) and `passed` (1 if all did).
-- `solution/` (with `--solutions`): a passing app from an eval run, for `-a oracle`.
+- `solution/` (with `--solutions`): a passing app from an eval run, for `-a oracle`. When the
+  templates move to new versions, a solution's `package.json` is moved with them: each package
+  the scaffold also lists takes the scaffold's version (its app code stays as the run wrote it).
 
 Every eval task also has a follow-up request ("add a priority to tasks"), so the tasks have
 [two steps](https://harborframework.com/docs/tasks/multi-step), under `steps/`:
