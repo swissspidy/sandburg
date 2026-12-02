@@ -258,7 +258,10 @@ test("npm run runs a script's pre and post scripts, the post one only if the scr
   };
   const s = run('npm run build -- --fast', { files, code: fails });
   assert.equal(await s.exit, 0);
-  assert.deepEqual(s.argv(), ['pre.js', 'build.js --fast', 'post.js']);
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    [['node', 'pre.js'], ['node', 'build.js', '--fast'], ['node', 'post.js']],
+  );
   assert.deepEqual(
     s.ran.map((r) => r.env.npm_lifecycle_event),
     ['prebuild', 'build', 'postbuild'],
@@ -279,7 +282,10 @@ test("npm run runs a script's pre and post scripts, the post one only if the scr
   // After --, it is the script's.
   const a = run('npm run build -- --ignore-scripts', { files });
   await a.exit;
-  assert.deepEqual(a.argv(), ['pre.js', 'build.js --ignore-scripts', 'post.js']);
+  assert.deepEqual(
+    a.ran.map((r) => r.argv),
+    [['node', 'pre.js'], ['node', 'build.js', '--ignore-scripts'], ['node', 'post.js']],
+  );
 });
 
 test('a command that is not a Node program exits with 127, as sh does for one it cannot find', async () => {
@@ -396,4 +402,59 @@ test('a script stopped with a sleep in the background ends as killed, not with t
   await Promise.resolve();
   s.kill();
   assert.equal(await s.exit, 143);
+});
+
+test('${VAR:-word} ends at its own }: not at one in quotes or escaped, nor at a nested ${ }\'s', async () => {
+  const s = run(`node a.js \${A:-"x}y"} \${A:-'p}q'} \${A:-a\\}b} \${A:-\${B:-\${C:-ok}}} "\${A:-\${B:-in}}"`);
+  await s.exit;
+  assert.deepEqual(s.ran[0].argv, ['node', 'a.js', 'x}y', 'p}q', 'a}b', 'ok', 'in']);
+  // An unused nested fallback assigns nothing.
+  const lazy = run('node a.js ${S:-${B:=1}} "${B-unset}"', { env: { S: 's' } });
+  await lazy.exit;
+  assert.deepEqual(lazy.ran[0].argv, ['node', 'a.js', 's', 'unset']);
+});
+
+test('$( ) in a ${VAR:-word} or a skipped ( subshell ) is said to be unsupported too; quoted or escaped, it is text', async () => {
+  for (const script of ['node a.js ${PORT:-$(cat port)}', 'node a.js "${PORT:-$(cat port)}"', 'true || (node a.js $(cat port))', 'false && (node a.js "x)']) {
+    const s = run(script);
+    assert.equal(await s.exit, 2, script);
+    assert.deepEqual(s.ran, [], script);
+  }
+  const text = run(`node a.js \${PORT:-'$(x)'} \${PORT:-\\$(y)}`);
+  assert.equal(await text.exit, 0);
+  assert.deepEqual(text.ran[0].argv, ['node', 'a.js', '$(x)', '$(y)']);
+});
+
+test("a comment in a ( subshell ) is not its end: a ) in it is the comment's", async () => {
+  const s = run('(node a.js # )\n)');
+  assert.equal(await s.exit, 0);
+  assert.deepEqual(s.argv(), ['a.js']);
+});
+
+test("a background command's ${VAR:=word} and assignments stay in it, as in sh", async () => {
+  const s = run('node a.js ${PORT:=8000} & node b.js "${PORT-unset}"; X=1 & node c.js "${X-unset}"');
+  assert.equal(await s.exit, 0);
+  const argvs = s.ran.map((r) => r.argv);
+  assert.deepEqual(argvs[0], ['node', 'a.js', '8000']);
+  assert.deepEqual(argvs.slice(1), [
+    ['node', 'b.js', 'unset'],
+    ['node', 'c.js', 'unset'],
+  ]);
+});
+
+test("a pre script's background command does not hold the script: it starts when the pre script's foreground ends", async () => {
+  const files = { '/app/package.json': JSON.stringify({ scripts: { predev: 'node watch.js & node setup.js', dev: 'node dev.js', prebad: 'node w.js & node fail.js', bad: 'node no.js' } }) };
+  const s = run('npm run dev', { files, code: (argv) => (argv[1] === 'watch.js' ? null : 0) });
+  let ended = false;
+  void s.exit.then(() => (ended = true));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(s.argv(), ['watch.js', 'setup.js', 'dev.js']);
+  // The command ends once the watcher does too.
+  assert.equal(ended, false);
+  s.ran[0].exit(1);
+  assert.equal(await s.exit, 0);
+  // A failing foreground still stops it.
+  const b = run('npm run bad', { files, code: fails });
+  assert.equal(await b.exit, 1);
+  assert.deepEqual(b.argv(), ['w.js', 'fail.js']);
 });

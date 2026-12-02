@@ -48,6 +48,28 @@ type Token = { op: '&&' | '||' | ';' | '&' | '|' } | { redirect: string } | { wo
 /** A script sh would not run (exit 2), or that uses what this shell does not have. */
 class ShellSyntaxError extends Error {}
 
+/**
+ * The } that ends the ${ whose { is at `open`: past a quoted or escaped one and those of a ${ } in
+ * its word (${A:-"x}y"}, ${A:-${B:-1}}); -1 if there is none. A $( ) in it is not supported either.
+ */
+function braceEnd(s: string, open: number): number {
+  let q: string | null = null;
+  for (let j = open + 1; j < s.length; j++) {
+    const c = s[j];
+    if (q === "'") {
+      if (c === "'") q = null;
+    } else if (c === '\\') j++;
+    else if (c === '"') q = q ? null : '"';
+    else if (c === "'" && !q) q = "'";
+    else if (c === '$' && s[j + 1] === '(') throw new ShellSyntaxError('command substitution $( ) is not supported in the browser runtime');
+    else if (c === '$' && s[j + 1] === '{') {
+      j = braceEnd(s, j + 1);
+      if (j < 0) return -1;
+    } else if (c === '}' && !q) return j;
+  }
+  return -1;
+}
+
 /** Splits a script into words, operators, redirections (`2>&1`, with its fd) and ( subshells ). */
 function tokenize(script: string): Token[] {
   const tokens: Token[] = [];
@@ -69,13 +91,8 @@ function tokenize(script: string): Token[] {
     let name: string;
     let end: number;
     if (script[i + 1] === '{') {
-      // To its own }, past those of the ${ } in its word (${A:-${B}}).
-      let depth = 1;
-      for (end = i + 2; end < script.length; end++) {
-        if (script[end] === '$' && script[end + 1] === '{') depth++;
-        else if (script[end] === '}' && --depth === 0) break;
-      }
-      if (end >= script.length) {
+      end = braceEnd(script, i + 1);
+      if (end < 0) {
         text += '$';
         return i;
       }
@@ -105,7 +122,10 @@ function tokenize(script: string): Token[] {
         else if (ch === '\\' && q === '"') j++;
       } else if (ch === "'" || ch === '"') q = ch;
       else if (ch === '\\') j++;
-      else if (ch === '(') depth++;
+      else if (ch === '#' && /[\s;&|()]/.test(script[j - 1])) {
+        // A comment (a word that starts with #), to the end of the line: its ) is not the group's.
+        while (j + 1 < script.length && script[j + 1] !== '\n') j++;
+      } else if (ch === '(') depth++;
       else if (ch === ')' && --depth === 0) return j;
     }
     throw new ShellSyntaxError('syntax error: "(" without a matching ")"');
@@ -147,7 +167,10 @@ function tokenize(script: string): Token[] {
     else if (c === '(') {
       if (started()) throw new ShellSyntaxError('syntax error near unexpected token "("');
       const end = close(i);
-      tokens.push({ group: script.slice(i + 1, end) });
+      const group = script.slice(i + 1, end);
+      // Parsed now, as sh does: a syntax error in one that is skipped (`true || ( … )`) is one too.
+      tokenize(group);
+      tokens.push({ group });
       i = end;
     } else if (c === ')') throw new ShellSyntaxError('syntax error near unexpected token ")"');
     else if (c === '>' || c === '<' || (c === '&' && script[i + 1] === '>')) {
@@ -206,11 +229,15 @@ function parameter(expr: string, env: Record<string, string>, assign: (name: str
       } else if (c === '\\' && i + 1 < word.length && (!q || /["\\$`]/.test(word[i + 1]))) out += word[++i];
       else if (c === '"') q = q ? null : '"';
       else if (c === "'" && !q) q = "'";
-      else {
-        const m = c === '$' ? /^\$(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(word.slice(i)) : null;
+      else if (c === '$' && word[i + 1] === '{' && braceEnd(word, i + 1) >= 0) {
+        const end = braceEnd(word, i + 1);
+        out += parameter(word.slice(i + 2, end), env, assign);
+        i = end;
+      } else {
+        const m = c === '$' ? /^\$[A-Za-z_][A-Za-z0-9_]*/.exec(word.slice(i)) : null;
         if (!m) out += c;
         else {
-          out += parameter(m[1] ?? m[2], env, assign);
+          out += parameter(m[0].slice(1), env, assign);
           i += m[0].length - 1;
         }
       }
@@ -509,11 +536,33 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         return later(1);
       }
       if (target) {
-        // Each only if the one before succeeded: a post script after its script's success.
+        // Each only if the one before succeeded: a post script after its script's success. The next
+        // starts when one's foreground commands end, as npm's sh exits then (`predev: node watch.js &
+        // node setup.js`); the command ends once their background commands have ended too.
+        let pending = 0;
+        let result: number | null = null;
+        const end = () => {
+          if (result !== null && pending === 0) done(result);
+        };
         const lifecycle = (k: number, code: number): void => {
-          if (code !== 0 || k >= target.scripts.length) return done(code);
+          if (code !== 0 || k >= target.scripts.length) {
+            result = code;
+            return end();
+          }
           const [event, script] = target.scripts[k];
-          sequence(script, target.cwd, { ...localEnv, npm_lifecycle_event: event, INIT_CWD: localEnv.INIT_CWD ?? dir }, (c) => lifecycle(k + 1, c));
+          let advanced = false;
+          const advance = (c: number) => {
+            if (advanced) return;
+            advanced = true;
+            lifecycle(k + 1, c);
+          };
+          pending++;
+          const scriptEnv = { ...localEnv, npm_lifecycle_event: event, INIT_CWD: localEnv.INIT_CWD ?? dir };
+          sequence(script, target.cwd, scriptEnv, (c) => {
+            pending--;
+            advance(c);
+            end();
+          }, advance);
         };
         return lifecycle(0, 0);
       }
@@ -555,8 +604,11 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
     if (!ended) running.add(handle);
   };
 
-  /** Runs a whole script; `done` gets the last foreground command's code. */
-  const sequence = (text: string, dir: string, env: Record<string, string>, done: (code: number) => void) => {
+  /**
+   * Runs a whole script; `done` gets the last foreground command's code, once its background commands
+   * have ended too; `foreground` gets it as soon as its foreground commands have.
+   */
+  const sequence = (text: string, dir: string, env: Record<string, string>, done: (code: number) => void, foreground?: (code: number) => void) => {
     let list: Step[];
     try {
       list = steps(tokenize(text));
@@ -584,6 +636,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       if (i >= list.length) {
         // A script ends when its background commands (a & b) end too, as `wait` would.
         reachedEnd = true;
+        foreground?.(last);
         if (background === 0) finish(last);
         return;
       }
@@ -591,7 +644,9 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       if (skip) return next(i + 1, step.then === '&&' ? last !== 0 : step.then === '||' ? last === 0 : false);
       // Expanded now, with what the commands before set (`export X=1 && node a.js $X`).
       const vars = { ...env, ...scope };
-      const assign = (name: string, value: string) => (scope[name] = vars[name] = value);
+      // A background command's own (${PORT:=8000} &, X=1 &): it runs in a subshell, as in sh.
+      const own = step.then === '&' ? {} : scope;
+      const assign = (name: string, value: string) => (own[name] = vars[name] = value);
       const words = step.words.map((w) => expand(w, vars, assign)).filter((w) => w !== null);
       for (const r of step.redirects) {
         const target = expand(r.target, vars, assign) ?? '';
@@ -600,7 +655,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         host.write(2, r.op.includes('<') && r.op !== '<>' ? `sh: redirection from ${target} is not supported\n` : `sh: redirection to ${target} is not supported; the output goes to the log\n`);
       }
       if (step.piped) host.write(2, `sh: pipes are not supported; running "${step.group !== undefined ? `(${step.group})` : words.join(' ')}" alone\n`);
-      const run = (then: (code: number, newDir?: string) => void) => (step.group !== undefined ? sequence(step.group, cwd, vars, (code) => then(code)) : command(words, cwd, vars, scope, then));
+      const run = (then: (code: number, newDir?: string) => void) => (step.group !== undefined ? sequence(step.group, cwd, vars, (code) => then(code)) : command(words, cwd, vars, own, then));
       if (step.then === '&') {
         background++;
         run(() => {
