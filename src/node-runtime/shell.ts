@@ -481,10 +481,13 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       return done(0);
     }
     const [cmd, ...args] = words;
+    // On export, a special builtin, they stay set in the shell (A=1 export A), as in sh.
+    if (cmd === 'export') Object.assign(scope, assigned);
     const later = (code: number, newDir?: string) => (host.sync ? done(code, newDir) : queueMicrotask(() => done(code, newDir)));
     switch (cmd) {
       case 'cd': {
-        const to = join(dir, args[0] ?? env.HOME ?? '/');
+        // A HOME set in the script but not exported (HOME=/tmp; cd) counts too.
+        const to = join(dir, args[0] ?? localEnv.HOME ?? scope.HOME ?? '/');
         if (!host.exists(to)) {
           host.write(2, `sh: cd: ${args[0]}: No such file or directory\n`);
           return later(1);

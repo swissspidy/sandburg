@@ -118,6 +118,31 @@ test('a bare NAME=value is a shell variable, as in sh: $NAME has it, a command\'
   const sub = run('A=1; (export A; node a.js); node b.js');
   await sub.exit;
   assert.deepEqual([sub.ran[0].env.A, sub.ran[1].env.A], ['1', undefined]);
+  // So does a background command's: it runs in a subshell.
+  const bg = run('A=1; export A & export B=2 & C=3 & node a.js "${B-unset}" "${C-unset}"');
+  await bg.exit;
+  assert.deepEqual([bg.ran[0].argv.slice(2), bg.ran[0].env.A, bg.ran[0].env.B, bg.ran[0].env.C], [['unset', 'unset'], undefined, undefined, undefined]);
+});
+
+test('NAME=value before export, a special builtin, stays set in the shell, and is exported with it, as in sh', async () => {
+  const s = run('A=1 export A; node a.js; B=2 export C; node b.js "$B"; D=4 node c.js; node d.js "${D-unset}"');
+  await s.exit;
+  assert.equal(s.ran[0].env.A, '1');
+  // B is a shell variable from then on, not exported.
+  assert.deepEqual([s.ran[1].argv[2], s.ran[1].env.B], ['2', undefined]);
+  // Before any other command, for that command alone.
+  assert.equal(s.ran[2].env.D, '4');
+  assert.deepEqual([s.ran[3].argv[2], s.ran[3].env.D], ['unset', undefined]);
+});
+
+test('cd with no directory goes to $HOME: one the script set, exported or not', async () => {
+  const files = { '/tmp/p.js': '', '/home/me/p.js': '' };
+  const s = run('HOME=/tmp; cd; node p.js', { files });
+  await s.exit;
+  assert.equal(s.ran[0].cwd, '/tmp');
+  const e = run('cd; node p.js', { files, env: { HOME: '/home/me' } });
+  await e.exit;
+  assert.equal(e.ran[0].cwd, '/home/me');
 });
 
 test('sh -c and bash -c run their script in this shell', async () => {
