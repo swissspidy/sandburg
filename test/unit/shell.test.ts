@@ -180,6 +180,58 @@ test('a pipe is dropped with a note: the command before it runs alone, without t
   ]);
 });
 
+test('a piped command runs in a subshell, as in sh: what it sets, exports or cds to stays in it', async () => {
+  const files = { '/app/dist/p.js': '' };
+  const s = run('export A=1 | true; B=2 | true; cd dist | true; node p.js "${B-unset}"', { files });
+  await s.exit;
+  assert.deepEqual([s.ran[0].env.A, s.ran[0].argv[2], s.ran[0].cwd], [undefined, 'unset', '/app']);
+});
+
+test('export -p prints what is exported as sh does; export -n un-exports; another option is an error', async () => {
+  const p = run(`B=2; export B C; export Q="it's"; export -p`, { env: { HOME: '/root' } });
+  await p.exit;
+  // dash: sorted, each value single-quoted, one not set by name alone.
+  assert.deepEqual(p.out, [`export B='2'\nexport C\nexport HOME='/root'\nexport Q='it'"'"'s'\n`]);
+  // bash's export -n: still a variable, no longer in the environment, even one that came in it.
+  const n = run('export A=1; export -n A HOME; node a.js "$A" "$HOME"', { env: { HOME: '/root' } });
+  await n.exit;
+  assert.deepEqual([n.ran[0].argv.slice(2), n.ran[0].env.A, n.ran[0].env.HOME], [['1', '/root'], undefined, undefined]);
+  const x = run('export -x A');
+  assert.equal(await x.exit, 2);
+  assert.deepEqual(x.err, ['sh: export: Illegal option -x\n']);
+});
+
+test('env with no command prints the environment it would pass, and sets nothing in the shell', async () => {
+  const s = run('env A=1; node a.js "${A-unset}"', { env: { HOME: '/root' } });
+  assert.equal(await s.exit, 0);
+  assert.deepEqual(s.out, ['HOME=/root\nA=1\n']);
+  assert.deepEqual([s.ran[0].argv[2], s.ran[0].env.A], ['unset', undefined]);
+});
+
+test('NAME=value words before a command expand in turn, each with the ones before it set, as in sh', async () => {
+  const s = run('A=0; A=1 B=$A node a.js $A; C=1 D=$C; node b.js "$D"');
+  await s.exit;
+  // The command's own words with the shell's A, not the one set for it.
+  assert.deepEqual([s.ran[0].env.A, s.ran[0].env.B, s.ran[0].argv[2]], ['1', '1', '0']);
+  assert.equal(s.ran[1].argv[2], '1');
+});
+
+test('unset removes a variable and its place in the environment, one that came in it too', async () => {
+  const s = run('export A=1; unset A HOME; node a.js "${A-unset}" "${HOME-unset}"; HOME=/x; node b.js; export HOME; node c.js; unset -v B; unset -f f', { env: { HOME: '/root' } });
+  assert.equal(await s.exit, 0);
+  assert.deepEqual([s.ran[0].argv.slice(2), s.ran[0].env.A, s.ran[0].env.HOME], [['unset', 'unset'], undefined, undefined]);
+  // Set again, it is a shell variable until it is exported again.
+  assert.equal(s.ran[1].env.HOME, undefined);
+  assert.equal(s.ran[2].env.HOME, '/x');
+  // In a ( subshell ) too, and for sh -c.
+  const sub = run('unset HOME; (node a.js); sh -c "node b.js"', { env: { HOME: '/root' } });
+  await sub.exit;
+  assert.deepEqual(sub.ran.map((r) => r.env.HOME), [undefined, undefined]);
+  const bad = run('unset 1a');
+  assert.equal(await bad.exit, 2);
+  assert.deepEqual(bad.err, ['sh: unset: 1a: bad variable name\n']);
+});
+
 test('redirections are not arguments: an fd before > < >> is part of it, and /dev/null or another fd is ignored (the output goes to the log)', async () => {
   // As sh: `2>&1` is one redirection, its 2 and 1 no argument or command; `2 >x` (a space) keeps the 2.
   const cases: [string, string[][]][] = [
