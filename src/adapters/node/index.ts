@@ -19,6 +19,7 @@ import { UnsupportedDependencyError, unsupportedDependency } from './spec-guard.
 import { withGitPackages } from './git-packages.ts';
 import { NODE_VERSION } from '../../node-runtime/version.ts';
 import type { AdapterDescriptor, HostInstallOptions, HostRequest, HostResponse, Project } from '../../types.ts';
+import { parsePackageJson } from '../../framework.ts';
 import { offlineInstall } from './npm-cli.ts';
 import { compiled, compileForRuntime, projectHasTopLevelAwait, storeCompiles, warmCompiler, type CompileKind } from './compile.ts';
 import { TRANSFORM_VERSION, tmpSuffix } from './install.ts';
@@ -128,7 +129,7 @@ async function resolveBin(installDir: string, name: string): Promise<string | nu
     const pkgs = dir.startsWith('@') ? (await readdir(join(nm, dir)).catch(() => [] as string[])).map((s) => `${dir}/${s}`) : [dir];
     for (const pkgName of pkgs) {
       try {
-        const pkg = JSON.parse(await readFile(join(nm, pkgName, 'package.json'), 'utf8')) as { name?: string; bin?: string | Record<string, string> };
+        const pkg = parsePackageJson<{ name?: string; bin?: string | Record<string, string> }>(await readFile(join(nm, pkgName, 'package.json'), 'utf8'));
         const bin = typeof pkg.bin === 'string' ? (pkg.name?.split('/').pop() === name ? pkg.bin : null) : pkg.bin?.[name];
         if (bin) return `node_modules/${pkgName}/${bin.replace(/^\.\//, '')}`;
       } catch {

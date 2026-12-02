@@ -13,7 +13,7 @@
  * runtime that this thread serves through shared memory until it exits (sync-child.ts).
  */
 import { EventEmitter } from 'events';
-import util from 'util';
+import { inspect } from './builtins/inspect.ts';
 import { Readable, Writable } from 'stream';
 import { dropEvalScript, liveRuntimes, startRuntime, writeEvalScript, type ThreadHost } from './threads.ts';
 import { SIGNALS, timers } from './builtins/process.ts';
@@ -399,7 +399,7 @@ export function createChildProcess(host: ChildProcessHost) {
     kill(signal: unknown = 'SIGTERM') {
       // Signal 0 (as in Node) only tells whether the child can be signalled: it goes on running.
       // What is neither a signal's name nor its number is ERR_UNKNOWN_SIGNAL, whatever its type.
-      if (typeof signal !== 'string' && typeof signal !== 'number') throw Object.assign(new TypeError(`Unknown signal: ${util.inspect(signal)}`), { code: 'ERR_UNKNOWN_SIGNAL' });
+      if (typeof signal !== 'string' && typeof signal !== 'number') throw Object.assign(new TypeError(`Unknown signal: ${inspect(signal)}`), { code: 'ERR_UNKNOWN_SIGNAL' });
       const name = signal === 0 ? null : signalName(signal, 'signal');
       if (this.done || (!this.worker && !this.shell)) return false;
       this.killed = true;

@@ -30,6 +30,7 @@ import { gitDir } from './git-tree.ts';
 import { UnsupportedDependencyError, unsupportedDependency } from './spec-guard.ts';
 import { isText } from '../../store.ts';
 import type { FileTree, Project } from '../../types.ts';
+import { parsePackageJson } from '../../framework.ts';
 
 /** What the host fetches for git dependencies, at most (the tests lower them). */
 export const gitLimits = {
@@ -451,7 +452,7 @@ export async function withGitPackages(project: Project, options: { offline?: boo
  */
 function unprepared(tree: FileTree, prefix: string): string {
   try {
-    const pkg = JSON.parse(tree[`${prefix}package.json`] as string) as { main?: unknown; scripts?: Record<string, unknown> };
+    const pkg = parsePackageJson<{ main?: unknown; scripts?: Record<string, unknown> }>(tree[`${prefix}package.json`] as string);
     const main = typeof pkg.main === 'string' ? pkg.main.replace(/^\.\//, '') : null;
     const has = (p: string) => [p, `${p}.js`, `${p}/index.js`].some((x) => Object.hasOwn(tree, `${prefix}${x}`));
     if (main && !has(main) && pkg.scripts && (pkg.scripts.prepare || pkg.scripts.prepack || pkg.scripts.build)) return `; its main (${main}) is not in the repository, and its prepare script is not run`;

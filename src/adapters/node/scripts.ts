@@ -12,7 +12,7 @@
  *
  * Pure: it reads only the project files.
  */
-import { FRAMEWORKS } from '../../framework.ts';
+import { FRAMEWORKS, parsePackageJson } from '../../framework.ts';
 import { workspaceDirs } from '../../workspaces.ts';
 import { NODE_VALUE_FLAGS } from '../../node-runtime/names.ts';
 import type { FileTree, PackageJson } from '../../types.ts';
@@ -56,7 +56,7 @@ function readPackage(files: Files, dir: string): { scripts: Record<string, strin
   const raw = text(files, dir ? `${dir}/package.json` : 'package.json');
   if (!raw) return null;
   try {
-    const pkg = JSON.parse(raw) as { scripts?: Record<string, string>; main?: string; name?: string };
+    const pkg = parsePackageJson<{ scripts?: Record<string, string>; main?: string; name?: string }>(raw);
     return { scripts: pkg.scripts ?? {}, main: pkg.main, name: pkg.name };
   } catch {
     return null;
@@ -273,7 +273,7 @@ function workspaceDir(files: Files, cwd: string, value: string): string | null {
 
 function rootPackage(files: Files): PackageJson | null {
   try {
-    return JSON.parse(text(files, 'package.json') ?? 'null') as PackageJson | null;
+    return parsePackageJson<PackageJson | null>(text(files, 'package.json') ?? 'null');
   } catch {
     return null;
   }
