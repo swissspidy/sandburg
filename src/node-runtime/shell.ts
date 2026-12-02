@@ -115,17 +115,24 @@ function tokenize(script: string): Token[] {
   const close = (start: number): number => {
     let depth = 0;
     let q: string | null = null;
+    // Whether the next character would start a word: only then does # begin a comment.
+    let wordStart = true;
     for (let j = start; j < script.length; j++) {
       const ch = script[j];
       if (q) {
         if (ch === q) q = null;
         else if (ch === '\\' && q === '"') j++;
-      } else if (ch === "'" || ch === '"') q = ch;
-      else if (ch === '\\') j++;
-      else if (ch === '#' && /[\s;&|()]/.test(script[j - 1])) {
-        // A comment (a word that starts with #), to the end of the line: its ) is not the group's.
+        continue;
+      }
+      if (ch === '#' && wordStart) {
+        // A comment, to the end of the line: its ) is not the group's.
         while (j + 1 < script.length && script[j + 1] !== '\n') j++;
-      } else if (ch === '(') depth++;
+        continue;
+      }
+      wordStart = /[\s;&|()]/.test(ch);
+      if (ch === "'" || ch === '"') q = ch;
+      else if (ch === '\\') j++;
+      else if (ch === '(') depth++;
       else if (ch === ')' && --depth === 0) return j;
     }
     throw new ShellSyntaxError('syntax error: "(" without a matching ")"');

@@ -431,6 +431,18 @@ test("a comment in a ( subshell ) is not its end: a ) in it is the comment's", a
   assert.deepEqual(s.argv(), ['a.js']);
 });
 
+test('in a ( subshell ), a # inside a word is literal, even after an escaped space or a quote', async () => {
+  const s = run("(node a.js x\\ #) && (node b.js 'y'#)");
+  assert.equal(await s.exit, 0);
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    [
+      ['node', 'a.js', 'x #'],
+      ['node', 'b.js', 'y#'],
+    ],
+  );
+});
+
 test("a background command's ${VAR:=word} and assignments stay in it, as in sh", async () => {
   const s = run('node a.js ${PORT:=8000} & node b.js "${PORT-unset}"; X=1 & node c.js "${X-unset}"');
   assert.equal(await s.exit, 0);
