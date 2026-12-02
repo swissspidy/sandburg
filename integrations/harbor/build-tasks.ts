@@ -156,8 +156,24 @@ async function solutions(taskId: string, stackId: string): Promise<{ request: Fi
 
 const SOLVE_SH = '#!/bin/bash\n# A passing app from an eval run, over the project.\ncp -R /solution/app/. /app/\n';
 
-async function writeSolution(dir: string, files: FileTree): Promise<void> {
-  await writeTree(join(dir, 'app'), files);
+/**
+ * `files` with each package its scaffold also lists at the scaffold's version: the oracle installs
+ * the solution's package.json, so a solution from an older eval run moves with the templates (its
+ * app code stays as the run wrote it).
+ */
+function alignedToScaffold(files: FileTree, scaffold: FileTree): FileTree {
+  const solution = files['package.json'];
+  const base = scaffold['package.json'];
+  if (typeof solution !== 'string' || typeof base !== 'string') return files;
+  type Pkg = { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  const pkg = JSON.parse(solution) as Pkg;
+  const want: Record<string, string> = { ...(JSON.parse(base) as Pkg).dependencies, ...(JSON.parse(base) as Pkg).devDependencies };
+  for (const deps of [pkg.dependencies, pkg.devDependencies]) for (const name of Object.keys(deps ?? {})) if (want[name]) deps![name] = want[name];
+  return { ...files, 'package.json': JSON.stringify(pkg, null, 2) + (solution.endsWith('\n') ? '\n' : '') };
+}
+
+async function writeSolution(dir: string, files: FileTree, scaffold: FileTree): Promise<void> {
+  await writeTree(join(dir, 'app'), alignedToScaffold(files, scaffold));
   await writeFile(join(dir, 'solve.sh'), SOLVE_SH);
 }
 
@@ -204,7 +220,7 @@ workdir = "/app"
     if (!task.followUp) {
       await writeFile(join(dir, 'instruction.md'), instruction(task.prompt, scaffold(tpl.stack)));
       await writeFile(join(dir, 'tests', 'checks.ts'), checksTs(task.id, false));
-      if (solved) await writeSolution(join(dir, 'solution'), solved.request);
+      if (solved) await writeSolution(join(dir, 'solution'), solved.request, tpl.files);
     } else {
       // The follow-up runs only if the request's app passed every check, as in the eval.
       config += `
@@ -223,10 +239,10 @@ CHECKS_TOTAL = "${total(task.followUp.checks)}"
 `;
       const request = join(dir, 'steps', 'request');
       await writeTree(request, { 'instruction.md': instruction(task.prompt, scaffold(tpl.stack)), 'tests/checks.ts': checksTs(task.id, false) });
-      if (solved) await writeSolution(join(request, 'solution'), solved.request);
+      if (solved) await writeSolution(join(request, 'solution'), solved.request, tpl.files);
       const followUp = join(dir, 'steps', 'follow-up');
       await writeTree(followUp, { 'instruction.md': instruction(task.followUp.prompt, continued(task.prompt)), 'tests/checks.ts': checksTs(task.id, true) });
-      if (solved?.followUp) await writeSolution(join(followUp, 'solution'), solved.followUp);
+      if (solved?.followUp) await writeSolution(join(followUp, 'solution'), solved.followUp, tpl.files);
     }
     await writeFile(join(dir, 'task.toml'), config);
     const has = !solved ? '' : task.followUp && !solved.followUp ? ' (with a solution for the request only)' : ' (with solution)';
