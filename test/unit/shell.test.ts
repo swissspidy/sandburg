@@ -286,6 +286,12 @@ test("npm run runs a script's pre and post scripts, the post one only if the scr
     a.ran.map((r) => r.argv),
     [['node', 'pre.js'], ['node', 'build.js', '--ignore-scripts'], ['node', 'post.js']],
   );
+  // npm takes only the first --: a later one is the script's (as are the words without one).
+  for (const [script, argv] of [['npm run build --ignore-scripts -- a -- b', ['build.js a -- b']], ['npm run build --ignore-scripts a b', ['build.js a b']]] as const) {
+    const d = run(script, { files });
+    await d.exit;
+    assert.deepEqual(d.argv(), argv, script);
+  }
 });
 
 test('a command that is not a Node program exits with 127, as sh does for one it cannot find', async () => {

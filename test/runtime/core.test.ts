@@ -317,14 +317,17 @@ test("node's --require and --import load every --require first, as in Node; node
       cp.exec('node --run hello -- one "two words"', (err, stdout) => {
         console.log(stdout.trim(), err && err.code);
         console.log(cp.execSync('node --run hello -- sync', { encoding: 'utf8' }).trim());
+        // An empty first argument is one too.
+        console.log(cp.spawnSync('node', ['--run', 'hello', '--', '', 'tail'], { encoding: 'utf8' }).stdout.trim());
+        console.log(cp.execSync('node --run hello -- "" tail', { encoding: 'utf8' }).trim());
         process.exit(0);
       });`,
-    'echo.js': "console.log('hello ' + process.argv.slice(2).join('|'));",
+    'echo.js': "console.log('hello ' + JSON.stringify(process.argv.slice(2)));",
     'package.json': JSON.stringify({ scripts: { prehello: 'echo pre', hello: 'node echo.js', posthello: 'echo post' } }),
   };
   const out = await h.run(files, '/app/main.js', [], ['--import', './i.mjs', '-r', './r.cjs']);
   assert.equal(out.fatal, null, out.fatal ?? out.stderr);
-  assert.equal(out.stdout.trim(), 'req\nimp\nmain true\nhello one|two words null\nhello sync');
+  assert.equal(out.stdout.trim(), 'req\nimp\nmain true\nhello ["one","two words"] null\nhello ["sync"]\nhello ["","tail"]\nhello ["","tail"]');
 });
 
 test("a bare --require from NODE_OPTIONS resolves from the project's node_modules, as from Node's cwd", async () => {

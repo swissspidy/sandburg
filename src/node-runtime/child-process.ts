@@ -207,7 +207,7 @@ export function createChildProcess(host: ChildProcessHost) {
     // `node --run x [-- args]`: the package's script, which the shell runs as npm run does, without its
     // pre and post scripts, as node --run does. Not its stdin's program (a synchronous child has one).
     const run = cmd.evalCode === null ? runScriptName(cmd.execArgv) : null;
-    if (run) return { ...common, kind: 'shell', script: ['npm', 'run', run, '--ignore-scripts', '--', ...(cmd.script ? [cmd.script, ...cmd.args] : [])].map(shellQuote).join(' ') };
+    if (run) return { ...common, kind: 'shell', script: ['npm', 'run', run, '--ignore-scripts', '--', ...(cmd.script !== null ? [cmd.script, ...cmd.args] : [])].map(shellQuote).join(' ') };
     // `node` or `node -` runs what its stdin reads (process.argv[1]: `-`, or none).
     let script: string | null | undefined;
     if ((!cmd.script || cmd.script === '-') && cmd.evalCode === null && stdin !== undefined) {

@@ -407,7 +407,9 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
     else if (runner !== 'npm' && args[0] && !/^(install|i|add|exec|dlx|x)$/.test(args[0])) name = args[0];
     if (!name) return null;
     const idx = args.indexOf(name);
-    const extra = args.slice(idx + 1).filter((a) => a !== '--');
+    // npm takes the first `--` after the name only: a later one is the script's.
+    const extra = args.slice(idx + 1);
+    if (extra.includes('--')) extra.splice(extra.indexOf('--'), 1);
     const pkg = host.readFile(`${target}/package.json`);
     if (!pkg) return null;
     let scripts: Record<string, string> = {};
