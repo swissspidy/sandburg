@@ -294,6 +294,53 @@ test("a program started with node options resolves with their --conditions (reac
   assert.equal((await h.run(files, '/app/main.js')).stdout.trim(), 'production []\nthread production');
 });
 
+test('the program a dev script starts directly takes --conditions and --require from NODE_OPTIONS, as a child process does', async () => {
+  const files = {
+    'node_modules/cond/package.json': JSON.stringify({ name: 'cond', exports: { development: './dev.js', default: './prod.js' } }),
+    'node_modules/cond/dev.js': "module.exports = 'development';",
+    'node_modules/cond/prod.js': "module.exports = 'production';",
+    'setup.js': 'globalThis.setUp = (globalThis.setUp ?? 0) + 1;',
+    'main.js': "console.log(require('cond'), globalThis.setUp, JSON.stringify(process.execArgv));",
+  };
+  const out = await h.run(files, '/app/main.js', [], undefined, { env: { NODE_OPTIONS: '--conditions=development -r ./setup.js' } });
+  assert.equal(out.fatal, null);
+  assert.equal(out.stdout.trim(), 'development 1 []');
+});
+
+test("node's --require and --import load every --require first, as in Node; node --run in a child runs the package's script, without its pre and post ones", async () => {
+  const files = {
+    'r.cjs': "console.log('req');",
+    // An --import's evaluation ends before the entry runs.
+    'i.mjs': "await new Promise((r) => setTimeout(r, 10)); globalThis.ready = true; console.log('imp');",
+    'main.js': `console.log('main', globalThis.ready);
+      const cp = require('child_process');
+      cp.exec('node --run hello -- one "two words"', (err, stdout) => {
+        console.log(stdout.trim(), err && err.code);
+        console.log(cp.execSync('node --run hello -- sync', { encoding: 'utf8' }).trim());
+        // An empty first argument is one too.
+        console.log(cp.spawnSync('node', ['--run', 'hello', '--', '', 'tail'], { encoding: 'utf8' }).stdout.trim());
+        console.log(cp.execSync('node --run hello -- "" tail', { encoding: 'utf8' }).trim());
+        process.exit(0);
+      });`,
+    'echo.js': "console.log('hello ' + JSON.stringify(process.argv.slice(2)));",
+    'package.json': JSON.stringify({ scripts: { prehello: 'echo pre', hello: 'node echo.js', posthello: 'echo post' } }),
+  };
+  const out = await h.run(files, '/app/main.js', [], ['--import', './i.mjs', '-r', './r.cjs']);
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.equal(out.stdout.trim(), 'req\nimp\nmain true\nhello ["one","two words"] null\nhello ["sync"]\nhello ["","tail"]\nhello ["","tail"]');
+});
+
+test("a bare --require from NODE_OPTIONS resolves from the project's node_modules, as from Node's cwd", async () => {
+  const files = {
+    'node_modules/setup-pkg/package.json': JSON.stringify({ name: 'setup-pkg', main: 'index.js' }),
+    'node_modules/setup-pkg/index.js': "globalThis.setUp = 'pkg';",
+    'main.js': 'console.log(globalThis.setUp);',
+  };
+  const out = await h.run(files, '/app/main.js', [], undefined, { env: { NODE_OPTIONS: '-r setup-pkg' } });
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.equal(out.stdout.trim(), 'pkg');
+});
+
 test('worker_threads: workerData, messages, a shared file system, SharedArrayBuffer + Atomics, exit codes', async () => {
   const out = await h.run(
     {

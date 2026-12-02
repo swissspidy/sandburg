@@ -161,9 +161,12 @@ interface HostInstall {
     start?: (({
         main: string;
         argv: string[];
+        env?: Record<string, string>;
+        execArgv?: string[];
     } | {
         bin: string;
         argv: string[];
+        env?: Record<string, string>;
     } | {
         shell: string;
     }) & {

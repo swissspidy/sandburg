@@ -13,7 +13,7 @@
  * runtime that this thread serves through shared memory until it exits (sync-child.ts).
  */
 import { EventEmitter } from 'events';
-import util from 'util';
+import { inspect } from './builtins/inspect.ts';
 import { Readable, Writable } from 'stream';
 import { dropEvalScript, liveRuntimes, startRuntime, writeEvalScript, type ThreadHost } from './threads.ts';
 import { SIGNALS, timers } from './builtins/process.ts';
@@ -22,6 +22,7 @@ import { runScript } from './shell.ts';
 import { devScriptRunning, shellStepsAhead } from './process-tree.ts';
 import { serveSyncChild, syncChannel, type SyncEnd } from './sync-child.ts';
 import type { ThreadInit, ToWorker } from './messages.ts';
+import { NODE_VALUE_FLAGS } from './names.ts';
 
 const notSupported = (what: string) => Object.assign(new Error(`${what} is not available in the browser runtime`), { code: 'ENOSYS', errno: -38 });
 
@@ -71,8 +72,6 @@ function splitCommand(line: string): string[] {
 }
 
 const isNode = (cmd: string, execPath: string) => cmd === execPath || /(^|\/)node(\.exe)?$/.test(cmd);
-/** node's own flags that take a separate value (`--require x`). */
-const VALUE_FLAGS = new Set(['-r', '--require', '--import', '-C', '--conditions', '--unhandled-rejections', '--loader', '--experimental-loader', '--env-file', '--input-type', '--inspect-port', '--title', '--stack-size', '--max-old-space-size']);
 
 interface NodeCommand {
   execArgv: string[];
@@ -107,17 +106,30 @@ function parseNodeArgs(argv: string[]): NodeCommand {
     }
     if (isVersion(a)) version = true;
     execArgv.push(a);
-    if (VALUE_FLAGS.has(a) && i + 1 < argv.length) execArgv.push(argv[++i]);
+    if (NODE_VALUE_FLAGS.has(a) && i + 1 < argv.length) execArgv.push(argv[++i]);
   }
   if (evalCode !== null) return { execArgv, version, script: null, evalCode, args: argv.slice(i) };
   return { execArgv, version, script: argv[i] ?? null, evalCode: null, args: argv.slice(i + 1) };
+}
+
+/** The script `--run x` (`--run=x`) among node's options names, or null. */
+function runScriptName(execArgv: string[]): string | null {
+  let name: string | null = null;
+  for (let i = 0; i < execArgv.length; i++) {
+    if (execArgv[i] === '--run') name = execArgv[++i] ?? null;
+    else if (execArgv[i].startsWith('--run=')) name = execArgv[i].slice('--run='.length);
+    else if (NODE_VALUE_FLAGS.has(execArgv[i])) i++;
+  }
+  return name || null;
 }
 
 /** --conditions, --require/--import and --unhandled-rejections from node's options (and NODE_OPTIONS). */
 export function nodeOptions(execArgv: string[], env: Record<string, string>) {
   const all = [...splitCommand(env.NODE_OPTIONS ?? ''), ...execArgv];
   const conditions: string[] = [];
-  const preload: string[] = [];
+  // Node loads every --require before any --import.
+  const requires: string[] = [];
+  const imports: string[] = [];
   let unhandledRejections: UnhandledRejections = 'throw';
   /** The options without a value it was given (--no-warnings, --trace-deprecation, …). */
   const flags: string[] = [];
@@ -127,14 +139,15 @@ export function nodeOptions(execArgv: string[], env: Record<string, string>) {
     const [flag, inline] = a.startsWith('--') && eq > 0 ? [a.slice(0, eq), a.slice(eq + 1)] : a.startsWith('-C') && a.length > 2 ? ['-C', a.slice(2)] : [a, undefined];
     const value = () => inline ?? all[++i];
     if (flag === '-C' || flag === '--conditions') conditions.push(value());
-    else if (flag === '-r' || flag === '--require' || flag === '--import') preload.push(value());
+    else if (flag === '-r' || flag === '--require') requires.push(value());
+    else if (flag === '--import') imports.push(value());
     else if (flag === '--unhandled-rejections') {
       const mode = value() as UnhandledRejections;
       if (UNHANDLED_REJECTIONS.includes(mode)) unhandledRejections = mode;
-    } else if (VALUE_FLAGS.has(flag) && inline === undefined) i++;
+    } else if (NODE_VALUE_FLAGS.has(flag) && inline === undefined) i++;
     else if (flag.startsWith('--') && inline === undefined) flags.push(flag);
   }
-  return { conditions, preload, unhandledRejections, flags };
+  return { conditions, preload: [...requires, ...imports], unhandledRejections, flags };
 }
 
 export interface ChildProcessHost extends ThreadHost {
@@ -191,6 +204,10 @@ export function createChildProcess(host: ChildProcessHost) {
       cmd.script = null;
       cmd.args = [];
     }
+    // `node --run x [-- args]`: the package's script, which the shell runs as npm run does, without its
+    // pre and post scripts, as node --run does. Not its stdin's program (a synchronous child has one).
+    const run = cmd.evalCode === null ? runScriptName(cmd.execArgv) : null;
+    if (run) return { ...common, kind: 'shell', script: ['npm', 'run', run, '--ignore-scripts', '--', ...(cmd.script !== null ? [cmd.script, ...cmd.args] : [])].map(shellQuote).join(' ') };
     // `node` or `node -` runs what its stdin reads (process.argv[1]: `-`, or none).
     let script: string | null | undefined;
     if ((!cmd.script || cmd.script === '-') && cmd.evalCode === null && stdin !== undefined) {
@@ -382,7 +399,7 @@ export function createChildProcess(host: ChildProcessHost) {
     kill(signal: unknown = 'SIGTERM') {
       // Signal 0 (as in Node) only tells whether the child can be signalled: it goes on running.
       // What is neither a signal's name nor its number is ERR_UNKNOWN_SIGNAL, whatever its type.
-      if (typeof signal !== 'string' && typeof signal !== 'number') throw Object.assign(new TypeError(`Unknown signal: ${util.inspect(signal)}`), { code: 'ERR_UNKNOWN_SIGNAL' });
+      if (typeof signal !== 'string' && typeof signal !== 'number') throw Object.assign(new TypeError(`Unknown signal: ${inspect(signal)}`), { code: 'ERR_UNKNOWN_SIGNAL' });
       const name = signal === 0 ? null : signalName(signal, 'signal');
       if (this.done || (!this.worker && !this.shell)) return false;
       this.killed = true;
@@ -573,10 +590,17 @@ export function createChildProcess(host: ChildProcessHost) {
       status = runNode(p.init);
     } else {
       pid = nextPid++;
-      runScript(p.script, p.cwd, p.env, {
+      runShell(p.script, p.cwd, p.env, (code) => {
+        status = code;
+      });
+    }
+    /** Runs a command line to its end in the shell, this thread blocked; its Node programs too (node --run's script in the shell again). */
+    function runShell(script: string, cwd: string, env: Record<string, string>, onExit: (code: number) => void) {
+      runScript(script, cwd, env, {
         node: (argv, o) => {
           const sub = plan(argv[0], argv.slice(1), { cwd: o.cwd, env: o.env }, false, stdinText);
-          o.onExit(sub.kind === 'node' ? (runNode(sub.init) ?? 143) : 127);
+          if (sub.kind === 'shell') runShell(sub.script, sub.cwd, sub.env, o.onExit);
+          else o.onExit(sub.kind === 'node' ? (runNode(sub.init) ?? 143) : 127);
           return { kill: () => {} };
         },
         readFile: (path) => {
@@ -590,9 +614,7 @@ export function createChildProcess(host: ChildProcessHost) {
         write: (fd, text) => {
           if (!write(fd, text) && !stopped) stopped = { overflow: true };
         },
-        onExit: (code) => {
-          status = code;
-        },
+        onExit,
         sync: {
           sleep: (ms) => {
             if (stopped) return;

@@ -243,6 +243,18 @@ test("a project's public-hoist-pattern cannot stall the host: a pattern of many 
   if (timed) assert.ok(performance.now() - started < 100, `took ${performance.now() - started} ms`);
 });
 
+test("a project's tsconfig.json cannot stall the check: its comments are read in one pass, and strings keep what looks like one", async () => {
+  const app = (tsconfig: string) => ({ 'package.json': pkg({ vite: '6' }), 'index.html': page(), 'src/main.ts': "import x from 'undeclared-pkg';\nconsole.log(x);\n", 'tsconfig.json': tsconfig });
+  // Unclosed comments: looking for each one's end from every one took 5 s at 128 KB, and at 510 KB the
+  // check ran out of its 10 s and reported nothing.
+  const started = performance.now();
+  assert.deepEqual(await checkSources(app(`{${'/* '.repeat(170_000)}`)), [{ rule: 'undeclared-import', file: 'src/main.ts', line: 1, message: 'undeclared-pkg' }]);
+  assert.ok(performance.now() - started < 5_000, `took ${performance.now() - started} ms`);
+  // A path alias holds "/*" and "//", which are no comments there.
+  const paths = '{\n  /* aliases */\n  "compilerOptions": { "paths": { "undeclared-pkg/*": ["./src/*"], "undeclared-pkg": ["./src//x.ts"] } }, // trailing\n}\n';
+  assert.deepEqual(await check({ ...app(paths), 'src/x.ts': 'export default 1;\n' }), []);
+});
+
 test("with pnpm's isolated layout, an import of a package only a dependency brings is undeclared, unless pnpm hoists it publicly", async () => {
   // As `pnpm create next-app` writes it (Next.js 16.4), with a page that imports react-dom's scheduler.
   const lock = "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      next:\n        specifier: 16.4.6\n        version: 16.4.6\n\npackages:\n\n  scheduler@0.27.0:\n    resolution: {integrity: x}\n\n  styled-jsx@5.1.6:\n    resolution: {integrity: x}\n";

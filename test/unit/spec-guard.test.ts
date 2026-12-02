@@ -84,6 +84,25 @@ test('assertRegistryLockfile allows a registry lockfile and ignores non-JSON', (
   assert.doesNotThrow(() => assertRegistryLockfile('not json at all'));
 });
 
+test('assertRegistryLockfile allows every package-lock.json of the repository and its fixtures (their registry entries)', async () => {
+  const { readFileSync, readdirSync, existsSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const root = join(import.meta.dirname, '..', '..');
+  const locks = [join(root, 'package-lock.json')];
+  for (const dir of ['fixtures', 'corpus']) {
+    for (const app of existsSync(join(root, dir)) ? readdirSync(join(root, dir)) : []) {
+      if (existsSync(join(root, dir, app, 'package-lock.json'))) locks.push(join(root, dir, app, 'package-lock.json'));
+    }
+  }
+  assert.ok(locks.length >= 2);
+  for (const file of locks) {
+    const lock = JSON.parse(readFileSync(file, 'utf8')) as { packages: Record<string, { link?: boolean }> };
+    // A workspace's link and directory entries are local packages, taken out before the check (local-packages.ts).
+    const packages = Object.fromEntries(Object.entries(lock.packages).filter(([loc, e]) => loc === '' || (loc.includes('node_modules/') && !e.link)));
+    assert.doesNotThrow(() => assertRegistryLockfile(JSON.stringify({ ...lock, packages }), new Set(['https://registry.npmjs.org'])), file);
+  }
+});
+
 // Property fuzz: isRegistrySpec must never accept a spec that npm's own npm-package-arg classifies as
 // anything but a registry version/range/tag or an alias to one. npa is npm's parser, so agreement
 // means the allowlist cannot be slipped a git/file/directory/remote spec. Uses the npm of this node:

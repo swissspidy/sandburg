@@ -19,6 +19,7 @@ import { UnsupportedDependencyError, unsupportedDependency } from './spec-guard.
 import { withGitPackages } from './git-packages.ts';
 import { NODE_VERSION } from '../../node-runtime/version.ts';
 import type { AdapterDescriptor, HostInstallOptions, HostRequest, HostResponse, Project } from '../../types.ts';
+import { parsePackageJson } from '../../framework.ts';
 import { offlineInstall } from './npm-cli.ts';
 import { compiled, compileForRuntime, projectHasTopLevelAwait, storeCompiles, warmCompiler, type CompileKind } from './compile.ts';
 import { TRANSFORM_VERSION, tmpSuffix } from './install.ts';
@@ -128,7 +129,7 @@ async function resolveBin(installDir: string, name: string): Promise<string | nu
     const pkgs = dir.startsWith('@') ? (await readdir(join(nm, dir)).catch(() => [] as string[])).map((s) => `${dir}/${s}`) : [dir];
     for (const pkgName of pkgs) {
       try {
-        const pkg = JSON.parse(await readFile(join(nm, pkgName, 'package.json'), 'utf8')) as { name?: string; bin?: string | Record<string, string> };
+        const pkg = parsePackageJson<{ name?: string; bin?: string | Record<string, string> }>(await readFile(join(nm, pkgName, 'package.json'), 'utf8'));
         const bin = typeof pkg.bin === 'string' ? (pkg.name?.split('/').pop() === name ? pkg.bin : null) : pkg.bin?.[name];
         if (bin) return `node_modules/${pkgName}/${bin.replace(/^\.\//, '')}`;
       } catch {
@@ -311,7 +312,7 @@ async function hostInstall(project: Project, log: (line: string) => void, option
       const main = cmd.bin ? (linkedBin(project, plan, cmd.bin) ?? (await resolveBin(info.dir, cmd.bin))) : cmd.file;
       // The app's fault, as in the page (browser.ts): classified by its code.
       if (!main) throw Object.assign(new Error(`the dev script runs "${cmd.bin}", which no installed package provides`), { code: 'APP' });
-      start = { main, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner };
+      start = { main, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner, ...(cmd.env ? { env: cmd.env } : {}), ...(cmd.execArgv ? { execArgv: cmd.execArgv } : {}) };
     } else if (script) {
       start = { shell: script, command: script, tsRunner: false };
     }

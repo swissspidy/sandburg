@@ -7,20 +7,26 @@ import { join } from 'node:path';
 import { readZip, stripCommonRoot } from '../../src/zip.ts';
 import { loadProject } from '../../src/project.ts';
 
-/** Builds a zip in memory (stored or deflated entries), as zip tools write them. */
-function makeZip(files: Record<string, string | Buffer>, deflate = true): Buffer {
+/**
+ * Builds a zip in memory (stored or deflated entries), as zip tools write them: by default with
+ * UTF-8 names flagged as such (bit 11); `names` writes them unflagged, in that encoding, as Info-ZIP
+ * (UTF-8) and old Windows tools (a legacy code page) do, with `extra` as each one's extra field.
+ */
+function makeZip(files: Record<string, string | Buffer>, deflate = true, { names, extra }: { names?: 'utf8' | 'latin1'; extra?: (name: Buffer) => Buffer } = {}): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
   for (const [name, content] of Object.entries(files)) {
     const data = Buffer.isBuffer(content) ? content : Buffer.from(content);
     const packed = deflate ? deflateRawSync(data) : data;
-    const nameBuf = Buffer.from(name);
+    const nameBuf = Buffer.from(name, names ?? 'utf8');
+    const extraBuf = extra?.(nameBuf) ?? Buffer.alloc(0);
+    const flags = names ? 0 : 0x800;
     const crc = crc32(data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0x800, 6);
+    local.writeUInt16LE(flags, 6);
     local.writeUInt16LE(deflate ? 8 : 0, 8);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(packed.length, 18);
@@ -30,15 +36,16 @@ function makeZip(files: Record<string, string | Buffer>, deflate = true): Buffer
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0x800, 8);
+    central.writeUInt16LE(flags, 8);
     central.writeUInt16LE(deflate ? 8 : 0, 10);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(packed.length, 20);
     central.writeUInt32LE(data.length, 24);
     central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(extraBuf.length, 30);
     central.writeUInt32LE(offset, 42);
     locals.push(local, nameBuf, packed);
-    centrals.push(central, nameBuf);
+    centrals.push(central, nameBuf, extraBuf);
     offset += 30 + nameBuf.length + packed.length;
   }
   const cd = Buffer.concat(centrals);
@@ -98,6 +105,56 @@ test('a zip is a project: junk skipped, traversal rejected', async () => {
     const evil = join(dir, 'evil.zip');
     await writeFile(evil, makeZip({ '../outside.txt': 'x' }));
     await assert.rejects(loadProject(evil), /escapes project root/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('names: UTF-8 without the flag (Info-ZIP), the Unicode Path field, Latin-1 otherwise', () => {
+  // Linux's `zip -r` writes UTF-8 names without bit 11.
+  assert.deepEqual(readZip(makeZip({ 'src/Ünïcode.ts': '' }, true, { names: 'utf8' })).map((e) => e.path), ['src/Ünïcode.ts']);
+  // Bytes that are not UTF-8 are a legacy code page's.
+  assert.deepEqual(readZip(makeZip({ 'café.txt': '' }, true, { names: 'latin1' })).map((e) => e.path), ['café.txt']);
+  // The Info-ZIP Unicode Path extra field (0x7075) names the entry when its CRC matches the name it stands for.
+  const unicodePath = (path: string, crc?: number) => (name: Buffer) => {
+    const utf8 = Buffer.from(path);
+    const field = Buffer.alloc(9);
+    field.writeUInt16LE(0x7075, 0);
+    field.writeUInt16LE(5 + utf8.length, 2);
+    field.writeUInt8(1, 4);
+    field.writeUInt32LE(crc ?? crc32(name), 5);
+    return Buffer.concat([field, utf8]);
+  };
+  assert.deepEqual(readZip(makeZip({ 'caf?.txt': '' }, true, { names: 'latin1', extra: unicodePath('café.txt') })).map((e) => e.path), ['café.txt']);
+  assert.deepEqual(readZip(makeZip({ 'caf?.txt': '' }, true, { names: 'latin1', extra: unicodePath('café.txt', 1) })).map((e) => e.path), ['caf?.txt']);
+});
+
+test("backslash separators (PowerShell 5.1's Compress-Archive) are folders, and still cannot escape", () => {
+  const entries = stripCommonRoot(readZip(makeZip({ 'myapp\\': '', 'myapp\\package.json': '{}', 'myapp\\src\\main.ts': '' })));
+  assert.deepEqual(entries.map((e) => e.path), ['package.json', 'src/main.ts']);
+  assert.throws(() => readZip(makeZip({ 'app/a/b.js': '1', 'app\\a\\b.js': '2' })), /two entries for app\/a\/b\.js/);
+  // Other spellings of one path are duplicates too, and an entry is stored under its plain spelling.
+  for (const twin of ['app/./a/b.js', 'app//a/b.js', './app/a/b.js']) assert.throws(() => readZip(makeZip({ 'app/a/b.js': '1', [twin]: '2' })), /two entries for app\/a\/b\.js/, twin);
+  assert.deepEqual(readZip(makeZip({ 'app/./a//b.js': '1' })).map((e) => e.path), ['app/a/b.js']);
+  for (const evil of ['..\\..\\evil.txt', 'app\\..\\..\\evil.txt', '\\evil.txt']) assert.throws(() => readZip(makeZip({ [evil]: 'x' })), /escapes project root/, evil);
+});
+
+test('a zip from Linux, Windows or macOS loads with its names, without its root folder or its junk', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sandburg-zip-'));
+  try {
+    const pkg = JSON.stringify({ name: 'zipped', devDependencies: { vite: '^6' } });
+    const cases: [string, Buffer][] = [
+      ['linux', makeZip({ 'app/package.json': pkg, 'app/src/Ünïcode.ts': '' }, true, { names: 'utf8' })],
+      ['windows', makeZip({ 'app\\package.json': pkg, 'app\\src\\Ünïcode.ts': '' })],
+      // A stray .DS_Store beside the app's folder, and a Thumbs.db in it.
+      ['macos', makeZip({ '.DS_Store': 'x', 'app/package.json': pkg, 'app/src/Ünïcode.ts': '', 'app/src/Thumbs.db': 'x', '__MACOSX/app/._package.json': 'x' })],
+    ];
+    for (const [name, zip] of cases) {
+      await writeFile(join(dir, `${name}.zip`), zip);
+      const project = await loadProject(join(dir, `${name}.zip`));
+      assert.deepEqual(Object.keys(project.files).sort(), ['package.json', 'src/Ünïcode.ts'], name);
+      assert.equal(project.framework, 'vite', name);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

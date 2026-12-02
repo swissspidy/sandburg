@@ -3,9 +3,9 @@
  * script, the packages of a project with client/ and server/ packages, and the plan for an install
  * in the page (ADR 0018). No Node.js imports: the demo site's generator page bundles it.
  */
-import { expandScript, frontendProxy, isTsRunner, runnerPositionals } from './scripts.ts';
+import { expandScript, frontendProxy, isTsRunner, nodeArgs, runnerPositionals } from './scripts.ts';
 import { extraDependencies } from './install-rules.ts';
-import { detectFramework } from '../../framework.ts';
+import { detectFramework, parsePackageJson } from '../../framework.ts';
 import type { Project } from '../../types.ts';
 import type { HostInstall } from './browser.ts';
 import { planOf, type InstallPlan } from './local-packages.ts';
@@ -14,9 +14,10 @@ import { unsupportedDependency } from './spec-guard.ts';
 
 /**
  * How the project's dev (or start) script starts it: `node <file>` (or tsx/nodemon …), or a
- * package's CLI (vite, astro, …), following npm run / concurrently like a shell would.
+ * package's CLI (vite, astro, …), following npm run / concurrently like a shell would, with the
+ * environment variables its scripts set for it (`"serve": "PORT=4123 node server.js"`).
  */
-export function startCommand(project: Project): { file?: string; bin?: string; argv: string[]; command: string; tsRunner: boolean } | null {
+export function startCommand(project: Project): { file?: string; bin?: string; argv: string[]; command: string; tsRunner: boolean; env?: Record<string, string>; execArgv?: string[] } | null {
   // A workspace package runs from its own directory, through the shell (devScript).
   if (project.app) return null;
   const scripts = project.packageJson?.scripts ?? {};
@@ -25,11 +26,15 @@ export function startCommand(project: Project): { file?: string; bin?: string; a
     for (const leaf of expandScript(project.files, '', script)) {
       if (leaf.dir) continue; // another package's script: not this runtime's job
       const [cmd, ...args] = leaf.words;
+      const env = Object.keys(leaf.env).length ? { env: leaf.env } : {};
       if (/^(node|nodemon|tsx|ts-node|ts-node-dev|esno)$/.test(cmd)) {
         const positional = runnerPositionals(cmd, args);
-        if (positional[0]) return { file: positional[0].replace(/^\.\//, ''), argv: positional.slice(1), command: leaf.command, tsRunner: isTsRunner(leaf.command) };
-      } else if (/^[a-z@][\w@/.-]*$/i.test(cmd) && !/^(npm|npx|yarn|pnpm|bun|cd|echo|rm|cp|mkdir|concurrently|cross-env)$/.test(cmd)) {
-        return { bin: cmd, argv: args, command: leaf.command, tsRunner: false };
+        // node's own options (`node -r dotenv/config --conditions=development server.js`): the program's execArgv.
+        const options = cmd === 'node' ? nodeArgs(args).options : [];
+        const execArgv = options.length ? { execArgv: options } : {};
+        if (positional[0]) return { file: positional[0].replace(/^\.\//, ''), argv: positional.slice(1), command: leaf.command, tsRunner: isTsRunner(leaf.command), ...env, ...execArgv };
+      } else if (/^[a-z@][\w@/.-]*$/i.test(cmd) && !/^(npm|npx|yarn|pnpm|bun|cd|echo|rm|cp|mkdir|concurrently|cross-env|env|exec)$/.test(cmd)) {
+        return { bin: cmd, argv: args, command: leaf.command, tsRunner: false, ...env };
       }
     }
   }
@@ -45,7 +50,7 @@ export function subProject(project: Project, dir: string): Project {
   for (const [path, content] of Object.entries(project.files)) if (path.startsWith(prefix)) files[path.slice(prefix.length)] = content;
   let packageJson: Project['packageJson'] = null;
   try {
-    packageJson = typeof files['package.json'] === 'string' ? JSON.parse(files['package.json']) : null;
+    packageJson = typeof files['package.json'] === 'string' ? parsePackageJson(files['package.json']) : null;
   } catch {
     // reported by npm at install
   }
@@ -67,13 +72,14 @@ export function devScript(project: Project): string | null {
 }
 
 /**
- * Whether the dev script is one command in the project root that startCommand can start directly:
- * anything else (several commands, other packages' scripts, environment variables) runs through the
- * runtime's shell, as npm runs it through sh.
+ * Whether the dev script is one command in the project root that startCommand can start directly
+ * (with the environment variables its scripts set: startCommand's env): anything else (several
+ * commands, other packages' scripts, expansions, pipes, redirections, in the script or in one it
+ * runs) runs through the runtime's shell, as npm runs it through sh.
  */
 export function isSimple(project: Project, script: string): boolean {
   const leaves = expandScript(project.files, '', script);
-  return leaves.length === 1 && leaves[0].dir === '' && !/(^|\s)[A-Za-z_][A-Za-z0-9_]*=|\$/.test(script) && !/^(concurrently|npm-run-all|run-p|run-s)\b/.test(script.trim());
+  return leaves.length === 1 && leaves[0].dir === '' && !leaves[0].shell && !/^(concurrently|npm-run-all|run-p|run-s)\b/.test(script.trim());
 }
 
 /**
@@ -114,7 +120,7 @@ export function linkedBin(project: Project, plan: InstallPlan, bin: string): str
     const text = project.files[`${dir}/package.json`];
     if (typeof text !== 'string') continue;
     try {
-      const pkg = JSON.parse(text) as { name?: unknown; bin?: unknown };
+      const pkg = parsePackageJson<{ name?: unknown; bin?: unknown }>(text);
       const name = link.slice('node_modules/'.length);
       const file = typeof pkg.bin === 'string' ? (name.split('/').pop() === bin ? pkg.bin : null) : pkg.bin && typeof pkg.bin === 'object' ? (pkg.bin as Record<string, unknown>)[bin] : null;
       if (typeof file !== 'string') continue;
@@ -165,7 +171,8 @@ export function browserInstall(project: Project): HostInstall {
     const script = devScript(project);
     if (cmd && (!script || isSimple(project, script))) {
       const linked = cmd.bin ? linkedBin(project, plan, cmd.bin) : null;
-      start = cmd.bin && !linked ? { bin: cmd.bin, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner } : { main: linked ?? cmd.file!, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner };
+      const env = { ...(cmd.env ? { env: cmd.env } : {}), ...(cmd.execArgv ? { execArgv: cmd.execArgv } : {}) };
+      start = cmd.bin && !linked ? { bin: cmd.bin, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner, ...env } : { main: linked ?? cmd.file!, argv: cmd.argv, command: cmd.command, tsRunner: cmd.tsRunner, ...env };
     }
     else if (script) start = { shell: script, command: script, tsRunner: false };
   }
