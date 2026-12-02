@@ -18,7 +18,13 @@ export function cloningEnv<T, R>(value: T, clone: (v: T) => R): R {
   } catch (e) {
     if ((e as Error | null)?.name !== 'DataCloneError') throw e;
     const found = { env: false };
-    const plain = plainEnvCopy(value, new Map(), found);
+    let plain: unknown;
+    try {
+      plain = plainEnvCopy(value, new Map(), found);
+    } catch {
+      // A getter that throws on this second read: the clone's own error is the one to report.
+      throw e;
+    }
     if (!found.env) throw e;
     return clone(plain as T);
   }
