@@ -558,3 +558,37 @@ test("a client/ or server/ package's lockfile loses the entries of its file: pac
   assert.deepEqual(sub.nested.map((n) => [n.dir, Object.keys(JSON.parse(n.lockfile!).packages)]), [['shared', ['', 'node_modules/nanoid']]]);
   assert.deepEqual(sub.links, { 'server/node_modules/shared': 'shared' });
 });
+
+test("a client/ or server/ package's file: package outside it has its own file: packages in its own node_modules, where it resolves them", () => {
+  const server = { dependencies: { shared: 'file:../packages/shared', util: 'file:../packages/util' } };
+  const packages = { 'packages/shared': { name: 'shared', dependencies: { util: 'file:../util', lib: 'link:../lib' } }, 'packages/util': { name: 'util' }, 'packages/lib': { name: 'lib' } };
+  const p = files({ '': {}, server, ...packages });
+  // packages/shared resolves util and lib from packages/shared/node_modules up, never from server/node_modules.
+  assert.deepEqual(installPlan(p.files, server, [], 'server').links, {
+    'server/node_modules/shared': 'packages/shared',
+    'server/node_modules/util': 'packages/util',
+    'packages/shared/node_modules/util': 'packages/util',
+    'packages/shared/node_modules/lib': 'packages/lib',
+  });
+  // Installed from the root, its node_modules is an ancestor of every package: each is linked there once.
+  assert.deepEqual(plan({ '': { workspaces: ['server'] }, server, ...packages }).links, { 'node_modules/shared': 'packages/shared', 'node_modules/util': 'packages/util', 'node_modules/lib': 'packages/lib' });
+});
+
+test("a client/ or server/ package's nested lockfile loses the link entries of its local packages too", () => {
+  const lock = {
+    lockfileVersion: 3,
+    packages: {
+      '': { dependencies: { shared: 'file:../shared' } },
+      '../shared': { name: 'shared', version: '1.0.0', dependencies: { nanoid: '^5.0.0', util: 'file:../util' } },
+      '../shared/node_modules/nanoid': { version: '5.0.9', resolved: 'https://registry.npmjs.org/nanoid/-/nanoid-5.0.9.tgz', integrity: 'sha512-x' },
+      '../shared/node_modules/util': { resolved: '../util', link: true },
+      '../util': { name: 'util', version: '1.0.0' },
+      'node_modules/shared': { resolved: '../shared', link: true },
+    },
+  };
+  const server = { dependencies: { shared: 'file:../shared' } };
+  const p = files({ '': {}, server, shared: { name: 'shared', dependencies: { nanoid: '^5.0.0', util: 'file:../util' } }, util: { name: 'util' } }, { 'server/package-lock.json': JSON.stringify(lock) });
+  const sub = installPlan(p.files, server, [], 'server');
+  assert.deepEqual(sub.nested.map((n) => [n.dir, Object.keys(JSON.parse(n.lockfile!).packages)]), [['shared', ['', 'node_modules/nanoid']]]);
+  for (const n of sub.nested) assert.doesNotThrow(() => assertRegistryLockfile(n.lockfile!));
+});

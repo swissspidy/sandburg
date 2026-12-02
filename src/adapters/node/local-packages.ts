@@ -319,8 +319,10 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
   for (const [name, dir] of Object.entries(workspaces)) if (hoisted(name) === undefined) links[`node_modules/${name}`] = dir;
   for (const { dir, name, to } of declared) {
     const atTop = `${top}${name}`;
-    if (own(links, atTop) === to) continue;
-    const link = own(links, atTop) === undefined && hoisted(name) === undefined ? atTop : dir ? `${dir}/node_modules/${name}` : atTop;
+    // A package outside the one installed resolves from its own directory up, never from that one's
+    // node_modules: its file:/link: packages go into its own.
+    if (!outside(dir) && own(links, atTop) === to) continue;
+    const link = !outside(dir) && own(links, atTop) === undefined && hoisted(name) === undefined ? atTop : dir ? `${dir}/node_modules/${name}` : atTop;
     // Not a package inside itself (client/ → server/ → client/: client/node_modules/c), its own
     // descendant: it is there as it is.
     if (!link.startsWith(`${to}/`)) links[link] = to;
@@ -346,7 +348,7 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
   return {
     root: { dependencies, devDependencies, overrides, ...(sandburgPins && { sandburgPins }) },
     lockfile: tree ? withoutLocal(tree, local.map(fromAt), { dependencies, devDependencies }) : lock,
-    nested: [...nested].sort(([a], [b]) => a.localeCompare(b)).map(([dir, deps]) => ({ dir, dependencies: deps, lockfile: tree ? nestedLock(tree, fromAt(dir), deps) : null })),
+    nested: [...nested].sort(([a], [b]) => a.localeCompare(b)).map(([dir, deps]) => ({ dir, dependencies: deps, lockfile: tree ? nestedLock(tree, fromAt(dir), deps, local.map(fromAt)) : null })),
     links,
     workspaces,
     pinned: pinnedAny ? pins!.source : null,
@@ -458,12 +460,17 @@ function withoutLocal(lock: LockTree, local: string[], root: InstallManifest): s
 /**
  * The lockfile of a local package's own install (its dependencies in versions the root's cannot
  * serve): the package-lock's entries under its node_modules, where npm put them, or null if it has
- * none (they resolve from their ranges).
+ * none (they resolve from their ranges). Its links to local packages go, as withoutLocal drops the root's.
  */
-function nestedLock(lock: LockTree, dir: string, dependencies: Record<string, string>): string | null {
+function nestedLock(lock: LockTree, dir: string, dependencies: Record<string, string>, local: string[]): string | null {
   const prefix = `${dir}/node_modules/`;
+  const dirs = new Set(local);
   const packages: Record<string, unknown> = {};
-  for (const [loc, entry] of Object.entries(lock.packages)) if (loc.startsWith(prefix)) packages[`node_modules/${loc.slice(prefix.length)}`] = entry;
+  for (const [loc, entry] of Object.entries(lock.packages)) {
+    if (!loc.startsWith(prefix)) continue;
+    if (entry && entry.link === true && typeof entry.resolved === 'string' && dirs.has(relative('', entry.resolved))) continue;
+    packages[`node_modules/${loc.slice(prefix.length)}`] = entry;
+  }
   if (!Object.keys(packages).length) return null;
   return JSON.stringify({ name: 'sandburg-nested', lockfileVersion: 3, requires: true, packages: { '': { dependencies }, ...packages } }, null, 2);
 }
