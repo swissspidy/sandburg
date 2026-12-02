@@ -13,6 +13,7 @@ import { FsError, Vfs, norm, parent, type VStat } from './vfs.ts';
 import { adoptMailboxes, mailboxesFor, receiveMessageOnPort } from './message-ports.ts';
 import { SPARE_NAME, SPARE_UP, SPARE_WAKE } from './names.ts';
 import { nestedEnded, nestedStarted } from './process-tree.ts';
+import { cloningEnv } from './env-clone.ts';
 import type { ToParent, VfsCall, ThreadInit, VfsOp, ProjectSnapshot, ToWorker } from './messages.ts';
 import { allOf } from '../framework.ts';
 
@@ -606,7 +607,14 @@ export function startRuntime(host: ThreadHost, init: ThreadInit, onMessage: (m: 
   // The child's own ports to the page's compiler and to the file channel, if there are (worker.ts);
   // last, after the ports of `transfer` (their mailboxes go by position).
   const ports = runtimePorts(message);
-  worker.postMessage(message, [...transfer, ...ports]);
+  try {
+    // workerData may hold process.env (see cloningEnv).
+    cloningEnv(message, (m) => worker.postMessage(m, [...transfer, ...ports]));
+  } catch (e) {
+    // Nothing to clone it as (a function in workerData): no thread comes of it.
+    worker.terminate();
+    throw e;
+  }
   liveRuntimes.add(worker);
   nestedStarted(worker, !!init.process);
   const terminate = worker.terminate.bind(worker);
@@ -747,7 +755,7 @@ export function createWorkerThreads(host: ThreadHost) {
 
     postMessage(value: unknown, transferList?: Transferable[] | { transfer?: Transferable[] }) {
       const transfer = Array.isArray(transferList) ? transferList : (transferList?.transfer ?? []);
-      this.worker.postMessage({ type: 'wt-message', data: value, mailboxes: mailboxesFor(transfer) } satisfies ToWorker, transfer);
+      cloningEnv(value, (data) => this.worker.postMessage({ type: 'wt-message', data, mailboxes: mailboxesFor(transfer) } satisfies ToWorker, transfer));
     }
 
     terminate(): Promise<number> {
@@ -789,7 +797,7 @@ export function createWorkerThreads(host: ThreadHost) {
     }
     postMessage(value: unknown, transferList?: Transferable[] | { transfer?: Transferable[] }) {
       const transfer = Array.isArray(transferList) ? transferList : (transferList?.transfer ?? []);
-      host.postToParent({ type: 'wt-message', data: value, mailboxes: mailboxesFor(transfer) }, transfer);
+      cloningEnv(value, (data) => host.postToParent({ type: 'wt-message', data, mailboxes: mailboxesFor(transfer) }, transfer));
     }
     start() {}
     close() {}

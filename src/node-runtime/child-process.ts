@@ -17,6 +17,7 @@ import { inspect } from './builtins/inspect.ts';
 import { Readable, Writable } from 'stream';
 import { dropEvalScript, liveRuntimes, startRuntime, writeEvalScript, type ThreadHost } from './threads.ts';
 import { SIGNALS, timers } from './builtins/process.ts';
+import { cloningEnv } from './env-clone.ts';
 import { UNHANDLED_REJECTIONS, type UnhandledRejections } from './uncaught.ts';
 import { runScript } from './shell.ts';
 import { devScriptRunning, shellStepsAhead } from './process-tree.ts';
@@ -192,7 +193,7 @@ export function createChildProcess(host: ChildProcessHost) {
     const execPath = host.execPath();
     const stdio = normalizeStdio(options.stdio, forkIpc, options.silent);
     const cwd = options.cwd ? host.resolvePath(options.cwd instanceof URL ? decodeURIComponent(options.cwd.pathname) : String(options.cwd)) : host.cwd();
-    const env = Object.fromEntries(Object.entries(options.env ?? host.env()).filter(([, v]) => v !== undefined)) as Record<string, string>;
+    const env = Object.fromEntries(Object.entries(options.env ?? host.env()).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])) as Record<string, string>;
     const common = { argv, cwd, env, stdio };
     if (options.shell || !isNode(argv[0] ?? '', options.execPath ?? execPath)) {
       // A shell command line (spawn(cmd, { shell: true }), exec) is the command as written; otherwise quote the arguments.
@@ -417,7 +418,7 @@ export function createChildProcess(host: ChildProcessHost) {
         else timers.setTimeout(() => this.emit('error', err), 0);
         return false;
       }
-      this.worker.postMessage({ type: 'message', data: message } satisfies ToWorker);
+      cloningEnv(message, (data) => this.worker!.postMessage({ type: 'message', data } satisfies ToWorker));
       if (cb) timers.setTimeout(() => cb(null), 0);
       return true;
     }

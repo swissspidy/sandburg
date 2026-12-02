@@ -51,6 +51,7 @@ const RUNTIME_FILES = {
   'node-crypto.js': 'text/javascript; charset=utf-8',
   'node-wasi.js': 'text/javascript; charset=utf-8',
   'node-zlib.js': 'text/javascript; charset=utf-8',
+  'node-glob.js': 'text/javascript; charset=utf-8',
   'compile-worker.js': 'text/javascript; charset=utf-8',
   'install-worker.js': 'text/javascript; charset=utf-8',
   'ws-shim.js': 'text/javascript; charset=utf-8',

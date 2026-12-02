@@ -9,6 +9,7 @@ import { bindContext } from '../async-context.ts';
 
 import { NODE_VERSION } from '../version.ts';
 import { norm } from '../vfs.ts';
+import { cloningEnv, envTargets } from '../env-clone.ts';
 
 
 /** The process's working directory (createProcess sets it), for socketPaths. */
@@ -202,6 +203,31 @@ let phase: Phase = 'poll';
 const toPoll = () => void (phase = 'poll');
 
 const byId = new Map<number, Timeout>();
+/** The longest delay a timer takes, as Node's (a 32-bit signed integer of ms). */
+const TIMEOUT_MAX = 2 ** 31 - 1;
+/** Emits a warning on the process (see createProcess). */
+let timerWarning: ((message: string, type: string) => void) | null = null;
+/** A negative delay and one that is not a number warn once a process, as in Node. */
+const warned = { negative: false, nan: false };
+/**
+ * A timer's delay, as Node's: one that is not a number of ms from 1 to TIMEOUT_MAX is 1 ms, with a
+ * warning: past TIMEOUT_MAX (Infinity too) a TimeoutOverflowWarning each time (not a timer that never
+ * fires), a negative one or NaN once. No delay (undefined) is 1 ms without one.
+ */
+function timerDelay(ms: unknown): number {
+  const after = ms === undefined ? 1 : Number(ms);
+  if (after >= 1 && after <= TIMEOUT_MAX) return after;
+  const tail = '\nTimeout duration was set to 1.';
+  if (after > TIMEOUT_MAX) timerWarning?.(`${after} does not fit into a 32-bit signed integer.${tail}`, 'TimeoutOverflowWarning');
+  else if (after < 0 && !warned.negative) {
+    warned.negative = true;
+    timerWarning?.(`${after} is a negative number.${tail}`, 'TimeoutNegativeWarning');
+  } else if (Number.isNaN(after) && !warned.nan) {
+    warned.nan = true;
+    timerWarning?.(`${after} is not a number.${tail}`, 'TimeoutNaNWarning');
+  }
+  return 1;
+}
 /** The process exited: nothing it scheduled runs any more (see stopTimers). */
 let stopped = false;
 function make(repeat: boolean) {
@@ -225,7 +251,7 @@ function make(repeat: boolean) {
     };
     // While a turn is posted or going, it waits for the turn's end (see takeDueTimers); else it starts a
     // timers phase of its own, with the others due by then.
-    const t: Timeout = new Timeout(() => (turnPosted || turnRunning ? void dueTimers.push(t) : void runTimers(t)), Math.max(1, Number(ms) || 1), repeat);
+    const t: Timeout = new Timeout(() => (turnPosted || turnRunning ? void dueTimers.push(t) : void runTimers(t)), timerDelay(ms), repeat);
     t.run = fire;
     return t;
   };
@@ -512,8 +538,10 @@ export const timersPromises = {
       return () => timers.clearImmediate(imm);
     }),
   async *setInterval(ms?: number, value?: unknown) {
+    // One interval, as Node's: one TimeoutOverflowWarning, not one a tick.
+    const delay = timerDelay(ms);
     for (;;) {
-      await new Promise((r) => timers.setTimeout(r, ms));
+      await new Promise((r) => timers.setTimeout(r, delay));
       yield value;
     }
   },
@@ -546,6 +574,35 @@ function stdinStream(input?: Uint8Array): Readable {
       this.push(null);
     },
   });
+}
+
+/** Marks the structuredClone that clones process.env (see createProcess). */
+const CLONES_ENV = Symbol('sandburg.clonesEnv');
+
+/**
+ * An environment that keeps strings, as Node's process.env: a value set is made a string (1 is '1',
+ * undefined 'undefined'), and only a plain data property can be defined. Reads are not trapped (apps
+ * read process.env on hot paths), and it spreads as the plain object it wraps (child processes and
+ * threads get a copy). A Proxy cannot be cloned: what posts or clones a value goes through cloningEnv.
+ */
+export function envObject(target: Record<string, string>): Record<string, string> {
+  const env = new Proxy(target, {
+    set(t, key, value) {
+      if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+      t[key] = String(value);
+      return true;
+    },
+    defineProperty(t, key, d) {
+      if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+      if (!('value' in d) || !d.writable || !d.enumerable || !d.configurable) {
+        throw Object.assign(new TypeError("'process.env' only accepts a configurable, writable, and enumerable data descriptor"), { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
+      }
+      t[key] = String(d.value);
+      return true;
+    },
+  });
+  envTargets.set(env, target);
+  return env;
 }
 
 export function createProcess(opts: ProcessOptions) {
@@ -586,6 +643,13 @@ export function createProcess(opts: ProcessOptions) {
   };
   const memoryUsage = Object.assign(memory, { rss: () => memory().rss });
 
+  timerWarning = (message, type) => (proc.emitWarning as (w: string, type: string) => void)(message, type);
+  // structuredClone(process.env) clones it as a plain object, as Node's does.
+  const nativeClone = globalThis.structuredClone as typeof structuredClone & { [CLONES_ENV]?: true };
+  if (!nativeClone[CLONES_ENV]) {
+    const clone = (value: unknown, options?: StructuredSerializeOptions) => cloningEnv(value, (v) => nativeClone(v, options));
+    globalThis.structuredClone = Object.assign(clone, { [CLONES_ENV]: true as const }) as typeof structuredClone;
+  }
   Object.assign(proc, {
     title: 'node',
     version: `v${NODE_VERSION}`,
@@ -599,7 +663,8 @@ export function createProcess(opts: ProcessOptions) {
     execArgv: [],
     argv: opts.argv,
     argv0: 'node',
-    env: opts.env,
+    // Strings, as Node's (see envObject); an object assigned to process.env after is kept as it is, as in Node.
+    env: envObject(opts.env),
     config: { variables: { napi_build_version: '10' } },
     features: { inspector: false, ipv6: true, tls: false, typescript: 'strip' },
     allowedNodeEnvironmentFlags: new Set<string>(),

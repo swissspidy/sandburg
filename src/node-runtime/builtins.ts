@@ -24,6 +24,7 @@ import { punycode } from './builtins/punycode.ts';
 import { format, formatWithOptions, inspect, inspectBuffer, stripVTControlCharacters } from './builtins/inspect.ts';
 import { PROMISIFY_CUSTOM, received, timers, timersPromises } from './builtins/process.ts';
 import * as misc from './builtins/misc.ts';
+import { globMatcher, type MinimatchClass } from './builtins/glob.ts';
 import { net } from './builtins/net.ts';
 import { Hash, Hmac, hashAlgorithm, ripemdName } from './builtins/hash.ts';
 import { scrypt, scryptSync } from './builtins/scrypt.ts';
@@ -55,7 +56,7 @@ export function buildBuiltins() {
   };
   const path = Object.assign(Object.create(null), pathBrowserify, {
     toNamespacedPath: (p: string) => p,
-    matchesGlob: () => false,
+    matchesGlob: globMatcher(() => runtimeLib<{ Minimatch: MinimatchClass }>('glob').Minimatch),
   });
   path.posix = path;
   path.win32 = path;
@@ -245,7 +246,11 @@ export function buildBuiltins() {
     fileURLToPath: (u: string | URL) => {
       const s = String(u);
       if (!s.startsWith('file:')) throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
-      return decodeURIComponent(new URL(s).pathname);
+      // As Node's on Linux: no host but localhost, and no encoded slash in the path.
+      const { hostname, pathname } = new URL(s);
+      if (hostname && hostname !== 'localhost') throw Object.assign(new TypeError('File URL host must be "localhost" or empty on linux'), { code: 'ERR_INVALID_FILE_URL_HOST' });
+      if (/%2f/i.test(pathname)) throw Object.assign(new TypeError('File URL path must not include encoded / characters'), { code: 'ERR_INVALID_FILE_URL_PATH' });
+      return decodeURIComponent(pathname);
     },
     pathToFileURL: (p: string) => new URL(`file://${encodeURI(p.startsWith('/') ? p : `${(proc.cwd as () => string)()}/${p}`).replace(/[?#]/g, encodeURIComponent)}`),
     domainToASCII: (d: string) => new URL(`http://${d}`).hostname,
@@ -456,7 +461,7 @@ export function buildBuiltins() {
     path: () => path,
     'path/posix': () => path,
     'path/win32': () => path,
-    buffer: () => ({ Buffer, SlowBuffer: Buffer, kMaxLength: 2 ** 31 - 1, kStringMaxLength: 2 ** 29, constants: { MAX_LENGTH: 2 ** 31 - 1, MAX_STRING_LENGTH: 2 ** 29 }, Blob, File, atob, btoa, isUtf8: () => true, isAscii: (b: Uint8Array) => b.every((x) => x < 128), transcode: (b: Uint8Array) => b, INSPECT_MAX_BYTES: 50 }),
+    buffer: () => ({ Buffer, SlowBuffer: Buffer, kMaxLength: 2 ** 31 - 1, kStringMaxLength: 2 ** 29, constants: { MAX_LENGTH: 2 ** 31 - 1, MAX_STRING_LENGTH: 2 ** 29 }, Blob, File, atob, btoa, isUtf8: misc.isUtf8, isAscii: (b: Uint8Array) => b.every((x) => x < 128), transcode: misc.transcode, INSPECT_MAX_BYTES: 50 }),
     events: () => Object.assign(events, { EventEmitter, EventEmitterAsyncResource, default: events, getEventListeners: (e: EventEmitter, n: string) => e.listeners(n), addAbortListener: (s: AbortSignal, fn: () => void) => { s.addEventListener('abort', fn); return { [Symbol.dispose]: () => s.removeEventListener('abort', fn) }; } }),
     stream: () => stream,
     'stream/promises': () => stream.promises,

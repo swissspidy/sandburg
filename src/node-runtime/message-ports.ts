@@ -15,6 +15,7 @@
  * through the event loop only; receiveMessageOnPort() stops at them, as it cannot deliver them.
  */
 import { EventEmitter } from 'events';
+import { cloningEnv } from './env-clone.ts';
 
 /** A port's mailbox: the shared memory of its channel, and which of the two inboxes is this port's. */
 export interface Mailbox {
@@ -196,9 +197,10 @@ export function installNodeMessagePorts(): void {
   P.postMessage = function (this: MessagePort, message: unknown, transfer?: unknown) {
     const mb = mailboxes.get(this);
     const boxes = mailboxesFor(transfer);
-    if (!mb && !boxes) return postMessage.call(this, message, transfer);
-    const wrapped: Wrapped = { [MARK]: { seq: mb ? send(mb, message) : 0, mailboxes: boxes }, data: message };
-    return postMessage.call(this, wrapped, transfer);
+    // process.env in it goes as a plain object (see cloningEnv); the mailbox has it once.
+    if (!mb && !boxes) return cloningEnv(message, (data) => postMessage.call(this, data, transfer));
+    const meta = { seq: mb ? send(mb, message) : 0, mailboxes: boxes };
+    return cloningEnv(message, (data) => postMessage.call(this, { [MARK]: meta, data } satisfies Wrapped, transfer));
   };
 
   // Receiving: every 'message' listener (and onmessage) gets the message as sent, once.
@@ -313,6 +315,10 @@ export function installNodeMessagePorts(): void {
     return this;
   };
   B.hasRef = () => true;
+  const broadcast = BroadcastChannel.prototype.postMessage;
+  B.postMessage = function (this: BroadcastChannel, message: unknown) {
+    return cloningEnv(message, (data) => broadcast.call(this, data));
+  };
   const close = MessagePort.prototype.close;
   const closed = (port: MessagePort) => {
     closedPorts.add(port);

@@ -4,10 +4,11 @@
  * Node fails when a resource is unavailable (ENOSYS / ECONNREFUSED errors),
  * so libraries that merely import them, or probe and fall back, keep working.
  */
+import { Buffer } from 'buffer';
 import { EventEmitter } from 'events';
 import { Readable, Writable } from 'readable-stream';
 import { StringDecoder } from 'string_decoder';
-import { SIGNALS, timers } from './process.ts';
+import { received, SIGNALS, timers } from './process.ts';
 import { net, NetServer, Socket } from './net.ts';
 
 const notSupported = (what: string) => Object.assign(new Error(`${what} is not available in the browser runtime`), { code: 'ENOSYS', errno: -38 });
@@ -547,3 +548,60 @@ export const stub = (name: string) =>
       get: (_t, k) => (k === '__esModule' ? false : k === 'default' ? undefined : typeof k === 'symbol' ? undefined : () => { throw notSupported(`${name}.${String(k)}`); }),
     },
   );
+
+// A byte order mark is a character like any other: transcode keeps it.
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const lenientUtf8 = new TextDecoder('utf-8', { ignoreBOM: true });
+const invalidArg = (name: string, expected: string, v: unknown) => Object.assign(new TypeError(`The "${name}" argument must be an instance of ${expected}. Received ${received(v)}`), { code: 'ERR_INVALID_ARG_TYPE' });
+/** A view's bytes, copied out of shared memory (TextDecoder takes none there). */
+const ownBytes = (b: Uint8Array) => (b.buffer instanceof SharedArrayBuffer ? b.slice() : b);
+
+/** buffer.isUtf8: whether the bytes are valid UTF-8 (no overlong forms, surrogates or code points past U+10FFFF). */
+export function isUtf8(input: ArrayBuffer | SharedArrayBuffer | ArrayBufferView): boolean {
+  let bytes: Uint8Array;
+  if (input instanceof ArrayBuffer || input instanceof SharedArrayBuffer) bytes = new Uint8Array(input);
+  else if (ArrayBuffer.isView(input) && !(input instanceof DataView)) bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  else throw invalidArg('input', 'ArrayBuffer, Buffer, or TypedArray', input);
+  try {
+    strictUtf8.decode(ownBytes(bytes));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** transcode's encodings, by Node's names for them. */
+const TRANSCODE: Record<string, 'utf8' | 'latin1' | 'ascii' | 'ucs2'> = { utf8: 'utf8', 'utf-8': 'utf8', latin1: 'latin1', binary: 'latin1', ascii: 'ascii', ucs2: 'ucs2', 'ucs-2': 'ucs2', utf16le: 'ucs2', 'utf-16le': 'ucs2' };
+const transcodeError = (code: string) => Object.assign(new Error(`Unable to transcode Buffer [${code}]`), { code, errno: code === 'U_ILLEGAL_ARGUMENT_ERROR' ? 1 : 10 });
+/**
+ * buffer.transcode, as Node's ICU conversions: Latin-1 and ASCII to UTF-16 byte for byte, UTF-8 to
+ * UTF-16 and UTF-16 to UTF-8 strictly (an invalid sequence or lone surrogate is an error); otherwise
+ * what the source cannot be read as is U+FFFD, and what the target cannot hold is '?' (or nothing, for
+ * a character that is not shown, such as a byte order mark).
+ */
+export function transcode(source: Uint8Array, from: string, to: string): Buffer {
+  if (!(source instanceof Uint8Array)) throw invalidArg('source', 'Buffer or Uint8Array', source);
+  const fromEnc = TRANSCODE[String(from).toLowerCase()];
+  const toEnc = TRANSCODE[String(to).toLowerCase()];
+  if (!fromEnc || !toEnc) throw transcodeError('U_ILLEGAL_ARGUMENT_ERROR');
+  const bytes = ownBytes(source);
+  let text: string;
+  if (fromEnc === 'latin1' || (fromEnc === 'ascii' && toEnc === 'ucs2')) text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1');
+  else if (fromEnc === 'ascii') text = Array.from(bytes, (b) => (b < 0x80 ? String.fromCharCode(b) : '\ufffd')).join('');
+  else if (fromEnc === 'utf8') {
+    try {
+      text = (toEnc === 'ucs2' ? strictUtf8 : lenientUtf8).decode(bytes);
+    } catch {
+      throw transcodeError('U_INVALID_CHAR_FOUND');
+    }
+  } else {
+    text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength & ~1).toString('utf16le');
+    if (!text.isWellFormed()) {
+      if (toEnc === 'utf8') throw transcodeError('U_INVALID_CHAR_FOUND');
+      text = text.toWellFormed();
+    }
+  }
+  const max = toEnc === 'ascii' ? 0x7f : toEnc === 'latin1' ? 0xff : 0;
+  if (max) text = Array.from(text, (c) => (c.codePointAt(0)! <= max ? c : /\p{Default_Ignorable_Code_Point}/u.test(c) ? '' : '?')).join('');
+  return Buffer.from(text, toEnc === 'ucs2' ? 'utf16le' : toEnc);
+}

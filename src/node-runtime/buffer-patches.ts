@@ -102,6 +102,8 @@ export function patchUtf8(): void {
         enc = c;
       }
     }
+    // As Node's: an odd hex digit at the end is no byte (the polyfill writes it as one).
+    if (typeof str === 'string' && str.length & 1 && typeof enc === 'string' && /^hex$/i.test(enc)) return write.call(this, str.slice(0, -1), a, b, c);
     if (typeof str === 'string' && str.length > SHORT && offset >= 0 && offset <= this.length && isUtf16(enc)) return utf16Into(this, str, offset, Math.min(length, this.length - offset));
     if (typeof str !== 'string' || str.length <= SHORT || !isUtf8(enc)) return write.call(this, str, a, b, c);
     return encodeInto(this, str, offset, Math.min(length, this.length - offset));
