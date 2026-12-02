@@ -142,7 +142,8 @@ export async function serveMain(argv: string[]): Promise<number> {
     console.log(USAGE);
     return 0;
   }
-  const port = values.port === undefined ? 8787 : Number(values.port);
+  // Digits only: Number takes "" for 0 and "0x50" for 80.
+  const port = values.port === undefined ? 8787 : /^\d+$/.test(values.port) ? Number(values.port) : NaN;
   if (positionals.length !== 1 || !Number.isInteger(port) || port < 0 || port > 65535) {
     console.error(USAGE);
     return 64;

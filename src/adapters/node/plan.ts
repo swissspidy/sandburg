@@ -104,8 +104,52 @@ export function rootInstall(project: Project, plan: InstallPlan): Project {
   return { ...project, files, packageJson: { ...project.packageJson, ...plan.root } };
 }
 
+/**
+ * The installs beside the root's, each into its directory's node_modules: a local package's
+ * dependencies in other versions than the root's (InstallPlan's nested), and the client/, server/ …
+ * packages (packageDirs) as npm installs each in its directory, their `file:` packages linked from
+ * anywhere in the project (installPlan's `at`). `links`: the root's and theirs.
+ */
+export function installParts(project: Project, plan: InstallPlan): { parts: { dir: string; install: Project }[]; links: Record<string, string> } {
+  const parts: { dir: string; install: Project }[] = [];
+  const dirs = packageDirs(project, plan.local);
+  // One install per directory: a package that two packages link has the same dependencies.
+  const add = (dir: string, install: Project) => {
+    if (!parts.some((p) => p.dir === dir)) parts.push({ dir, install });
+  };
+  for (const { dir, dependencies, lockfile } of plan.nested) add(dir, { ...project, ...nestedInstall(dependencies, lockfile) });
+  let links = plan.links;
+  const own = new Map<string, Project>();
+  const linked: { dir: string; install: Project }[] = [];
+  // What a package linking one of the client/, server/ … packages installs for it (its peer
+  // dependencies, which its own install leaves out), beside that package's own install.
+  const extra = new Map<string, Record<string, string>>();
+  for (const dir of dirs) {
+    const sub = subProject(project, dir);
+    const subPlan = planOf(project, dir, sub.packageJson);
+    // A client/ or server/ package is installed on its own, as npm installs it: its git dependencies are not fetched.
+    if (subPlan.git.length) throw unsupportedDependency(subPlan.git[0].name, subPlan.git[0].spec, `a dependency of ${dir}/, a package installed on its own; git dependencies are fetched for the project's root, its workspaces and its local packages`);
+    own.set(dir, rootInstall(sub, subPlan));
+    for (const n of subPlan.nested) {
+      if (dirs.includes(n.dir)) extra.set(n.dir, { ...n.dependencies, ...extra.get(n.dir) });
+      else linked.push({ dir: n.dir, install: { ...project, ...nestedInstall(n.dependencies, n.lockfile) } });
+    }
+    links = { ...subPlan.links, ...links };
+  }
+  for (const dir of dirs) {
+    // Its own install (devDependencies, lockfile) whichever package links it, with what they add.
+    let install = own.get(dir)!;
+    const pkg = install.packageJson ?? {};
+    const added = Object.entries(extra.get(dir) ?? {}).filter(([name]) => !Object.hasOwn(pkg.dependencies ?? {}, name) && !Object.hasOwn(pkg.devDependencies ?? {}, name));
+    if (added.length) install = { ...install, packageJson: { ...pkg, dependencies: { ...Object.fromEntries(added), ...pkg.dependencies } } };
+    if (Object.keys({ ...install.packageJson?.dependencies, ...install.packageJson?.devDependencies }).length) add(dir, install);
+  }
+  for (const l of linked) add(l.dir, l.install);
+  return { parts, links };
+}
+
 /** A local package's own install (InstallPlan's nested): its dependencies, and its package-lock entries if the project has them. */
-export function nestedInstall(dependencies: Record<string, string>, lockfile: string | null): Pick<Project, 'files' | 'packageJson'> {
+function nestedInstall(dependencies: Record<string, string>, lockfile: string | null): Pick<Project, 'files' | 'packageJson'> {
   return { files: lockfile === null ? {} : { 'package-lock.json': lockfile }, packageJson: { dependencies } };
 }
 
@@ -159,12 +203,8 @@ export function browserInstall(project: Project): HostInstall {
   // Git dependencies are fetched by the host (git-packages.ts), or by the embedder's fetcher in a page
   // that embeds the browser runtime (git-tree.ts, EmbedOptions.git); the page cannot fetch them itself.
   if (plan.git.length) throw unsupportedDependency(plan.git[0].name, plan.git[0].spec, 'git dependencies are fetched by the host, not in the page (sandburg/browser-runtime: give startProject a fetcher, EmbedOptions.git)');
-  const parts = [part('', rootInstall(project, plan))];
-  for (const { dir, dependencies, lockfile } of plan.nested) parts.push(part(dir, nestedInstall(dependencies, lockfile)));
-  for (const dir of packageDirs(project, plan.local)) {
-    const sub = subProject(project, dir);
-    if (Object.keys({ ...sub.packageJson?.dependencies, ...sub.packageJson?.devDependencies }).length) parts.push(part(dir, sub));
-  }
+  const others = installParts(project, plan);
+  const parts = [part('', rootInstall(project, plan)), ...others.parts.map((p) => part(p.dir, p.install))];
   let start: HostInstall['start'] = null;
   if (project.framework !== 'next') {
     const cmd = startCommand(project);
@@ -179,7 +219,7 @@ export function browserInstall(project: Project): HostInstall {
   const proxy = project.framework === 'next' ? [] : frontendProxy(project.files);
   // lockfile: set by the install in the page, to whether the lockfile decided the tree (or, here,
   // whether a pnpm-lock.yaml or yarn.lock pinned the versions).
-  return { key: '', index: {}, resolved: {}, lockfile: plan.pinned !== null, start, proxy, browserInstall: parts, ...workspaceInfo(plan) };
+  return { key: '', index: {}, resolved: {}, lockfile: plan.pinned !== null, start, proxy, browserInstall: parts, ...workspaceInfo({ ...plan, links: others.links }) };
 }
 
 /** A static site (index.html, no package.json): no packages, a file server (see browser.ts). */

@@ -102,10 +102,31 @@ function inside(dir: string, path: string): string | null {
   return parts.join('/');
 }
 
+/** Directory `to` from directory `from` (both from the project's root; `to` may lead with `..`, as a lockfile's paths do): `../shared` from `server`. */
+function relative(from: string, to: string): string {
+  const a = from ? from.split('/') : [];
+  const b: string[] = [];
+  for (const p of to.replace(/\\/g, '/').split('/')) {
+    if (!p || p === '.') continue;
+    if (p === '..' && b.length && b[b.length - 1] !== '..') b.pop();
+    else b.push(p);
+  }
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return [...a.slice(i).map(() => '..'), ...b.slice(i)].join('/');
+}
+
 const LOCAL_TARBALL = /\.(tgz|tar|tar\.gz)$/i;
 
-/** The install plan of a project (its files and root package.json). */
-export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts: readonly string[] = []): InstallPlan {
+/**
+ * The install plan of a project (its files and root package.json); with `at`, of the package in that
+ * directory (client/, server/: installed on its own, as npm installs it there), whose `file:` and
+ * `link:` dependencies resolve from it and may reach any directory of the project (`file:../shared`).
+ * Every directory in the plan is the project's (links, local, nested); its lockfile is the package's.
+ * Such a package's workspaces and pnpm-lock.yaml or yarn.lock are not read, and its git dependencies
+ * are left in `git` (not fetched).
+ */
+export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts: readonly string[] = [], at = ''): InstallPlan {
   const read = (dir: string): PackageJson | null => {
     const text = files[dir ? `${dir}/package.json` : 'package.json'];
     if (typeof text !== 'string') return null;
@@ -117,7 +138,7 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
     }
   };
   const root = pkg ?? {};
-  const members = workspaceDirs(files, pkg);
+  const members = at ? [] : workspaceDirs(files, pkg);
   const workspaces: Record<string, string> = {};
   const manifests = new Map<string, PackageJson>();
   for (const dir of members) {
@@ -131,8 +152,11 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
     if (other !== undefined) throw new LocalPackageError(`npm error must not have multiple workspaces with the same name: package '${manifest.name}' in ${other} and ${dir}`);
     workspaces[manifest.name] = dir;
   }
-  const pins = lockPins(files);
-  const fetched = gitDirs(files);
+  const pins = at ? null : lockPins(files);
+  const fetched = at ? {} : gitDirs(files);
+  // Where npm installs the root package's dependencies; and a lockfile's locations, from there.
+  const top = at ? `${at}/node_modules/` : 'node_modules/';
+  const fromAt = (dir: string) => relative(at, dir);
   const git: InstallPlan['git'] = [];
   let pinnedAny = false;
   // Whether every registry dependency the packages declare is at its locked version: the lockfile
@@ -186,6 +210,8 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
       const local = inside(dir, path);
       if (local === null) throw unsupportedDependency(name, spec, 'it points outside the project; only packages inside the project are linked');
       if (local === dir) throw unsupportedDependency(name, spec, 'a package cannot depend on its own directory');
+      // The root is the project, installed and served at '': not a package another one links.
+      if (local === '') throw unsupportedDependency(name, spec, "it points to the project's root; only packages in the project's directories are linked");
       if (!read(local)) throw new LocalPackageError(`${at}: ${name}@${spec}: no package.json at ${local || '.'}`);
       return local;
     }
@@ -203,9 +229,9 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
   // out, for every package, as the install leaves them out (--omit=optional; WebAssembly builds
   // replace native ones, install-rules.ts).
   const wants: { dir: string; name: string; spec: string; field: 'dependencies' | 'devDependencies' }[] = [];
-  const peers: { name: string; spec: string }[] = [];
+  const peers: { dir: string; name: string; spec: string }[] = [];
   const declared: { dir: string; name: string; to: string }[] = [];
-  const queue: { dir: string; manifest: PackageJson; dev: boolean }[] = [{ dir: '', manifest: root, dev: true }, ...members.map((dir) => ({ dir, manifest: manifests.get(dir)!, dev: true }))];
+  const queue: { dir: string; manifest: PackageJson; dev: boolean }[] = [{ dir: at, manifest: root, dev: true }, ...members.map((dir) => ({ dir, manifest: manifests.get(dir)!, dev: true }))];
   const seen = new Set(queue.map((q) => q.dir));
   for (let i = 0; i < queue.length; i++) {
     const { dir, manifest, dev } = queue[i];
@@ -229,19 +255,19 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
         }
       }
     }
-    if (dir && manifest.peerDependencies && typeof manifest.peerDependencies === 'object') {
+    if (dir !== at && manifest.peerDependencies && typeof manifest.peerDependencies === 'object') {
       const meta = (manifest.peerDependenciesMeta ?? {}) as Record<string, { optional?: boolean } | undefined>;
       for (const [name, raw] of Object.entries(manifest.peerDependencies as Record<string, unknown>)) {
         if (meta[name]?.optional || !isPackageName(name) || !parseRegistrySpec(name, String(raw))) continue;
-        peers.push({ name, spec: String(raw) });
+        peers.push({ dir, name, spec: String(raw) });
       }
     }
   }
-  const local = [...seen].filter((d) => d !== '').sort();
+  const local = [...seen].filter((d) => d !== at).sort();
 
   // Without local packages or pins, what npm installs is the project's own package.json (and the
   // install's key, a digest of it, is the one it was).
-  const lockText = files['package-lock.json'];
+  const lockText = files[at ? `${at}/package-lock.json` : 'package-lock.json'];
   const lock = typeof lockText === 'string' ? lockText : null;
   if (!local.length && !pins && !git.length) {
     return { root: { dependencies: root.dependencies, devDependencies: root.devDependencies, overrides: root.overrides }, lockfile: lock, nested: [], links: {}, workspaces, pinned: null, local, git };
@@ -252,15 +278,18 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
   const devDependencies: Record<string, string> = {};
   const nested = new Map<string, Record<string, string>>();
   const hoisted = (name: string) => own(dependencies, name) ?? own(devDependencies, name);
+  // A local package outside the package installed (a client/ package's file:../shared) has its
+  // dependencies installed in its own node_modules, as npm installs a linked directory outside its root.
+  const outside = (dir: string) => !!at && dir !== at && !dir.startsWith(`${at}/`);
   for (const w of wants) {
-    if (!w.dir) (w.field === 'dependencies' ? dependencies : devDependencies)[w.name] = w.spec;
+    if (w.dir === at) (w.field === 'dependencies' ? dependencies : devDependencies)[w.name] = w.spec;
   }
   // A name the root links to a local package of its own keeps the top: a local package's registry
   // range of it goes into that package's node_modules.
-  const rootLinked = new Set(declared.filter((d) => !d.dir).map((d) => d.name));
+  const rootLinked = new Set(declared.filter((d) => d.dir === at).map((d) => d.name));
   for (const w of wants) {
-    if (!w.dir) continue;
-    if (rootLinked.has(w.name)) {
+    if (w.dir === at) continue;
+    if (rootLinked.has(w.name) || outside(w.dir)) {
       nested.set(w.dir, { ...nested.get(w.dir), [w.name]: w.spec });
       continue;
     }
@@ -280,7 +309,8 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
   }
   // A local package's peers come from the top, as npm installs them; one the packages already
   // install is that one.
-  for (const { name, spec } of peers) if (hoisted(name) === undefined && own(workspaces, name) === undefined && !declared.some((d) => d.name === name)) dependencies[name] = spec;
+  for (const { dir, name, spec } of peers) if (outside(dir)) nested.set(dir, { [name]: spec, ...nested.get(dir) });
+  else if (hoisted(name) === undefined && own(workspaces, name) === undefined && !declared.some((d) => d.name === name)) dependencies[name] = spec;
 
   // npm links every workspace at the top of node_modules, and a file:/link: dependency there unless
   // that place is taken (then into its dependent's node_modules). A registry package of the same
@@ -288,10 +318,14 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
   const links: Record<string, string> = {};
   for (const [name, dir] of Object.entries(workspaces)) if (hoisted(name) === undefined) links[`node_modules/${name}`] = dir;
   for (const { dir, name, to } of declared) {
-    const top = `node_modules/${name}`;
-    if (own(links, top) === to) continue;
-    if (own(links, top) === undefined && hoisted(name) === undefined) links[top] = to;
-    else links[dir ? `${dir}/node_modules/${name}` : top] = to;
+    const atTop = `${top}${name}`;
+    // A package outside the one installed resolves from its own directory up, never from that one's
+    // node_modules: its file:/link: packages go into its own.
+    if (!outside(dir) && own(links, atTop) === to) continue;
+    const link = !outside(dir) && own(links, atTop) === undefined && hoisted(name) === undefined ? atTop : dir ? `${dir}/node_modules/${name}` : atTop;
+    // Not a package inside itself (client/ → server/ → client/: client/node_modules/c), its own
+    // descendant: it is there as it is.
+    if (!link.startsWith(`${to}/`)) links[link] = to;
   }
 
   // The lockfile's single-version packages, pinned with overrides when every dependency the packages
@@ -313,8 +347,8 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
 
   return {
     root: { dependencies, devDependencies, overrides, ...(sandburgPins && { sandburgPins }) },
-    lockfile: tree ? withoutLocal(tree, local, { dependencies, devDependencies }) : lock,
-    nested: [...nested].sort(([a], [b]) => a.localeCompare(b)).map(([dir, deps]) => ({ dir, dependencies: deps, lockfile: tree ? nestedLock(tree, dir, deps) : null })),
+    lockfile: tree ? withoutLocal(tree, local.map(fromAt), { dependencies, devDependencies }) : lock,
+    nested: [...nested].sort(([a], [b]) => a.localeCompare(b)).map(([dir, deps]) => ({ dir, dependencies: deps, lockfile: tree ? nestedLock(tree, fromAt(dir), deps, local.map(fromAt)) : null })),
     links,
     workspaces,
     pinned: pinnedAny ? pins!.source : null,
@@ -398,7 +432,7 @@ function lockTree(text: string): LockTree | null {
 function withoutLocal(lock: LockTree, local: string[], root: InstallManifest): string {
   const dirs = new Set(local);
   const isLocal = (loc: string) => local.some((d) => loc === d || loc.startsWith(`${d}/`));
-  const localEntry = (version: unknown) => typeof version === 'string' && /^(file|link):/.test(version) && dirs.has(inside('', version.slice(version.indexOf(':') + 1)) ?? '');
+  const localEntry = (version: unknown) => typeof version === 'string' && /^(file|link):/.test(version) && dirs.has(relative('', version.slice(version.indexOf(':') + 1)));
   // A git dependency's entry (npm's clone of it), and what is nested in it: the host fetched it
   // itself (git-packages.ts) and links it; the tree npm resolves is checked again for any other.
   const gitEntry = (entry: { version?: unknown; resolved?: unknown } | null) => !!entry && [entry.version, entry.resolved].some((v) => typeof v === 'string' && looksLikeGit(v));
@@ -415,7 +449,7 @@ function withoutLocal(lock: LockTree, local: string[], root: InstallManifest): s
     if (loc === '') continue;
     if (isLocal(loc)) continue;
     if (gitLocs.some((g) => loc === g || loc.startsWith(`${g}/`))) continue;
-    if (entry && entry.link === true && typeof entry.resolved === 'string' && dirs.has(inside('', entry.resolved) ?? '')) continue;
+    if (entry && entry.link === true && typeof entry.resolved === 'string' && dirs.has(relative('', entry.resolved))) continue;
     packages[loc] = entry;
   }
   const rest: Record<string, unknown> = { ...lock };
@@ -426,24 +460,31 @@ function withoutLocal(lock: LockTree, local: string[], root: InstallManifest): s
 /**
  * The lockfile of a local package's own install (its dependencies in versions the root's cannot
  * serve): the package-lock's entries under its node_modules, where npm put them, or null if it has
- * none (they resolve from their ranges).
+ * none (they resolve from their ranges). Its links to local packages go, as withoutLocal drops the root's.
  */
-function nestedLock(lock: LockTree, dir: string, dependencies: Record<string, string>): string | null {
+function nestedLock(lock: LockTree, dir: string, dependencies: Record<string, string>, local: string[]): string | null {
   const prefix = `${dir}/node_modules/`;
+  const dirs = new Set(local);
   const packages: Record<string, unknown> = {};
-  for (const [loc, entry] of Object.entries(lock.packages)) if (loc.startsWith(prefix)) packages[`node_modules/${loc.slice(prefix.length)}`] = entry;
+  for (const [loc, entry] of Object.entries(lock.packages)) {
+    if (!loc.startsWith(prefix)) continue;
+    if (entry && entry.link === true && typeof entry.resolved === 'string' && dirs.has(relative('', entry.resolved))) continue;
+    packages[`node_modules/${loc.slice(prefix.length)}`] = entry;
+  }
   if (!Object.keys(packages).length) return null;
   return JSON.stringify({ name: 'sandburg-nested', lockfileVersion: 3, requires: true, packages: { '': { dependencies }, ...packages } }, null, 2);
 }
 
-/** Plans by project files (a run's probe, install and warm check ask for the same project's). */
-const plans = new WeakMap<FileTree, { pkg: PackageJson | null; plan: InstallPlan }>();
+/** Plans by project files, and by the package's directory (a run's probe, install and warm check ask for the same project's). */
+const plans = new WeakMap<FileTree, Map<string, { pkg: PackageJson | null; plan: InstallPlan }>>();
 
-/** The install plan of a project, worked out once for its files. */
-export function planOf(project: { files: FileTree; packageJson: PackageJson | null }): InstallPlan {
-  const known = plans.get(project.files);
-  if (known && known.pkg === project.packageJson) return known.plan;
-  const plan = installPlan(project.files, project.packageJson, extraGitHosts(globalThis.process?.env?.SANDBURG_GIT_HOSTS));
-  plans.set(project.files, { pkg: project.packageJson, plan });
+/** The install plan of a project, or (`at`) of its package in that directory (installPlan), worked out once for its files. */
+export function planOf(project: { files: FileTree; packageJson: PackageJson | null }, at = '', pkg: PackageJson | null = project.packageJson): InstallPlan {
+  let byDir = plans.get(project.files);
+  if (!byDir) plans.set(project.files, (byDir = new Map()));
+  const known = byDir.get(at);
+  if (known && known.pkg === pkg) return known.plan;
+  const plan = installPlan(project.files, pkg, extraGitHosts(globalThis.process?.env?.SANDBURG_GIT_HOSTS), at);
+  byDir.set(at, { pkg, plan });
   return plan;
 }

@@ -442,3 +442,153 @@ test('the probe refuses what a client/ or server/ package of its own cannot inst
   assert.equal(probe.verdict, 'unsupported');
   assert.match((probe as { reason: string }).reason, /^api@github:user\/api: a git repository dependency/);
 });
+
+test("a client/ or server/ package's file: packages resolve from it, anywhere in the project: linked, as npm installs them there", () => {
+  const project = projectFromFiles(
+    {
+      'package.json': JSON.stringify({ scripts: { dev: 'npm --prefix server run dev' } }),
+      'server/package.json': JSON.stringify({ scripts: { dev: 'node index.js' }, dependencies: { ms: '^2.1.3', shared: 'file:../shared', util: 'file:./util', types: 'file:../libs/types' } }),
+      'server/util/package.json': JSON.stringify({ name: 'util', dependencies: { kleur: '^4.0.0' } }),
+      'libs/types/package.json': JSON.stringify({ name: 'types', dependencies: { zod: '^3.0.0' } }),
+      'shared/package.json': JSON.stringify({ name: 'shared', version: '1.0.0', main: 'index.js' }),
+    },
+    { name: 'x', path: '/x' },
+  );
+  assert.deepEqual(node.probe(project), { verdict: 'supported' });
+  const plan = browserInstall(project);
+  // server/'s own package inside it is installed with server/'s; one outside it has its dependencies
+  // in its own node_modules, as npm installs a linked directory outside its root.
+  assert.deepEqual(
+    plan.browserInstall?.map((p) => [p.dir, p.packageJson.dependencies]),
+    [
+      ['', undefined],
+      ['server', { ms: '^2.1.3', kleur: '^4.0.0' }],
+      ['libs/types', { zod: '^3.0.0' }],
+    ],
+  );
+  assert.deepEqual(plan.links, { 'server/node_modules/shared': 'shared', 'server/node_modules/util': 'server/util', 'server/node_modules/types': 'libs/types' });
+  // Outside the project is outside, from any package.
+  const out = projectFromFiles({ 'package.json': '{"scripts":{"dev":"node s.js"}}', 'server/package.json': JSON.stringify({ dependencies: { x: 'file:../../out' } }) }, { name: 'o', path: '/o' });
+  assert.match((node.probe(out) as { reason: string }).reason, /^x@file:\.\.\/\.\.\/out: .*points outside the project/);
+});
+
+test('a client/ or server/ package another one links keeps its own install, whatever the order of their directories', () => {
+  const server = { name: 'srv', scripts: { dev: 'tsx index.ts' }, dependencies: { ms: '^2.0.0' }, devDependencies: { tsx: '^4.0.0' } };
+  const lock = '{"lockfileVersion":3,"packages":{}}';
+  for (const [linker, linked] of [['client', 'server'], ['web', 'api'], ['api', 'web']]) {
+    const project = projectFromFiles(
+      {
+        'package.json': JSON.stringify({ scripts: { dev: 'node s.js' } }),
+        [`${linker}/package.json`]: JSON.stringify({ dependencies: { srv: `file:../${linked}`, react: '^18.0.0' } }),
+        [`${linked}/package.json`]: JSON.stringify(server),
+        [`${linked}/package-lock.json`]: lock,
+      },
+      { name: 'x', path: '/x' },
+    );
+    const plan = browserInstall(project);
+    const own = plan.browserInstall?.find((p) => p.dir === linked);
+    assert.deepEqual([own?.packageJson.dependencies, own?.packageJson.devDependencies, own?.lockfile], [server.dependencies, server.devDependencies, lock], `${linker} -> ${linked}`);
+    assert.equal(plan.browserInstall?.filter((p) => p.dir === linked).length, 1);
+    assert.equal(plan.links?.[`${linker}/node_modules/srv`], linked);
+  }
+});
+
+test("a client/ or server/ package another one links gets the peers that one installs for it, beside its own install", () => {
+  const parts = (files: Record<string, object>) => {
+    const project = projectFromFiles({ 'package.json': JSON.stringify({ scripts: { dev: 'node s.js' } }), ...Object.fromEntries(Object.entries(files).map(([k, v]) => [k, JSON.stringify(v)])) }, { name: 'x', path: '/x' });
+    return Object.fromEntries(browserInstall(project).browserInstall!.map((p) => [p.dir, [p.packageJson.dependencies, p.packageJson.devDependencies]]));
+  };
+  // A shared/ two packages link, with a peer.
+  const shared = parts({
+    'client/package.json': { dependencies: { s: 'file:../shared', react: '^18.0.0' } },
+    'server/package.json': { dependencies: { s: 'file:../shared' } },
+    'shared/package.json': { name: 's', dependencies: { zod: '^3.0.0' }, peerDependencies: { react: '*' } },
+  });
+  assert.deepEqual(shared.shared, [{ react: '*', zod: '^3.0.0' }, undefined]);
+  // A server/ with its own dependencies and a peer, linked from client/.
+  const server = parts({
+    'client/package.json': { dependencies: { srv: 'file:../server' } },
+    'server/package.json': { name: 'srv', dependencies: { ms: '^2.0.0' }, devDependencies: { tsx: '^4.0.0' }, peerDependencies: { react: '^18.0.0' } },
+  });
+  assert.deepEqual(server.server, [{ react: '^18.0.0', ms: '^2.0.0' }, { tsx: '^4.0.0' }]);
+  // A server/ with peers only.
+  const peers = parts({ 'client/package.json': { dependencies: { srv: 'file:../server' } }, 'server/package.json': { name: 'srv', peerDependencies: { react: '^18.0.0' } } });
+  assert.deepEqual(peers.server, [{ react: '^18.0.0' }, undefined]);
+});
+
+test('client/ → server/ → client/: no package is linked inside itself', () => {
+  const project = projectFromFiles(
+    {
+      'package.json': JSON.stringify({ scripts: { dev: 'node s.js' } }),
+      'client/package.json': JSON.stringify({ name: 'c', dependencies: { srv: 'file:../server' } }),
+      'server/package.json': JSON.stringify({ name: 'srv', dependencies: { c: 'file:../client' } }),
+    },
+    { name: 'x', path: '/x' },
+  );
+  assert.deepEqual(browserInstall(project).links, { 'client/node_modules/srv': 'server', 'server/node_modules/c': 'client' });
+});
+
+test("a dependency on the project's root is refused, from any package: the root is the project, not a package to link", () => {
+  const project = projectFromFiles(
+    {
+      'package.json': JSON.stringify({ name: 'r', scripts: { dev: 'node s.js' } }),
+      'client/package.json': JSON.stringify({ dependencies: { r: 'file:..', react: '^18.0.0' } }),
+    },
+    { name: 'x', path: '/x' },
+  );
+  assert.match((node.probe(project) as { reason: string }).reason, /^r@file:\.\.: .*points to the project's root/);
+  assert.match(message(() => plan({ '': { name: 'r', workspaces: ['packages/*'] }, 'packages/a': { name: 'a', dependencies: { r: 'file:../..' } } })), /points to the project's root/);
+});
+
+test("a client/ or server/ package's lockfile loses the entries of its file: packages, outside it too", () => {
+  const lock = {
+    lockfileVersion: 3,
+    packages: {
+      '': { dependencies: { ms: '^2.1.3', shared: 'file:../shared' } },
+      '../shared': { name: 'shared', version: '1.0.0', dependencies: { nanoid: '^5.0.0' } },
+      '../shared/node_modules/nanoid': { version: '5.0.9', resolved: 'https://registry.npmjs.org/nanoid/-/nanoid-5.0.9.tgz', integrity: 'sha512-x' },
+      'node_modules/ms': { version: '2.1.3', resolved: 'https://registry.npmjs.org/ms/-/ms-2.1.3.tgz', integrity: 'sha512-y' },
+      'node_modules/shared': { resolved: '../shared', link: true },
+    },
+  };
+  const server = { dependencies: { ms: '^2.1.3', shared: 'file:../shared' } };
+  const p = files({ '': {}, server, 'shared': { name: 'shared', dependencies: { nanoid: '^5.0.0' } } }, { 'server/package-lock.json': JSON.stringify(lock) });
+  const sub = installPlan(p.files, server, [], 'server');
+  assert.deepEqual(Object.keys(JSON.parse(sub.lockfile!).packages), ['', 'node_modules/ms']);
+  assert.deepEqual(sub.nested.map((n) => [n.dir, Object.keys(JSON.parse(n.lockfile!).packages)]), [['shared', ['', 'node_modules/nanoid']]]);
+  assert.deepEqual(sub.links, { 'server/node_modules/shared': 'shared' });
+});
+
+test("a client/ or server/ package's file: package outside it has its own file: packages in its own node_modules, where it resolves them", () => {
+  const server = { dependencies: { shared: 'file:../packages/shared', util: 'file:../packages/util' } };
+  const packages = { 'packages/shared': { name: 'shared', dependencies: { util: 'file:../util', lib: 'link:../lib' } }, 'packages/util': { name: 'util' }, 'packages/lib': { name: 'lib' } };
+  const p = files({ '': {}, server, ...packages });
+  // packages/shared resolves util and lib from packages/shared/node_modules up, never from server/node_modules.
+  assert.deepEqual(installPlan(p.files, server, [], 'server').links, {
+    'server/node_modules/shared': 'packages/shared',
+    'server/node_modules/util': 'packages/util',
+    'packages/shared/node_modules/util': 'packages/util',
+    'packages/shared/node_modules/lib': 'packages/lib',
+  });
+  // Installed from the root, its node_modules is an ancestor of every package: each is linked there once.
+  assert.deepEqual(plan({ '': { workspaces: ['server'] }, server, ...packages }).links, { 'node_modules/shared': 'packages/shared', 'node_modules/util': 'packages/util', 'node_modules/lib': 'packages/lib' });
+});
+
+test("a client/ or server/ package's nested lockfile loses the link entries of its local packages too", () => {
+  const lock = {
+    lockfileVersion: 3,
+    packages: {
+      '': { dependencies: { shared: 'file:../shared' } },
+      '../shared': { name: 'shared', version: '1.0.0', dependencies: { nanoid: '^5.0.0', util: 'file:../util' } },
+      '../shared/node_modules/nanoid': { version: '5.0.9', resolved: 'https://registry.npmjs.org/nanoid/-/nanoid-5.0.9.tgz', integrity: 'sha512-x' },
+      '../shared/node_modules/util': { resolved: '../util', link: true },
+      '../util': { name: 'util', version: '1.0.0' },
+      'node_modules/shared': { resolved: '../shared', link: true },
+    },
+  };
+  const server = { dependencies: { shared: 'file:../shared' } };
+  const p = files({ '': {}, server, shared: { name: 'shared', dependencies: { nanoid: '^5.0.0', util: 'file:../util' } }, util: { name: 'util' } }, { 'server/package-lock.json': JSON.stringify(lock) });
+  const sub = installPlan(p.files, server, [], 'server');
+  assert.deepEqual(sub.nested.map((n) => [n.dir, Object.keys(JSON.parse(n.lockfile!).packages)]), [['shared', ['', 'node_modules/nanoid']]]);
+  for (const n of sub.nested) assert.doesNotThrow(() => assertRegistryLockfile(n.lockfile!));
+});

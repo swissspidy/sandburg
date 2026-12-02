@@ -69,6 +69,20 @@ test('an unknown command or option value is a usage error (64), found before the
   assert.deepEqual(await cli('batch', 'corpus', '--save-files', 'db$').then((r) => [r.code, r.stderr]), [64, '--save-files: only for run, with a project directory']);
 });
 
+test('--parallel is a positive integer, digits only; anything else is a usage error (64)', async () => {
+  for (const n of ['4abc', '1e3', '0x4', '2.5', '', ' 4', '0', '-1']) {
+    assert.deepEqual(await cli('batch', 'corpus', `--parallel=${n}`).then((r) => [r.code, r.stderr]), [64, `--parallel must be a positive integer, not ${JSON.stringify(n)}`]);
+  }
+});
+
+test('an argument a command does not take is a usage error (64), not dropped', async () => {
+  for (const command of ['run', 'batch', 'open', 'snapshot', 'compare']) {
+    const { code, stderr } = await cli(command, 'app', 'extra');
+    assert.equal(code, 64);
+    assert.match(stderr, new RegExp(`^${command}: unexpected argument "extra"\\n`));
+  }
+});
+
 test("a project, checks file or directory that is not there is an error (2) on one line, and makes no run's directory", async () => {
   const dir = tempDir('sandburg-cli-');
   const out = join(dir, 'runs');
