@@ -454,7 +454,8 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
   moduleSystem = createModuleSystem({
     vfs,
     tsRunner,
-    conditions: child?.conditions ?? (msg.execArgv?.length ? nodeOptions(msg.execArgv, {}).conditions : undefined),
+    // The main program's from its node options and NODE_OPTIONS, as a child process's (child-process.ts).
+    conditions: child?.conditions ?? (msg.execArgv?.length || msg.env?.NODE_OPTIONS ? nodeOptions(msg.execArgv ?? [], msg.env ?? {}).conditions : undefined),
     packageOverride(filename: string) {
       for (const [pattern, make] of SQLITE_PACKAGES) {
         if (!pattern.test(filename)) continue;
@@ -544,15 +545,19 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
   const counts = new Map<string, number>();
   const times = new Map<string, number>();
   let indent = '';
-  const emit = (stream: 'stdout' | 'stderr') => (...args: unknown[]) => write(stream, indent + nodeUtil.format(...args).replaceAll('\n', `\n${indent}`) + '\n');
+  // As Node's: the group's indent is read once the value is formatted (a getter may end the group).
+  const indented = (text: string) => indent + text.replaceAll('\n', `\n${indent}`) + '\n';
+  const emit = (stream: 'stdout' | 'stderr') => (...args: unknown[]) => write(stream, indented(nodeUtil.format(...args)));
   const nodeConsole = {
     log: emit('stdout'), info: emit('stdout'), debug: emit('stdout'),
     warn: emit('stderr'), error: emit('stderr'),
     trace: (...a: unknown[]) => emit('stderr')(`Trace: ${nodeUtil.format(...a)}\n${new Error().stack?.split('\n').slice(2).join('\n')}`),
-    dir: (v: unknown, o?: object) => write('stdout', nodeUtil.inspect(v, o) + '\n'),
+    // As Node's: without the value's own [inspect.custom].
+    dir: (v: unknown, o?: object) => write('stdout', indented(nodeUtil.inspect(v, { customInspect: false, ...o }))),
     dirxml: emit('stdout'),
     table: (v: unknown) => emit('stdout')(v),
-    assert: (ok: unknown, ...a: unknown[]) => { if (!ok) emit('stderr')('Assertion failed' + (a.length ? `: ${nodeUtil.format(...a)}` : '')); },
+    // As Node's: a string first argument (a format string for the rest) follows "Assertion failed: ".
+    assert: (ok: unknown, ...a: unknown[]) => { if (!ok) emit('stderr')(...(typeof a[0] === 'string' ? [`Assertion failed: ${a[0]}`, ...a.slice(1)] : ['Assertion failed', ...a])); },
     count: (l = 'default') => { counts.set(l, (counts.get(l) ?? 0) + 1); emit('stdout')(`${l}: ${counts.get(l)}`); },
     countReset: (l = 'default') => counts.delete(l),
     time: (l = 'default') => times.set(l, performance.now()),
@@ -714,13 +719,32 @@ function start(msg: Extract<ToWorker, { type: 'run' }>) {
   proc.argv = ['/usr/local/bin/node', ...(msg.script === undefined ? [msg.main] : msg.script === null ? [] : [msg.script]), ...(msg.argv ?? [])];
   // The main program ends like a child process does: when nothing is left to do (a CLI that exits).
   if (!thread) exitWhenIdle();
-  try {
-    // --require / --import (loaded in order, before the entry).
-    for (const p of msg.preload ?? []) moduleSystem.Module._load(p, null, false);
+  // --require / --import (loaded in order, before the entry): a child's come with its run; the main
+  // program's from its node options and NODE_OPTIONS (`"dev": "NODE_OPTIONS='-r dotenv/config' node server.js"`).
+  // A package name resolves from the cwd, as Node's does.
+  const preload = msg.preload ?? (thread ? [] : nodeOptions((proc.execArgv as string[] | undefined) ?? [], proc.env as Record<string, string>).preload.map((p) => (p.startsWith('.') ? `${projectRoot}/${p}` : p)));
+  const paths = [(proc.cwd as () => string)()];
+  /** An async module's evaluation (top-level await), if it is one. */
+  const evaluation = (exports: unknown) => {
+    const tla = (exports as Record<string, unknown> | null)?.__sandburg_tla as Promise<unknown> | undefined;
+    return tla && typeof tla.then === 'function' ? tla : null;
+  };
+  const load = (from: number) => guarded(() => {
+    for (let i = from; i < preload.length; i++) {
+      // An --import's evaluation ends before the next one, and the entry, runs (as Node waits for it).
+      const tla = evaluation(moduleSystem.Module._load(moduleSystem.Module._resolveFilename(preload[i], null, false, { paths }), null, false));
+      if (tla) return void tla.then(() => load(i + 1), (e: unknown) => uncaught.uncaught(e, 'unhandledRejection'));
+    }
     const exports = msg.evalAs ? moduleSystem.runEval(msg.main, msg.evalAs) : moduleSystem.Module._load(msg.main, null, true);
     // An async main module (top-level await): its rejection is uncaught, as an ES module's evaluation's is in Node.
-    const tla = (exports as Record<string, unknown> | null)?.__sandburg_tla as Promise<unknown> | undefined;
-    if (tla && typeof tla.then === 'function') tla.catch((e: unknown) => uncaught.uncaught(e, 'unhandledRejection'));
+    evaluation(exports)?.catch((e: unknown) => uncaught.uncaught(e, 'unhandledRejection'));
+  });
+  load(0);
+}
+
+function guarded(run: () => void) {
+  try {
+    run();
   } catch (e) {
     // As in Node: the 'uncaughtException' listeners the entry added take its throw, and the process
     // goes on (its timers fire). An ES module's evaluation is a promise there: its throw comes once

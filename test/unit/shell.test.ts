@@ -118,14 +118,180 @@ test('cd changes the directory of the commands after it; to a directory that is 
   assert.match(missing.err.join(''), /cd: nowhere: No such file or directory/);
 });
 
-test('a pipe or a redirection is dropped with a note: the command before it runs alone', async () => {
-  const s = run('node a.js | grep ready > out.log && node b.js; node c.js > c.log 2> /dev/null');
+test('a pipe is dropped with a note: the command before it runs alone, without the rest as arguments', async () => {
+  const s = run('node a.js | grep ready > out.log && node b.js; node server.js | pino-pretty; node c.js |& tee log');
   assert.equal(await s.exit, 0);
-  assert.deepEqual(s.argv(), ['a.js', 'b.js', 'c.js']);
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    [['node', 'a.js'], ['node', 'b.js'], ['node', 'server.js'], ['node', 'c.js']],
+  );
   assert.deepEqual(s.err, [
-    'sh: pipes and redirections are not supported; running "node a.js" alone\n',
-    'sh: pipes and redirections are not supported; running "node c.js" alone\n',
+    'sh: pipes are not supported; running "node a.js" alone\n',
+    'sh: pipes are not supported; running "node server.js" alone\n',
+    'sh: pipes are not supported; running "node c.js" alone\n',
   ]);
+});
+
+test('redirections are not arguments: an fd before > < >> is part of it, and /dev/null or another fd is ignored (the output goes to the log)', async () => {
+  // As sh: `2>&1` is one redirection, its 2 and 1 no argument or command; `2 >x` (a space) keeps the 2.
+  const cases: [string, string[][]][] = [
+    ['node server.js 2>&1', [['node', 'server.js']]],
+    ['node server.js > /dev/null 2>&1', [['node', 'server.js']]],
+    ['node server.js >/dev/null 2>/dev/null', [['node', 'server.js']]],
+    ['node a.js &>/dev/null; node b.js &>> /dev/null', [['node', 'a.js'], ['node', 'b.js']]],
+    ['node a.js 1>&2 >>/dev/null <&0 x', [['node', 'a.js', 'x']]],
+    ['node a.js 2 >&2', [['node', 'a.js', '2']]],
+    ['node a.js "2">&1', [['node', 'a.js', '2']]],
+    ['node a.js 2>&1 | pino-pretty', [['node', 'a.js']]],
+  ];
+  for (const [script, argvs] of cases) {
+    const s = run(script);
+    assert.equal(await s.exit, 0, script);
+    assert.deepEqual(
+      s.ran.map((r) => r.argv),
+      argvs,
+      script,
+    );
+    if (!script.includes('|')) assert.deepEqual(s.err, [], script);
+  }
+  // `||` still sees the command's own code.
+  const f = run('node fail.js 2>/dev/null || node b.js', { code: fails });
+  assert.equal(await f.exit, 0);
+  assert.deepEqual(
+    f.ran.map((r) => r.argv),
+    [['node', 'fail.js'], ['node', 'b.js']],
+  );
+  // To or from a file: the command runs, with a note that its output stays in the log.
+  const file = run('node c.js > c.log 2> /dev/null && node d.js < in.txt');
+  assert.equal(await file.exit, 0);
+  assert.deepEqual(file.argv(), ['c.js', 'd.js']);
+  assert.deepEqual(file.err, ['sh: redirection to c.log is not supported; the output goes to the log\n', 'sh: redirection from in.txt is not supported\n']);
+});
+
+test('variables expand when their command runs: after an assignment or export before it', async () => {
+  const s = run('export X=1 && node a.js $X; Y=2; node b.js "$Y" ${Y}; X=3 node c.js $X', { env: { X: '0' } });
+  await s.exit;
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    // `X=3 node c.js $X`: sh expands $X before the assignment, as here.
+    [
+      ['node', 'a.js', '1'],
+      ['node', 'b.js', '2', '2'],
+      ['node', 'c.js', '1'],
+    ],
+  );
+});
+
+test('${VAR-word} uses word if VAR is unset, ${VAR:-word} if unset or empty; = also assigns it, + uses word if set', async () => {
+  const s = run('node a.js ${E:-3000} ${E-3000} ${U:-1} ${U-2} "${S:-x}" ${S-y} ${U:-$S} ${N:-${S}z}; node b.js ${A=4} $A ${E:=5} $E ${S:+on} ${E+on} ${U+on}.', { env: { E: '', S: 's' } });
+  await s.exit;
+  assert.deepEqual(s.ran[0].argv, ['node', 'a.js', '3000', '1', '2', 's', 's', 's', 'sz']);
+  assert.deepEqual(s.ran[1].argv, ['node', 'b.js', '4', '4', '5', '5', 'on', 'on', '.']);
+  // The word's quotes are removed.
+  const q = run(`node a.js \${U:-"a b"} \${U:-'x y'} "\${U:-"c d"}" \${U:-"$S"z} \${S:+'on'}`, { env: { S: 's' } });
+  await q.exit;
+  assert.deepEqual(q.ran[0].argv, ['node', 'a.js', 'a b', 'x y', 'c d', 'sz', 'on']);
+});
+
+test('a word starting with # starts a comment, to the end of the line; a newline ends a command, a backslash before it continues the line', async () => {
+  const s = run('node a.js #start it\nnode b#c.js "#q" && \\\n  node c.js\n\nnode d.js &&\n node e.js # done');
+  assert.equal(await s.exit, 0);
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    [['node', 'a.js'], ['node', 'b#c.js', '#q'], ['node', 'c.js'], ['node', 'd.js'], ['node', 'e.js']],
+  );
+});
+
+test('( list ) runs in a subshell: its cd stays in it; $( ) is said to be unsupported', async () => {
+  const s = run('(cd client && node c.js) & node s.js; (node t.js 2>&1)', { files: { '/app/client/c.js': '' } });
+  assert.equal(await s.exit, 0);
+  // (The subshell runs in the background, beside s.js: in either order.)
+  assert.deepEqual(
+    s.ran.map((r) => [r.argv[1], r.cwd]).sort((a, b) => a[0].localeCompare(b[0])),
+    [
+      ['c.js', '/app/client'],
+      ['s.js', '/app'],
+      ['t.js', '/app'],
+    ],
+  );
+  const sub = run('node a.js $(cat port)');
+  assert.equal(await sub.exit, 2);
+  assert.deepEqual(sub.ran, []);
+  assert.deepEqual(sub.err, ['sh: command substitution $( ) is not supported in the browser runtime\n']);
+  const open = run('(node a.js');
+  assert.equal(await open.exit, 2);
+  assert.match(open.err.join(''), /syntax error/);
+  // A here-document's lines are not commands: it is said to be unsupported.
+  const here = run('node s.js <<EOF\nhello\nEOF');
+  assert.equal(await here.exit, 2);
+  assert.deepEqual(here.ran, []);
+  assert.deepEqual(here.err, ['sh: here-documents (<<) are not supported in the browser runtime\n']);
+  // A piped subshell is named in the note.
+  const piped = run('(node a.js) | pino-pretty');
+  await piped.exit;
+  assert.deepEqual(piped.err, ['sh: pipes are not supported; running "(node a.js)" alone\n']);
+});
+
+test("what a subshell, sh -c or npm script sets stays in it, as in sh: the shell that runs it doesn't see it", async () => {
+  const files = { '/app/package.json': JSON.stringify({ scripts: { setx: 'export X=1' } }) };
+  const s = run(`(export X=1); node a.js $X; (X=1); node b.js "$X"; sh -c 'export X=1'; npm run setx; node c.js "\${X-unset}"`, { files });
+  await s.exit;
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    [
+      ['node', 'a.js'],
+      ['node', 'b.js', ''],
+      ['node', 'c.js', 'unset'],
+    ],
+  );
+  // What the shell set reaches the subshell.
+  const into = run('X=2; (node a.js $X)');
+  await into.exit;
+  assert.deepEqual(into.ran[0].argv, ['node', 'a.js', '2']);
+});
+
+test("npm run runs a script's pre and post scripts, the post one only if the script succeeded; arguments go to the script", async () => {
+  const files = {
+    '/app/package.json': JSON.stringify({
+      scripts: { prebuild: 'node pre.js', build: 'node build.js', postbuild: 'node post.js', fail: 'node fail.js', postfail: 'node post.js', prex: 'node fail-pre.js', x: 'node fail-x.js || node y.js' },
+    }),
+  };
+  const s = run('npm run build -- --fast', { files, code: fails });
+  assert.equal(await s.exit, 0);
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    [['node', 'pre.js'], ['node', 'build.js', '--fast'], ['node', 'post.js']],
+  );
+  assert.deepEqual(
+    s.ran.map((r) => r.env.npm_lifecycle_event),
+    ['prebuild', 'build', 'postbuild'],
+  );
+  const f = run('npm run fail', { files, code: fails });
+  assert.equal(await f.exit, 1);
+  assert.deepEqual(f.argv(), ['fail.js']);
+  // A pre script that fails stops there: the script's own || is not reached.
+  const p = run('npm run x', { files, code: fails });
+  assert.equal(await p.exit, 1);
+  assert.deepEqual(p.argv(), ['fail-pre.js']);
+  // --ignore-scripts, before or after the name: the script alone, without the flag.
+  for (const script of ['npm run build --ignore-scripts', 'npm run --ignore-scripts build']) {
+    const i = run(script, { files });
+    assert.equal(await i.exit, 0, script);
+    assert.deepEqual(i.argv(), ['build.js'], script);
+  }
+  // After --, it is the script's.
+  const a = run('npm run build -- --ignore-scripts', { files });
+  await a.exit;
+  assert.deepEqual(
+    a.ran.map((r) => r.argv),
+    [['node', 'pre.js'], ['node', 'build.js', '--ignore-scripts'], ['node', 'post.js']],
+  );
+  // npm takes only the first --: a later one is the script's (as are the words without one).
+  for (const [script, argv] of [['npm run build --ignore-scripts -- a -- b', ['build.js a -- b']], ['npm run build --ignore-scripts a b', ['build.js a b']]] as const) {
+    const d = run(script, { files });
+    await d.exit;
+    assert.deepEqual(d.argv(), argv, script);
+  }
 });
 
 test('a command that is not a Node program exits with 127, as sh does for one it cannot find', async () => {
@@ -242,4 +408,83 @@ test('a script stopped with a sleep in the background ends as killed, not with t
   await Promise.resolve();
   s.kill();
   assert.equal(await s.exit, 143);
+});
+
+test('${VAR:-word} ends at its own }: not at one in quotes or escaped, nor at a nested ${ }\'s', async () => {
+  const s = run(`node a.js \${A:-"x}y"} \${A:-'p}q'} \${A:-a\\}b} \${A:-\${B:-\${C:-ok}}} "\${A:-\${B:-in}}"`);
+  await s.exit;
+  assert.deepEqual(s.ran[0].argv, ['node', 'a.js', 'x}y', 'p}q', 'a}b', 'ok', 'in']);
+  // An unused nested fallback assigns nothing.
+  const lazy = run('node a.js ${S:-${B:=1}} "${B-unset}"', { env: { S: 's' } });
+  await lazy.exit;
+  assert.deepEqual(lazy.ran[0].argv, ['node', 'a.js', 's', 'unset']);
+});
+
+test('$( ) in a ${VAR:-word} or a skipped ( subshell ) is said to be unsupported too; quoted or escaped, it is text', async () => {
+  for (const script of ['node a.js ${PORT:-$(cat port)}', 'node a.js "${PORT:-$(cat port)}"', 'true || (node a.js $(cat port))', 'false && (node a.js "x)']) {
+    const s = run(script);
+    assert.equal(await s.exit, 2, script);
+    assert.deepEqual(s.ran, [], script);
+  }
+  const text = run(`node a.js \${PORT:-'$(x)'} \${PORT:-\\$(y)}`);
+  assert.equal(await text.exit, 0);
+  assert.deepEqual(text.ran[0].argv, ['node', 'a.js', '$(x)', '$(y)']);
+});
+
+test("a comment in a ( subshell ) is not its end: a ) in it is the comment's", async () => {
+  const s = run('(node a.js # )\n)');
+  assert.equal(await s.exit, 0);
+  assert.deepEqual(s.argv(), ['a.js']);
+});
+
+test('in a ( subshell ), a comment after a line continuation is still a comment', async () => {
+  const s = run('(node a.js; \\\n# ) comment\nnode b.js)');
+  assert.equal(await s.exit, 0);
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    [
+      ['node', 'a.js'],
+      ['node', 'b.js'],
+    ],
+  );
+});
+
+test('in a ( subshell ), a # inside a word is literal, even after an escaped space or a quote', async () => {
+  const s = run("(node a.js x\\ #) && (node b.js 'y'#)");
+  assert.equal(await s.exit, 0);
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    [
+      ['node', 'a.js', 'x #'],
+      ['node', 'b.js', 'y#'],
+    ],
+  );
+});
+
+test("a background command's ${VAR:=word} and assignments stay in it, as in sh", async () => {
+  const s = run('node a.js ${PORT:=8000} & node b.js "${PORT-unset}"; X=1 & node c.js "${X-unset}"');
+  assert.equal(await s.exit, 0);
+  const argvs = s.ran.map((r) => r.argv);
+  assert.deepEqual(argvs[0], ['node', 'a.js', '8000']);
+  assert.deepEqual(argvs.slice(1), [
+    ['node', 'b.js', 'unset'],
+    ['node', 'c.js', 'unset'],
+  ]);
+});
+
+test("a pre script's background command does not hold the script: it starts when the pre script's foreground ends", async () => {
+  const files = { '/app/package.json': JSON.stringify({ scripts: { predev: 'node watch.js & node setup.js', dev: 'node dev.js', prebad: 'node w.js & node fail.js', bad: 'node no.js' } }) };
+  const s = run('npm run dev', { files, code: (argv) => (argv[1] === 'watch.js' ? null : 0) });
+  let ended = false;
+  void s.exit.then(() => (ended = true));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(s.argv(), ['watch.js', 'setup.js', 'dev.js']);
+  // The command ends once the watcher does too.
+  assert.equal(ended, false);
+  s.ran[0].exit(1);
+  assert.equal(await s.exit, 0);
+  // A failing foreground still stops it.
+  const b = run('npm run bad', { files, code: fails });
+  assert.equal(await b.exit, 1);
+  assert.deepEqual(b.argv(), ['w.js', 'fail.js']);
 });
