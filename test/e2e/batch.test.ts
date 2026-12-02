@@ -205,7 +205,8 @@ test('without the gateway, the dead-proxy backstop alone keeps every connection 
     await host.listen();
     browser = await chromium.launch(launchOptions({}));
     const origin = host.register('backstop', getAdapter('node'));
-    const page = await browser.newPage(); // no egress routing on this context
+    // No egress routing on this context; as a run's, only the host server's port bypasses the dead proxy.
+    const page = await browser.newPage({ proxy: { server: launchOptions({}).proxy!.server, bypass: `<-loopback>,*.${SANDBOX_DOMAIN}:${host.port}` } });
     await page.goto(origin + '/');
     await page.evaluate(escapeAttempts(port));
     await page.waitForTimeout(1500);
@@ -288,7 +289,8 @@ test('the gateway sees HTTPS from pages and workers; another sandbox refuses req
     const page = await context.newPage();
     const userAgent = await page.evaluate(() => navigator.userAgent);
     const cached = 'https://allowed.sandburg.test/missing-package';
-    const key = createHash('sha256').update(`GET ${cached}\n${userAgent}`).digest('hex');
+    // The key: method and URL, then the forwarded user agent and accept (fetch's own, */*).
+    const key = createHash('sha256').update(`GET ${cached}\n${userAgent}\n*/*`).digest('hex');
     await mkdir(join(cacheDir, key.slice(0, 2)), { recursive: true });
     await writeFile(join(cacheDir, key.slice(0, 2), `${key}.body`), 'not found');
     await writeFile(join(cacheDir, key.slice(0, 2), `${key}.json`), JSON.stringify({ url: cached, status: 404, headers: { 'content-type': 'text/plain' } }));

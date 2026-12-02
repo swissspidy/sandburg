@@ -8,7 +8,6 @@ import { createSocket } from 'node:dgram';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Browser, LaunchOptions } from 'playwright-core';
-import { SANDBOX_DOMAIN } from './host-server.ts';
 import type { SessionOptions } from './session.ts';
 
 /** Blocks any request that escapes the gateway: the proxy address is unroutable. */
@@ -241,10 +240,10 @@ export function launchOptions(options: SessionOptions): LaunchOptions {
     ],
     ignoreDefaultArgs: [...IGNORED_SWITCHES, ...(features ? [`--disable-features=${features.join(',')}`] : [])],
     executablePath: options.executablePath ?? process.env.SANDBURG_CHROMIUM,
-    // Default for contexts without their own egress-proxy credentials: only sandbox origins
-    // bypass the dead proxy. Leading "<-loopback>" is required for
-    // Chromium to honor the rule for *.localhost; it also keeps plain 127.0.0.1 blocked.
-    proxy: { server: DEAD_PROXY, bypass: `<-loopback>,*.${SANDBOX_DOMAIN}` },
+    // Default for contexts without a proxy of their own (none reaches a sandbox origin: a run's
+    // context bypasses its own proxy for the host server's port alone): nothing bypasses the dead
+    // proxy. "<-loopback>" sends loopback (127.0.0.1, *.localhost) to it too.
+    proxy: { server: DEAD_PROXY, bypass: '<-loopback>' },
   };
 }
 

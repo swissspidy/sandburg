@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, connect } from 'node:net';
+import { createServer, connect, type Socket } from 'node:net';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { request } from 'node:http';
-import { EgressProxy, parseConnectTarget } from '../../src/orchestrator/egress-proxy.ts';
+import { EgressProxy, UPSTREAM_CONNECT_MS, parseConnectTarget } from '../../src/orchestrator/egress-proxy.ts';
 import { MAX_ENTRIES, MAX_URL, newEgressStats, originMatcher, record } from '../../src/orchestrator/egress.ts';
 
 function connectVia(proxyPort: number, target: string): Promise<{ status: string; echo?: string }> {
@@ -178,4 +178,116 @@ test("a recorded URL does not keep the request's whole URL in memory", () => {
   const retained = process.memoryUsage().heapUsed - before;
   assert.ok(retained < 32 * 2 ** 20, `${Math.round(retained / 2 ** 20)} MB kept for ${MAX_ENTRIES} entries`);
   assert.ok(failed.every((f) => f.url.length === MAX_URL && f.reason.length === MAX_URL));
+});
+
+/**
+ * An upstream HTTPS proxy (the host's $HTTPS_PROXY) that takes CONNECTs and does what `answer` does
+ * with each; `connected` resolves with the first one's socket once its CONNECT has come.
+ */
+async function upstreamProxy(answer: (s: Socket) => void) {
+  let got!: (s: Socket) => void;
+  const connected = new Promise<Socket>((r) => (got = r));
+  const server = createServer((s) => {
+    s.on('error', () => {});
+    s.once('data', () => (answer(s), got(s)));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const saved = Object.fromEntries(['HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy'].map((k) => [k, process.env[k]]));
+  for (const k of Object.keys(saved)) delete process.env[k];
+  process.env.HTTPS_PROXY = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  return {
+    connected,
+    restore() {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      server.close();
+    },
+  };
+}
+
+test('a CONNECT the upstream proxy closes without answering gets a 502 and is recorded', { timeout: 10_000 }, async () => {
+  const upstream = await upstreamProxy((s) => s.end());
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    assert.match(await rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'), / 502 /);
+    assert.deepEqual(stats.failed.map((f) => [f.method, f.url, f.reason]), [['CONNECT', 'https://example.com', 'upstream proxy closed before answering CONNECT example.com:443']]);
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
+});
+
+test('a CONNECT the upstream proxy does not answer gets a 502 at the deadline and is recorded', { timeout: 10_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const upstream = await upstreamProxy(() => {});
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    const answer = rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n');
+    const waiting = await upstream.connected;
+    t.mock.timers.tick(UPSTREAM_CONNECT_MS);
+    assert.match(await answer, / 502 /);
+    assert.deepEqual(stats.failed.map((f) => f.reason), [`upstream proxy did not answer CONNECT example.com:443 within ${UPSTREAM_CONNECT_MS} ms`]);
+    // The proxy closed its connection upstream.
+    if (!waiting.closed) await new Promise((r) => waiting.once('close', r));
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
+});
+
+test('closing the proxy closes a connection upstream that waits for its answer', { timeout: 10_000 }, async () => {
+  const upstream = await upstreamProxy(() => {});
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    void rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n').catch(() => {});
+    const waiting = await upstream.connected;
+    await proxy.close();
+    if (!waiting.closed) await new Promise((r) => waiting.once('close', r));
+  } finally {
+    upstream.restore();
+  }
+});
+
+test('a browser that hangs up while the upstream proxy has not answered closes the connection upstream, unrecorded', { timeout: 10_000 }, async () => {
+  const upstream = await upstreamProxy(() => {});
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    const browser = connect(proxy.port, '127.0.0.1', () => browser.write('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'));
+    browser.on('error', () => {});
+    const waiting = await upstream.connected;
+    browser.destroy();
+    if (!waiting.closed) await new Promise((r) => waiting.once('close', r));
+    assert.deepEqual(stats.failed, []);
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
+});
+
+test("an HTTPS_PROXY password that does not percent-decode fails its CONNECT with a 502, recorded, and arms no deadline", { timeout: 10_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const upstream = await upstreamProxy(() => {});
+  process.env.HTTPS_PROXY = process.env.HTTPS_PROXY!.replace('http://', 'http://user:pass%zz@');
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    assert.match(await rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'), / 502 /);
+    assert.deepEqual(stats.failed.map((f) => f.reason), ["HTTPS_PROXY's user name or password is not percent-encoded"]);
+    // Nothing left to time out (a deadline armed before the decoding threw when it fired).
+    t.mock.timers.tick(UPSTREAM_CONNECT_MS);
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
 });

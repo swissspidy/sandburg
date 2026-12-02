@@ -48,12 +48,23 @@ export function recordRequestFailures(context: BrowserContext, run: RunState): v
   });
 }
 
-/** The status of each document the app's frames load (a server-rendered error page is a 5xx), and when it came. */
+/** Documents a run's history keeps (RunState.documents), the latest ones. */
+export const MAX_DOCUMENTS = 200;
+
+/** A document a frame loaded: its status (a server-rendered error page is a 5xx), and when it came (`at`, Date.now()). */
+export interface DocumentRecord {
+  frame: Frame;
+  url: string;
+  status: number;
+  csp?: boolean;
+  at?: number;
+}
+
+/** The status of each document the app's frames load (see RunState.recordDocument). */
 export function recordDocuments(context: BrowserContext, run: RunState): void {
   context.on('response', (res) => {
-    const req = res.request();
-    if (!req.isNavigationRequest() || run.documents.length >= 200) return;
-    run.documents.push({ frame: res.frame(), url: res.url(), status: res.status(), csp: 'content-security-policy' in res.headers(), at: Date.now() });
+    if (!res.request().isNavigationRequest()) return;
+    run.recordDocument({ frame: res.frame(), url: res.url(), status: res.status(), csp: 'content-security-policy' in res.headers(), at: Date.now() });
   });
 }
 
@@ -65,8 +76,33 @@ export class RunState {
   network: EgressStats | null = null;
   console: ConsoleEntry[] = [];
   pageErrors: PageError[] = [];
-  /** `at`: when its response came (Date.now()). */
-  documents: { frame: Frame; url: string; status: number; csp?: boolean; at?: number }[] = [];
+  /** The latest MAX_DOCUMENTS documents of all frames; a frame's own latest is latestDocument's. */
+  documents: DocumentRecord[] = [];
+  /** Each frame's latest document, however many others came since (a page can navigate frames without end). */
+  private latest = new WeakMap<Frame, DocumentRecord>();
+  /** How many 5xx documents each frame loaded, by URL (up to MAX_DOCUMENTS URLs a frame). */
+  private serverErrors = new WeakMap<Frame, Map<string, number>>();
+
+  recordDocument(document: DocumentRecord): void {
+    this.latest.set(document.frame, document);
+    if (document.status >= 500) {
+      let byUrl = this.serverErrors.get(document.frame);
+      if (!byUrl) this.serverErrors.set(document.frame, (byUrl = new Map()));
+      if (byUrl.has(document.url) || byUrl.size < MAX_DOCUMENTS) byUrl.set(document.url, (byUrl.get(document.url) ?? 0) + 1);
+    }
+    this.documents.push(document);
+    if (this.documents.length > MAX_DOCUMENTS) this.documents.shift();
+  }
+
+  /** The latest document `frame` loaded. */
+  latestDocument(frame: Frame): DocumentRecord | null {
+    return this.latest.get(frame) ?? null;
+  }
+
+  /** How many documents with a 5xx status `frame` loaded from `url`. */
+  serverErrorLoads(frame: Frame, url: string): number {
+    return this.serverErrors.get(frame)?.get(url) ?? 0;
+  }
   infraError: { phase: PhaseName; message: string } | null = null;
   /** The run's project or checks file did not load (failSetup). */
   setupError: { rule: 'project-load' | 'checks-load'; class: 'app-bug' | 'unknown'; message: string } | null = null;

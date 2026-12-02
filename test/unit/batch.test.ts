@@ -480,3 +480,76 @@ test("a summary names a run by the path its item gave, which the next batch's hi
   await runBatch(session, items, options);
   assert.deepEqual(started, ['mono/apps/api', 'mono/apps/web']);
 });
+
+test("an infra failure's retry after the checks (Session.run, same options) counts as starting again", async () => {
+  const dir = tempDir('sandburg-batch-');
+  const log: string[] = [];
+  const aStarted = gate();
+  const retried = gate();
+  const aEnded = gate();
+  const session = {
+    async run(project: string, options: RunOptions) {
+      log.push(`start ${project}`);
+      options.onPhase?.('install');
+      if (project === 'flaky') {
+        options.onPhase?.('checks');
+        // The tab crashes in the checks: the run is retried with the same options, from its first phase.
+        await aStarted.opened;
+        options.onPhase?.('probe');
+        options.onPhase?.('install');
+        log.push('retry flaky');
+        retried.open();
+        await aEnded.opened;
+        // A batch that took the retry for an app in its checks has opened "b" by now.
+        await turn();
+        log.push('checks flaky');
+      }
+      if (project === 'a') {
+        aStarted.open();
+        await retried.opened;
+      }
+      options.onPhase?.('checks');
+      log.push(`end ${project}`);
+      if (project === 'a') aEnded.open();
+      return { runId: `r-${project}`, status: 'passed', failure: null, project: { name: project, path: resolve(project), snapshotId: project }, runtime: { name: 'node' }, network: { cacheHits: 0, cacheMisses: 0, blocked: [] }, timings: { totalMs: 10, checksMs: 10 } } as unknown as RunResult;
+    },
+  } as unknown as Session;
+  await runBatch(session, ['flaky', 'a', 'b'].map((p) => ({ project: p })), { parallel: 1, prewarm: false, batchDir: dir, longestFirst: false, memoryReserve: 0 });
+  assert.deepEqual(log, ['start flaky', 'start a', 'retry flaky', 'end a', 'checks flaky', 'end flaky', 'start b', 'end b']);
+});
+
+test('an app disposing after its checks still counts as in its checks: the next app starts and its garbage is collected', async () => {
+  const dir = tempDir('sandburg-batch-');
+  const GiB = 2 ** 30;
+  const log: string[] = [];
+  const collected: string[] = [];
+  let garbage = 0;
+  // "a" stays in its dispose phase until "b" has ended.
+  const bEnded = gate();
+  const session = {
+    async run(project: string, options: RunOptions) {
+      log.push(`start ${project}`);
+      let mine = 0;
+      options.onRenderer?.({
+        used: () => 0,
+        collectGarbage: async () => {
+          collected.push(project);
+          garbage -= mine;
+          mine = 0;
+        },
+      });
+      garbage += mine = 1;
+      options.onPhase?.('checks');
+      options.onPhase?.('dispose');
+      await (project === 'a' ? bEnded.opened : turn());
+      garbage -= mine;
+      log.push(`end ${project}`);
+      if (project === 'b') bEnded.open();
+      return { runId: `r-${project}`, status: 'passed', failure: null, project: { name: project, path: resolve(project), snapshotId: project }, runtime: { name: 'node' }, network: { cacheHits: 0, cacheMisses: 0, blocked: [] }, timings: { totalMs: 10, checksMs: 10 } } as unknown as RunResult;
+    },
+  } as unknown as Session;
+  // One app at a time; 2 GiB less the garbage: "a" disposing leaves 1 GiB, under the reserve, until it collects.
+  await runBatch(session, ['a', 'b'].map((p) => ({ project: p })), { parallel: 1, prewarm: false, batchDir: dir, longestFirst: false, availableMemory: () => (2 - garbage) * GiB });
+  assert.deepEqual(log, ['start a', 'start b', 'end b', 'end a'], '"b" opened while "a" was disposing');
+  assert.deepEqual(collected, ['a']);
+});

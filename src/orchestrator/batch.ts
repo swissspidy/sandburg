@@ -243,6 +243,13 @@ export async function runBatch(session: Session, items: BatchItem[], options: Ba
         onPhase: (phase) => {
           options.onPhase?.(phase);
           if (phase === 'checks') done();
+          else if (!counted && phase !== 'dispose') {
+            // A phase before the checks after them (dispose follows them): an infra failure's retry
+            // (Session.run), starting again.
+            starting++;
+            counted = true;
+            app.inChecks = false;
+          }
         },
         onRenderer: (renderer) => {
           options.onRenderer?.(renderer);

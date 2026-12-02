@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
-import { RunState, unwrap } from '../../src/orchestrator/run-state.ts';
+import type { BrowserContext, Frame } from 'playwright-core';
+import { MAX_DOCUMENTS, RunState, recordDocuments, unwrap } from '../../src/orchestrator/run-state.ts';
 import { AdapterError } from '../../src/host/types.ts';
 import { projectFromFiles } from '../../src/project.ts';
 
@@ -87,4 +89,36 @@ test("a server render error is the dev server's report on the page the run loads
   } finally {
     await rm(out, { recursive: true, force: true });
   }
+});
+
+test("past its history's cap a run still has each frame's latest document and counts every 5xx it loaded", () => {
+  const r = run();
+  const context = new EventEmitter();
+  recordDocuments(context as unknown as BrowserContext, r);
+  const frame = () => ({}) as unknown as Frame;
+  const navigate = (f: Frame, url: string, status = 200) =>
+    context.emit('response', { request: () => ({ isNavigationRequest: () => true }), frame: () => f, url: () => url, status: () => status, headers: () => ({}) });
+  // The app's cold start answers 500, then 200; 199 live popups load a document each; an embed reloads
+  // without end; then the app's page answers 500.
+  const app = frame();
+  const embed = frame();
+  navigate(app, '/', 500);
+  navigate(app, '/');
+  const popups = Array.from({ length: MAX_DOCUMENTS - 1 }, () => frame());
+  popups.forEach((f, i) => navigate(f, `/popup?${i}`));
+  navigate(app, '/broken', 500);
+  assert.equal(r.latestDocument(app)?.url, '/broken');
+  for (let i = 0; i < 2 * MAX_DOCUMENTS; i++) navigate(embed, `/embed?${i}`);
+  navigate(app, '/', 500);
+  // The history keeps the latest MAX_DOCUMENTS of all frames.
+  assert.equal(r.documents.length, MAX_DOCUMENTS);
+  assert.equal(r.documents.at(-1)?.url, '/');
+  // Each frame's latest, and the 5xx loads of each URL, are kept whatever the history dropped.
+  assert.deepEqual([r.latestDocument(app)?.url, r.latestDocument(app)?.status], ['/', 500]);
+  assert.equal(r.latestDocument(popups[0])?.url, '/popup?0');
+  assert.equal(r.latestDocument(embed)?.url, `/embed?${2 * MAX_DOCUMENTS - 1}`);
+  assert.equal(r.latestDocument(frame()), null);
+  assert.equal(r.serverErrorLoads(app, '/'), 2);
+  assert.equal(r.serverErrorLoads(app, '/broken'), 1);
+  assert.equal(r.serverErrorLoads(embed, '/'), 0);
 });

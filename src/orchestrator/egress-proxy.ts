@@ -89,11 +89,31 @@ export class EgressProxy {
       return;
     }
     policy.stats.tunneled = (policy.stats.tunneled ?? 0) + 1;
-    openUpstream(host, port)
+    // The browser hangs up while the connection upstream is still being made: it goes too. Its
+    // socket is read meanwhile to see that (what it sends before the answer goes upstream after).
+    let opening: Socket | null = null;
+    const early: Buffer[] = [head];
+    const keep = (chunk: Buffer) => early.push(chunk);
+    // With an error: a connect still under way settles (tcp waits for `connect` or `error` alone).
+    const hungUp = () => opening?.destroy(new Error('the browser hung up before the connection upstream was made'));
+    const waited = () => {
+      socket.off('data', keep);
+      socket.off('end', hungUp);
+      socket.off('close', hungUp);
+      socket.pause();
+    };
+    socket.on('data', keep);
+    socket.once('end', hungUp);
+    socket.once('close', hungUp);
+    openUpstream(host, port, (upstream) => {
+      opening = upstream;
+      this.track(upstream);
+    })
       .then((upstream) => {
-        this.track(upstream);
+        waited();
+        if (socket.destroyed || socket.readableEnded) return void upstream.destroy();
         socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-        if (head.length) upstream.write(head);
+        for (const chunk of early) if (chunk.length) upstream.write(chunk);
         upstream.pipe(socket);
         socket.pipe(upstream);
         const close = () => {
@@ -104,6 +124,8 @@ export class EgressProxy {
         socket.on('error', close);
       })
       .catch((err: Error) => {
+        waited();
+        if (socket.destroyed || socket.readableEnded) return void socket.destroy(); // the browser's own hang-up, not a failure
         record(policy.stats.failed, { url: origin, method: 'CONNECT', reason: err.message });
         socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
       });
@@ -146,28 +168,53 @@ export function parseConnectTarget(target: string): { host: string; port: number
   return HOSTNAME.test(hostText) ? { host: hostText, port } : null;
 }
 
-/** TCP connection to host:port, through the host's own HTTPS proxy when one is configured. */
-function openUpstream(host: string, port: number): Promise<Socket> {
+/** How long connecting upstream may take, and the host's HTTPS proxy's answer to a CONNECT. */
+export const UPSTREAM_CONNECT_MS = 30_000;
+
+/**
+ * TCP connection to host:port, through the host's own HTTPS proxy when one is configured. `track`
+ * gets the socket as soon as it is made (EgressProxy.close destroys it).
+ */
+function openUpstream(host: string, port: number, track: (s: Socket) => void): Promise<Socket> {
   const proxy = process.env.HTTPS_PROXY ?? process.env.https_proxy;
-  if (!proxy || noProxy(host)) return tcp(host, port);
+  if (!proxy || noProxy(host)) return tcp(host, port, track);
   let p: URL;
   try {
     p = new URL(proxy);
   } catch {
     return Promise.reject(new Error('HTTPS_PROXY is not a URL'));
   }
+  // Decoded before anything is dialled or timed: a `%` that does not decode fails this CONNECT alone.
+  let auth = '';
+  try {
+    if (p.username) auth = `Proxy-Authorization: Basic ${Buffer.from(`${decodeURIComponent(p.username)}:${decodeURIComponent(p.password)}`).toString('base64')}\r\n`;
+  } catch {
+    return Promise.reject(new Error("HTTPS_PROXY's user name or password is not percent-encoded"));
+  }
   const authority = host.includes(':') ? `[${host}]` : host;
-  return tcp(p.hostname, Number(p.port || 80)).then(
+  return tcp(p.hostname, Number(p.port || 80), track).then(
     (sock) =>
       new Promise<Socket>((resolve, reject) => {
-        const auth = p.username ? `Proxy-Authorization: Basic ${Buffer.from(`${decodeURIComponent(p.username)}:${decodeURIComponent(p.password)}`).toString('base64')}\r\n` : '';
+        // The proxy closes without answering, or never answers: the tunnel fails, and is recorded.
+        const fail = (err: Error) => {
+          clearTimeout(timer);
+          sock.off('data', onData);
+          sock.destroy();
+          reject(err);
+        };
+        const timer = setTimeout(() => fail(new Error(`upstream proxy did not answer CONNECT ${authority}:${port} within ${UPSTREAM_CONNECT_MS} ms`)), UPSTREAM_CONNECT_MS);
+        const closed = () => fail(new Error(`upstream proxy closed before answering CONNECT ${authority}:${port}`));
         sock.write(`CONNECT ${authority}:${port} HTTP/1.1\r\nHost: ${authority}:${port}\r\n${auth}\r\n`);
         let buf = '';
         const onData = (chunk: Buffer) => {
           buf += chunk.toString('latin1');
           const end = buf.indexOf('\r\n\r\n');
           if (end === -1) return;
+          clearTimeout(timer);
           sock.off('data', onData);
+          sock.off('error', fail);
+          sock.off('end', closed);
+          sock.off('close', closed);
           // The data listener switched the socket to flowing mode: pause it so bytes that
           // arrive before the caller pipes it are buffered, not dropped.
           sock.pause();
@@ -181,19 +228,22 @@ function openUpstream(host: string, port: number): Promise<Socket> {
           resolve(sock);
         };
         sock.on('data', onData);
-        sock.once('error', reject);
+        sock.once('error', fail);
+        sock.once('end', closed);
+        sock.once('close', closed);
       }),
   );
 }
 
-function tcp(host: string, port: number): Promise<Socket> {
+function tcp(host: string, port: number, track: (s: Socket) => void): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const sock = connect(port, host, () => {
       // The timeout guards connecting only: tunnels may idle between requests (HTTP/2 reuse).
       sock.setTimeout(0);
       resolve(sock);
     });
-    sock.setTimeout(30_000, () => sock.destroy(new Error(`connect to ${host}:${port} timed out`)));
+    track(sock);
+    sock.setTimeout(UPSTREAM_CONNECT_MS, () => sock.destroy(new Error(`connect to ${host}:${port} timed out`)));
     sock.once('error', reject);
   });
 }
