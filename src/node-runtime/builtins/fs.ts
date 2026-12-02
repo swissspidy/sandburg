@@ -9,8 +9,6 @@ import { FsError, norm, type VStat, type Vfs } from '../vfs.ts';
 import { bindContext } from '../async-context.ts';
 import { realpath } from '../links.ts';
 import { onLaterIo, PROMISIFY_CUSTOM, received, socketPaths } from './process.ts';
-import { netServers } from './net.ts';
-import { servers as httpServers } from './http.ts';
 
 type PathLike = string | Buffer | URL;
 type Encoding = BufferEncoding | null | undefined;
@@ -357,8 +355,7 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   function metadataTarget(p: PathLike, syscall: string): void {
     const path = abs(p, syscall);
     if (vfs.exists(path)) return;
-    // A socket by its path as given to listen, or by where that was when it began to listen.
-    if (typeof p === 'string' && (netServers.has(p) || httpServers.has(p))) return;
+    // A socket by where it was bound when its server began to listen (not its path as given: the cwd may have changed since).
     for (const socket of socketPaths.values()) if (socket === path) return;
     throw new FsError('ENOENT', syscall, path);
   }

@@ -411,7 +411,9 @@ test('fs: a socket listened on by a relative path is where it was when the serve
         const o = {};
         const server = net.createServer().listen('n.sock', () => {
           const web = http.createServer().listen('h.sock', () => {
+            o.before = [code(() => fs.chmodSync('n.sock', 0o600)), code(() => fs.utimesSync('h.sock', 1, 1))];
             process.chdir('/app/other');
+            o.relative = [code(() => fs.chmodSync('n.sock', 0o600)), code(() => fs.utimesSync('h.sock', 1, 1))];
             o.net = [code(() => fs.chmodSync('/app/n.sock', 0o600)), code(() => fs.chmodSync('/app/other/n.sock', 0o600))];
             o.http = [code(() => fs.utimesSync('/app/h.sock', 1, 1)), code(() => fs.utimesSync('/app/other/h.sock', 1, 1))];
             server.close(() => web.close(() => {
@@ -425,6 +427,8 @@ test('fs: a socket listened on by a relative path is where it was when the serve
   );
   assert.equal(out.fatal, null, out.fatal ?? out.stderr);
   assert.deepEqual(JSON.parse(out.stdout), {
+    before: ['ok', 'ok'],
+    relative: ['ENOENT/chmod', 'ENOENT/utime'],
     net: ['ok', 'ENOENT/chmod'],
     http: ['ok', 'ENOENT/utime'],
     closed: ['ENOENT/chmod', 'ENOENT/chmod'],
