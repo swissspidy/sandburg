@@ -8,7 +8,7 @@ import { Readable, Writable } from 'readable-stream';
 import { FsError, norm, type VStat, type Vfs } from '../vfs.ts';
 import { bindContext } from '../async-context.ts';
 import { realpath } from '../links.ts';
-import { onLaterIo, PROMISIFY_CUSTOM, received } from './process.ts';
+import { onLaterIo, PROMISIFY_CUSTOM, received, socketPaths } from './process.ts';
 import { netServers } from './net.ts';
 import { servers as httpServers } from './http.ts';
 
@@ -357,8 +357,9 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   function metadataTarget(p: PathLike, syscall: string): void {
     const path = abs(p, syscall);
     if (vfs.exists(path)) return;
-    // A server's key is its path as given to listen: a relative one is resolved here (against the cwd now).
-    for (const key of [...netServers.keys(), ...httpServers.keys()]) if (typeof key === 'string' && (key === p || norm(key.startsWith('/') ? key : `${cwd()}/${key}`) === path)) return;
+    // A socket by its path as given to listen, or by where that was when it began to listen.
+    if (typeof p === 'string' && (netServers.has(p) || httpServers.has(p))) return;
+    for (const socket of socketPaths.values()) if (socket === path) return;
     throw new FsError('ENOENT', syscall, path);
   }
   function accessSync(p: PathLike): void {

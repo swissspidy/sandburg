@@ -397,3 +397,36 @@ test('fs: Buffer and URL paths with a trailing slash, rm force through a missing
     chmodSocket: 'ok',
   });
 });
+
+test('fs: a socket listened on by a relative path is where it was when the server began to listen, whatever the working directory later', async () => {
+  const out = await h.run(
+    {
+      'main.js': `
+        const fs = require('fs');
+        const net = require('net');
+        const http = require('http');
+        ${CODE}
+        fs.mkdirSync('/app/other');
+        process.chdir('/app');
+        const o = {};
+        const server = net.createServer().listen('n.sock', () => {
+          const web = http.createServer().listen('h.sock', () => {
+            process.chdir('/app/other');
+            o.net = [code(() => fs.chmodSync('/app/n.sock', 0o600)), code(() => fs.chmodSync('/app/other/n.sock', 0o600))];
+            o.http = [code(() => fs.utimesSync('/app/h.sock', 1, 1)), code(() => fs.utimesSync('/app/other/h.sock', 1, 1))];
+            server.close(() => web.close(() => {
+              o.closed = [code(() => fs.chmodSync('/app/n.sock', 0o600)), code(() => fs.chmodSync('/app/h.sock', 0o600))];
+              console.log(JSON.stringify(o));
+            }));
+          });
+        });`,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), {
+    net: ['ok', 'ENOENT/chmod'],
+    http: ['ok', 'ENOENT/utime'],
+    closed: ['ENOENT/chmod', 'ENOENT/chmod'],
+  });
+});

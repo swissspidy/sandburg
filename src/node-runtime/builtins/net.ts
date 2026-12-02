@@ -8,7 +8,7 @@
 import { EventEmitter } from 'events';
 import { Duplex } from 'readable-stream';
 import { Buffer } from 'buffer';
-import { timers } from './process.ts';
+import { bindSocketPath, socketPaths, timers } from './process.ts';
 import { servers as httpServers } from './http.ts';
 
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
@@ -193,6 +193,7 @@ export class NetServer extends EventEmitter {
     }
     this.key = key;
     netServers.set(key, this);
+    if (typeof key === 'string') bindSocketPath(this, key);
     this.listening = true;
     netEvents.emit('listening', key);
     if (cb) this.once('listening', cb);
@@ -208,6 +209,7 @@ export class NetServer extends EventEmitter {
     this.emit('connection', socket);
   }
   close(cb?: (e?: Error) => void) {
+    socketPaths.delete(this);
     if (this.listening && netServers.get(this.key) === this) {
       netServers.delete(this.key);
       netEvents.emit('closed', this.key);
