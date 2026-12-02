@@ -24,7 +24,7 @@ import { punycode } from './builtins/punycode.ts';
 import { format, formatWithOptions, inspect, inspectBuffer, stripVTControlCharacters } from './builtins/inspect.ts';
 import { PROMISIFY_CUSTOM, received, timers, timersPromises } from './builtins/process.ts';
 import * as misc from './builtins/misc.ts';
-import { matchesGlob } from './builtins/glob.ts';
+import { globMatcher, type MinimatchClass } from './builtins/glob.ts';
 import { net } from './builtins/net.ts';
 import { Hash, Hmac, hashAlgorithm, ripemdName } from './builtins/hash.ts';
 import { scrypt, scryptSync } from './builtins/scrypt.ts';
@@ -56,7 +56,7 @@ export function buildBuiltins() {
   };
   const path = Object.assign(Object.create(null), pathBrowserify, {
     toNamespacedPath: (p: string) => p,
-    matchesGlob,
+    matchesGlob: globMatcher(() => runtimeLib<{ Minimatch: MinimatchClass }>('glob').Minimatch),
   });
   path.posix = path;
   path.win32 = path;

@@ -158,6 +158,8 @@ const LIB_ENTRY: Record<RuntimeLib, (libs: string) => string> = {
   zlib: (libs) => `(${libs} ??= {}).zlib = require(${JSON.stringify(RUNTIME_LIBS.zlib)});`,
   // napi-rs' runtime re-exports WASI from @tybys/wasm-util; the rest of it is emnapi, which node:wasi does not use.
   wasi: (libs) => `import { WASI } from '@tybys/wasm-util';\n(${libs} ??= {}).wasi = { WASI };`,
+  // path.matchesGlob's (builtins/glob.ts).
+  glob: (libs) => `import { Minimatch } from 'minimatch';\n(${libs} ??= {}).glob = { Minimatch };`,
 };
 /** Where a library's entry resolves its imports from: wasi's from napi-rs' runtime, as the runtime would. */
 const libDir = (name: RuntimeLib) => (name === 'wasi' ? dirname(require.resolve(RUNTIME_LIBS.wasi)) : here('.'));

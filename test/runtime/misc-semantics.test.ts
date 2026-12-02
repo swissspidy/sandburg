@@ -11,7 +11,7 @@ const h = new RuntimeHarness();
 before(() => h.open());
 after(() => h.close());
 
-test('timers: a delay past 2^31 - 1 ms (Infinity too) is 1 ms, with a TimeoutOverflowWarning, for setTimeout, setInterval and timers/promises', async () => {
+test('timers: a delay past 2^31 - 1 ms (Infinity too) is 1 ms, with a TimeoutOverflowWarning (one an interval), for setTimeout, setInterval and timers/promises; NaN and a negative delay warn once', async () => {
   const out = await h.run(
     {
       'main.js': `
@@ -19,14 +19,24 @@ test('timers: a delay past 2^31 - 1 ms (Infinity too) is 1 ms, with a TimeoutOve
         const warnings = [];
         process.on('warning', (w) => warnings.push(w.name + ': ' + w.message));
         const done = () => {
-          if (fired.length < 5) return;
+          if (fired.length < 6) return;
           console.log(JSON.stringify({ fired: fired.sort(), warnings: warnings.sort() }));
         };
         setTimeout(() => (fired.push('big'), done()), 2 ** 31);
         setTimeout(() => (fired.push('infinity'), done()), Infinity);
         const iv = setInterval(() => (clearInterval(iv), fired.push('interval'), done()), 2 ** 40);
         setTimeout(() => (fired.push('nan'), done()), NaN);
-        require('timers/promises').setTimeout(2 ** 31, 'promise').then((v) => (fired.push(v), done()));`,
+        require('timers/promises').setTimeout(2 ** 31, 'promise').then((v) => (fired.push(v), done()));
+        (async () => {
+          let n = 0;
+          for await (const v of require('timers/promises').setInterval(2 ** 32, 'promiseInterval')) if (++n === 3) break;
+          fired.push('promiseInterval');
+          done();
+        })();
+        // Once a process: these warn no more.
+        setTimeout(() => {}, -5);
+        setTimeout(() => {}, 'abc');
+        setTimeout(() => {});`,
     },
     '/app/main.js',
   );
@@ -34,11 +44,14 @@ test('timers: a delay past 2^31 - 1 ms (Infinity too) is 1 ms, with a TimeoutOve
   assert.equal(out.exit, 0);
   const tail = '\nTimeout duration was set to 1.';
   assert.deepEqual(JSON.parse(out.stdout.trim().split('\n').pop()!), {
-    fired: ['big', 'infinity', 'interval', 'nan', 'promise'],
+    fired: ['big', 'infinity', 'interval', 'nan', 'promise', 'promiseInterval'],
     warnings: [
+      `TimeoutNaNWarning: NaN is not a number.${tail}`,
+      `TimeoutNegativeWarning: -5 is a negative number.${tail}`,
       `TimeoutOverflowWarning: 1099511627776 does not fit into a 32-bit signed integer.${tail}`,
       `TimeoutOverflowWarning: 2147483648 does not fit into a 32-bit signed integer.${tail}`,
       `TimeoutOverflowWarning: 2147483648 does not fit into a 32-bit signed integer.${tail}`,
+      `TimeoutOverflowWarning: 4294967296 does not fit into a 32-bit signed integer.${tail}`,
       `TimeoutOverflowWarning: Infinity does not fit into a 32-bit signed integer.${tail}`,
     ],
   });
@@ -110,6 +123,83 @@ test('process.env keeps strings: what is set is made one, a property defined mus
   });
 });
 
+test('process.env clones as a plain object wherever a value is cloned or posted: in a cycle, an array property, a class instance, a Map; through a MessagePort, a BroadcastChannel and the IPC of a child process; other values as they were (getters read once, their errors kept)', async () => {
+  const out = await h.run(
+    {
+      'main.js': `
+        const { Worker, MessageChannel, BroadcastChannel } = require('worker_threads');
+        const { fork } = require('child_process');
+        const code = (fn) => { try { return fn(); } catch (e) { return e.code ?? e.message; } };
+        if (process.argv[2] === 'child') {
+          process.on('message', (v) => (process.send(v.B), process.disconnect()));
+        } else {
+        process.env.B = 'true';
+        const o = {};
+        const x = { env: process.env };
+        x.self = x;
+        const cx = structuredClone(x);
+        o.cycle = [cx.self === cx, cx.env.B];
+        const a = [1];
+        a.env = process.env;
+        o.arrayProp = structuredClone(a).env.B;
+        class Job { constructor() { this.env = process.env; } }
+        const j = structuredClone(new Job());
+        o.instance = [j.env.B, j instanceof Job];
+        const [[mk, mv]] = structuredClone(new Map([[process.env, [process.env]]]));
+        o.map = [mk.B, mv[0] === mk];
+        let reads = 0;
+        o.getterThrows = code(() => structuredClone({ get g() { throw new Error(String(++reads)); }, env: process.env }));
+        let gets = 0;
+        o.getterReads = [structuredClone({ get n() { return ++gets; } }).n, gets];
+        o.uncloneable = (() => { try { structuredClone({ env: process.env, f() {} }); } catch (e) { return e.name; } })();
+        const fs = require('fs');
+        const evals = () => fs.readdirSync(__dirname + '/.sandburg').filter((f) => f.startsWith('eval-')).length;
+        fs.mkdirSync(__dirname + '/.sandburg', { recursive: true });
+        const before = evals();
+        o.evalThrows = code(() => new Worker('1', { eval: true, workerData: { get g() { throw new Error('boom'); } } }));
+        o.evalLeft = evals() - before;
+        const { port1, port2 } = new MessageChannel();
+        const bc = new BroadcastChannel('env');
+        const bc2 = new BroadcastChannel('env');
+        let n = 0;
+        const w = new Worker('const { parentPort, workerData } = require("worker_threads"); parentPort.postMessage(workerData.n);', { eval: true, workerData: { get n() { return ++n; } } });
+        const c = fork(__filename, ['child']);
+        const seen = () => {
+          if (!o.port || !o.broadcast || !o.ipc || !o.workerData) return;
+          port1.close();
+          bc.close();
+          bc2.close();
+          w.terminate().then(() => console.log(JSON.stringify(o)));
+        };
+        port2.on('message', (v) => ((o.port = v.e.B), seen()));
+        port1.postMessage({ e: process.env });
+        bc2.onmessage = (e) => ((o.broadcast = e.data.B), seen());
+        bc.postMessage(process.env);
+        c.on('message', (v) => ((o.ipc = v), seen()));
+        c.send(process.env);
+        w.on('message', (v) => ((o.workerData = [v, n]), seen()));
+        }`,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), {
+    cycle: [true, 'true'],
+    arrayProp: 'true',
+    instance: ['true', false],
+    map: ['true', true],
+    getterThrows: '1',
+    getterReads: [1, 1],
+    uncloneable: 'DataCloneError',
+    evalThrows: 'boom',
+    evalLeft: 0,
+    port: 'true',
+    broadcast: 'true',
+    ipc: 'true',
+    workerData: [1, 1],
+  });
+});
+
 test('buffer.isUtf8 and transcode, an odd hex digit, path.matchesGlob, fileURLToPath of a host or an encoded slash, as Node has them; no crypto.generateKeyPair', async () => {
   const out = await h.run(
     {
@@ -147,9 +237,11 @@ test('buffer.isUtf8 and transcode, an odd hex digit, path.matchesGlob, fileURLTo
           code(() => buffer.transcode(new Uint16Array([0x61]), 'utf8', 'latin1')),
           Buffer.isBuffer(buffer.transcode(new Uint8Array([0x61]), 'utf8', 'latin1')),
         ];
+        // A byte order mark is kept where the target has it, and left out where it has not (as other unseen characters).
+        o.transcodeBom = [[[0xef, 0xbb, 0xbf, 0x61], 'utf8'], [[0x61, 0xe2, 0x80, 0x8b, 0x62], 'utf8'], [[0xff, 0xfe, 0x61, 0], 'ucs2'], [[0x61, 0xc2, 0xad], 'utf8']].map(([b, from]) => ['utf8', 'ucs2', 'latin1', 'ascii'].map((to) => hex(b, from, to)));
         const b = Buffer.alloc(4);
         o.hex = [b.write('abc', 'hex'), b.toString('hex'), Buffer.from('abc', 'hex').length];
-        o.glob = [['/a/b/c.js', '/a/**/*.js'], ['a/b.ts', '*.ts'], ['x.js', '*.{js,ts}'], ['.hidden', '*'], ['./a.js', './*.js'], ['a/./b', 'a/*/b'], ['a/', 'a/*'], ['a/', 'a/**'], ['a2', 'a{1..3}'], ['ab', '+(a|b)'], ['ab', '@(ab)'], ['abcabc', '*(abc)'], ['a{b', 'a{b'], ['a\\\\b', 'a\\\\b'], ['a/b', 'a\\\\b']].map(([p, g]) => path.matchesGlob(p, g));
+        o.glob = [['/a/b/c.js', '/a/**/*.js'], ['a/b.ts', '*.ts'], ['x.js', '*.{js,ts}'], ['.hidden', '*'], ['./a.js', './*.js'], ['a/./b', 'a/*/b'], ['a/', 'a/*'], ['a/', 'a/**'], ['a2', 'a{1..3}'], ['ab', '+(a|b)'], ['ab', '@(ab)'], ['abcabc', '*(abc)'], ['a{b', 'a{b'], ['a\\\\b', 'a\\\\b'], ['a/b', 'a\\\\b'], ['src/./index.js', 'src/*.js'], ['foo.js', '!(foo).js'], ['5', '[[:digit:]]'], ['a', '[z-a]'], ['x', '@([)]']].map(([p, g]) => path.matchesGlob(p, g));
         o.fileURL = [url.fileURLToPath('file://localhost/a%20b'), code(() => url.fileURLToPath('file:///a%2Fb')), code(() => url.fileURLToPath('file://example.com/a'))];
         // Node has them; the runtime has no key generator, and leaves them out: node-forge (selfsigned's HTTPS
         // certificates) then makes keys in JavaScript.
@@ -166,8 +258,14 @@ test('buffer.isUtf8 and transcode, an odd hex digit, path.matchesGlob, fileURLTo
       '68e96c6c6f', '6800e9006c006c006f00', '68c3a9', '3f', '3f', 'U_ILLEGAL_ARGUMENT_ERROR', '61efbfbd', '613f', 'e900', 'U_INVALID_CHAR_FOUND', '3f', '61', '613f',
       'U_INVALID_CHAR_FOUND', '61efbfbd', '3f', '61', 'ERR_INVALID_ARG_TYPE', 'ERR_INVALID_ARG_TYPE', true,
     ],
+    transcodeBom: [
+      ['efbbbf61', 'fffe6100', '61', '61'],
+      ['61e2808b62', '61000b206200', '6162', '6162'],
+      ['efbbbf61', 'fffe6100', '61', '61'],
+      ['61c2ad', '6100ad00', '61ad', '61'],
+    ],
     hex: [1, 'ab000000', 1],
-    glob: [true, false, true, false, true, false, false, true, true, true, true, true, true, false, true],
+    glob: [true, false, true, false, true, false, false, true, true, true, true, true, true, false, true, true, false, true, false, false],
     fileURL: ['/a b', 'ERR_INVALID_FILE_URL_PATH', 'ERR_INVALID_FILE_URL_HOST'],
     keyGen: ['undefined', 'undefined'],
   });

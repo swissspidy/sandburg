@@ -5,7 +5,7 @@
  * (a worker's script gets no code cache), and every thread and spare is a runtime: these were 1.9
  * of its 2.8 MB, and node:crypto's and node:zlib's were evaluated in each.
  */
-export const RUNTIME_LIBS = { crypto: 'crypto-browserify', zlib: 'browserify-zlib', wasi: '@napi-rs/wasm-runtime' } as const;
+export const RUNTIME_LIBS = { crypto: 'crypto-browserify', zlib: 'browserify-zlib', wasi: '@napi-rs/wasm-runtime', glob: 'minimatch' } as const;
 export type RuntimeLib = keyof typeof RUNTIME_LIBS;
 /** Where a loaded library puts its exports, and where the runtime's script keeps its CommonJS modules by path. */
 export const LIBS_KEY = 'sandburg.libs';

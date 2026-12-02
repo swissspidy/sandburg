@@ -17,6 +17,7 @@ import { inspect } from './builtins/inspect.ts';
 import { Readable, Writable } from 'stream';
 import { dropEvalScript, liveRuntimes, startRuntime, writeEvalScript, type ThreadHost } from './threads.ts';
 import { SIGNALS, timers } from './builtins/process.ts';
+import { cloningEnv } from './env-clone.ts';
 import { UNHANDLED_REJECTIONS, type UnhandledRejections } from './uncaught.ts';
 import { runScript } from './shell.ts';
 import { devScriptRunning, shellStepsAhead } from './process-tree.ts';
@@ -417,7 +418,7 @@ export function createChildProcess(host: ChildProcessHost) {
         else timers.setTimeout(() => this.emit('error', err), 0);
         return false;
       }
-      this.worker.postMessage({ type: 'message', data: message } satisfies ToWorker);
+      cloningEnv(message, (data) => this.worker!.postMessage({ type: 'message', data } satisfies ToWorker));
       if (cb) timers.setTimeout(() => cb(null), 0);
       return true;
     }

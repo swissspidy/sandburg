@@ -549,8 +549,9 @@ export const stub = (name: string) =>
     },
   );
 
-const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
-const lenientUtf8 = new TextDecoder('utf-8');
+// A byte order mark is a character like any other: transcode keeps it.
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const lenientUtf8 = new TextDecoder('utf-8', { ignoreBOM: true });
 const invalidArg = (name: string, expected: string, v: unknown) => Object.assign(new TypeError(`The "${name}" argument must be an instance of ${expected}. Received ${received(v)}`), { code: 'ERR_INVALID_ARG_TYPE' });
 /** A view's bytes, copied out of shared memory (TextDecoder takes none there). */
 const ownBytes = (b: Uint8Array) => (b.buffer instanceof SharedArrayBuffer ? b.slice() : b);
@@ -575,7 +576,8 @@ const transcodeError = (code: string) => Object.assign(new Error(`Unable to tran
 /**
  * buffer.transcode, as Node's ICU conversions: Latin-1 and ASCII to UTF-16 byte for byte, UTF-8 to
  * UTF-16 and UTF-16 to UTF-8 strictly (an invalid sequence or lone surrogate is an error); otherwise
- * what the source cannot be read as is U+FFFD, and what the target cannot hold is '?'.
+ * what the source cannot be read as is U+FFFD, and what the target cannot hold is '?' (or nothing, for
+ * a character that is not shown, such as a byte order mark).
  */
 export function transcode(source: Uint8Array, from: string, to: string): Buffer {
   if (!(source instanceof Uint8Array)) throw invalidArg('source', 'Buffer or Uint8Array', source);
@@ -600,6 +602,6 @@ export function transcode(source: Uint8Array, from: string, to: string): Buffer 
     }
   }
   const max = toEnc === 'ascii' ? 0x7f : toEnc === 'latin1' ? 0xff : 0;
-  if (max) text = Array.from(text, (c) => (c.codePointAt(0)! > max ? '?' : c)).join('');
+  if (max) text = Array.from(text, (c) => (c.codePointAt(0)! <= max ? c : /\p{Default_Ignorable_Code_Point}/u.test(c) ? '' : '?')).join('');
   return Buffer.from(text, toEnc === 'ucs2' ? 'utf16le' : toEnc);
 }

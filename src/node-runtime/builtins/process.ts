@@ -9,6 +9,7 @@ import { bindContext } from '../async-context.ts';
 
 import { NODE_VERSION } from '../version.ts';
 import { norm } from '../vfs.ts';
+import { cloningEnv, envTargets } from '../env-clone.ts';
 
 
 export class ExitError extends Error {
@@ -191,16 +192,27 @@ const toPoll = () => void (phase = 'poll');
 const byId = new Map<number, Timeout>();
 /** The longest delay a timer takes, as Node's (a 32-bit signed integer of ms). */
 const TIMEOUT_MAX = 2 ** 31 - 1;
-/** Emits a TimeoutOverflowWarning on the process (see createProcess). */
-let overflowWarning: ((message: string) => void) | null = null;
+/** Emits a warning on the process (see createProcess). */
+let timerWarning: ((message: string, type: string) => void) | null = null;
+/** A negative delay and one that is not a number warn once a process, as in Node. */
+const warned = { negative: false, nan: false };
 /**
- * A timer's delay, as Node's: one that is not a number of ms from 1 to TIMEOUT_MAX is 1 ms; past
- * TIMEOUT_MAX (Infinity too), with a TimeoutOverflowWarning (not a timer that never fires).
+ * A timer's delay, as Node's: one that is not a number of ms from 1 to TIMEOUT_MAX is 1 ms, with a
+ * warning: past TIMEOUT_MAX (Infinity too) a TimeoutOverflowWarning each time (not a timer that never
+ * fires), a negative one or NaN once. No delay (undefined) is 1 ms without one.
  */
 function timerDelay(ms: unknown): number {
-  const after = Number(ms);
+  const after = ms === undefined ? 1 : Number(ms);
   if (after >= 1 && after <= TIMEOUT_MAX) return after;
-  if (after > TIMEOUT_MAX) overflowWarning?.(`${after} does not fit into a 32-bit signed integer.\nTimeout duration was set to 1.`);
+  const tail = '\nTimeout duration was set to 1.';
+  if (after > TIMEOUT_MAX) timerWarning?.(`${after} does not fit into a 32-bit signed integer.${tail}`, 'TimeoutOverflowWarning');
+  else if (after < 0 && !warned.negative) {
+    warned.negative = true;
+    timerWarning?.(`${after} is a negative number.${tail}`, 'TimeoutNegativeWarning');
+  } else if (Number.isNaN(after) && !warned.nan) {
+    warned.nan = true;
+    timerWarning?.(`${after} is not a number.${tail}`, 'TimeoutNaNWarning');
+  }
   return 1;
 }
 /** The process exited: nothing it scheduled runs any more (see stopTimers). */
@@ -513,8 +525,10 @@ export const timersPromises = {
       return () => timers.clearImmediate(imm);
     }),
   async *setInterval(ms?: number, value?: unknown) {
+    // One interval, as Node's: one TimeoutOverflowWarning, not one a tick.
+    const delay = timerDelay(ms);
     for (;;) {
-      await new Promise((r) => timers.setTimeout(r, ms));
+      await new Promise((r) => timers.setTimeout(r, delay));
       yield value;
     }
   },
@@ -551,14 +565,12 @@ function stdinStream(input?: Uint8Array): Readable {
 
 /** Marks the structuredClone that clones process.env (see createProcess). */
 const CLONES_ENV = Symbol('sandburg.clonesEnv');
-/** Each environment made by envObject, to the plain object it wraps (see withPlainEnv). */
-const envTargets = new WeakMap<object, Record<string, string>>();
 
 /**
  * An environment that keeps strings, as Node's process.env: a value set is made a string (1 is '1',
  * undefined 'undefined'), and only a plain data property can be defined. Reads are not trapped (apps
  * read process.env on hot paths), and it spreads as the plain object it wraps (child processes and
- * threads get a copy). A Proxy cannot be cloned: what posts or clones a value goes through withPlainEnv.
+ * threads get a copy). A Proxy cannot be cloned: what posts or clones a value goes through cloningEnv.
  */
 export function envObject(target: Record<string, string>): Record<string, string> {
   const env = new Proxy(target, {
@@ -578,50 +590,6 @@ export function envObject(target: Record<string, string>): Record<string, string
   });
   envTargets.set(env, target);
   return env;
-}
-
-/**
- * `value` with each environment in it (process.env, which structured cloning refuses: it is a Proxy)
- * as the plain object it wraps: arrays, plain objects, Maps and Sets on the way to one are copied,
- * the rest kept. As in Node, where process.env is cloned as a plain object.
- */
-export function withPlainEnv<T>(value: T, seen = new Map<object, unknown>()): T {
-  if (typeof value !== 'object' || value === null) return value;
-  const target = envTargets.get(value);
-  if (target) return target as T;
-  if (seen.has(value)) return seen.get(value) as T;
-  seen.set(value, value);
-  let copy: unknown = value;
-  if (Array.isArray(value)) {
-    value.forEach((v, i) => {
-      const plain = withPlainEnv(v, seen);
-      if (plain !== v) (copy === value ? (copy = value.slice()) : copy as unknown[])[i] = plain;
-    });
-  } else if (value instanceof Map) {
-    const entries = [...value].map(([k, v]) => [withPlainEnv(k, seen), withPlainEnv(v, seen)] as const);
-    if (entries.some(([k, v], i) => k !== [...value.keys()][i] || v !== value.get(k))) copy = new Map(entries);
-  } else if (value instanceof Set) {
-    const items = [...value].map((v) => withPlainEnv(v, seen));
-    if (items.some((v) => !value.has(v))) copy = new Set(items);
-  } else if (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null) {
-    for (const [k, v] of Object.entries(value)) {
-      const plain = withPlainEnv(v, seen);
-      if (plain !== v) (copy === value ? (copy = { ...value } as Record<string, unknown>) : (copy as Record<string, unknown>))[k] = plain;
-    }
-  }
-  seen.set(value, copy);
-  return copy as T;
-}
-
-/** Posts or clones `value`; one that cannot be cloned for an environment in it, again with the plain objects (see withPlainEnv). */
-export function cloningEnv<T, R>(value: T, clone: (v: T) => R): R {
-  try {
-    return clone(value);
-  } catch (e) {
-    const plain = withPlainEnv(value);
-    if ((e as Error)?.name !== 'DataCloneError' || plain === value) throw e;
-    return clone(plain);
-  }
 }
 
 export function createProcess(opts: ProcessOptions) {
@@ -661,7 +629,7 @@ export function createProcess(opts: ProcessOptions) {
   };
   const memoryUsage = Object.assign(memory, { rss: () => memory().rss });
 
-  overflowWarning = (message) => (proc.emitWarning as (w: string, type: string) => void)(message, 'TimeoutOverflowWarning');
+  timerWarning = (message, type) => (proc.emitWarning as (w: string, type: string) => void)(message, type);
   // structuredClone(process.env) clones it as a plain object, as Node's does.
   const nativeClone = globalThis.structuredClone as typeof structuredClone & { [CLONES_ENV]?: true };
   if (!nativeClone[CLONES_ENV]) {

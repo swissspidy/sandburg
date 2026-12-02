@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchesGlob } from '../../src/node-runtime/builtins/glob.ts';
+import { Minimatch } from 'minimatch';
+import { globMatcher } from '../../src/node-runtime/builtins/glob.ts';
 
-/** [path, pattern, what Node 22's path.matchesGlob says] on Linux. */
+const matchesGlob = globMatcher(() => Minimatch);
+
+/** [path, pattern, what Node 24's path.matchesGlob says] on Linux. */
 const CASES: [string, string, boolean][] = [
   ['/a/b/c.js', '/a/**/*.js', true],
   ['a/b.ts', '*.ts', false],
@@ -81,6 +84,21 @@ const CASES: [string, string, boolean][] = [
   ['a/b', '*/b', true],
   ['a//b', 'a/*/b', false],
   ['a//b', 'a/b', true],
+  // minimatch's own corners (optimizationLevel 2), which a matcher of our own got wrong.
+  ['src/./index.js', 'src/*.js', true],
+  ['', '!(a)', true],
+  ['', '!()', false],
+  ['.env', '@(.env|config)', true],
+  ['\nfile', '*', true],
+  ['x', '@([)]', false],
+  [')', '@([)])', true],
+  ['foo.js', '!(foo).js', false],
+  ['bar.js', '!(foo).js', true],
+  ['5', '[[:digit:]]', true],
+  ['a', '[z-a]', false],
+  ['{xa', '{x{a,b}', true],
+  ['${a,b}', '${a,b}', true],
+  ['$a', '${a,b}', false],
 ];
 
 test('path.matchesGlob as Node has it: braces, extglobs, globstars, dot names, backslashes as separators, literal ! and #', () => {
