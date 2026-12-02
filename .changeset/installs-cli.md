@@ -1,0 +1,5 @@
+---
+'sandburg': patch
+---
+
+A project with `client/` and `server/` packages installs faster: the root's install and theirs run together instead of one after another (a Vite and React client with an Express server: ~2.45 s to ~2.2 s with a warm npm cache), and up to three such resolutions share npm's in-process resolver instead of starting the npm CLI. A `file:` dependency of a `client/` or `server/` package on another directory of the project (`"shared": "file:../shared"`) is linked as npm links it, with that package's dependencies in its own `node_modules`, instead of being refused as pointing outside the project. A Next.js app with a package-lock.json gets SWC's WebAssembly build at the version of `next` the lockfile locks, not the newest version that `next`'s range allows. On the command line, `--parallel` (and `serve --port`) take digits only (`--parallel 4abc` is now a usage error rather than 4), and an extra argument (`sandburg snapshot app extra`) is a usage error (exit code 64) instead of being ignored.

@@ -73,6 +73,8 @@ test('its command line: usage errors exit 64, a project that does not load exits
   assert.equal(await serveMain([]), 64);
   assert.equal(await serveMain(['a', 'b']), 64);
   assert.equal(await serveMain(['p', '--port', 'x']), 64);
+  // Digits only.
+  for (const port of ['', '0x50', '80abc', '1e3']) assert.equal(await serveMain(['p', '--port', port]), 64);
   assert.equal(await serveMain(['p', '--bogus']), 64);
   assert.equal(await serveMain([join(tempDir('sandburg-serve-'), 'missing')]), 2);
   assert.match(errors.at(-1)!, /^error: /);

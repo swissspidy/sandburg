@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { frontendProxy } from './scripts.ts';
-import { browserInstall, devScript, isSimple, linkedBin, packageDirs, nestedInstall, pinnedNote, rootInstall, startCommand, staticInstall, subProject, workspaceInfo } from './plan.ts';
+import { browserInstall, devScript, installParts, isSimple, linkedBin, pinnedNote, rootInstall, startCommand, staticInstall, workspaceInfo } from './plan.ts';
 import { planOf } from './local-packages.ts';
 import { UnsupportedDependencyError, unsupportedDependency } from './spec-guard.ts';
 import { withGitPackages } from './git-packages.ts';
@@ -22,7 +22,7 @@ import type { AdapterDescriptor, HostInstallOptions, HostRequest, HostResponse, 
 import { parsePackageJson } from '../../framework.ts';
 import { offlineInstall } from './npm-cli.ts';
 import { compiled, compileForRuntime, projectHasTopLevelAwait, storeCompiles, warmCompiler, type CompileKind } from './compile.ts';
-import { TRANSFORM_VERSION, tmpSuffix } from './install.ts';
+import { TRANSFORM_VERSION, tmpSuffix, type InstallInfo } from './install.ts';
 import { NATIVE_TRANSFORM_PATH, nativeTransform } from './native-transform.ts';
 import { diskCompileStore, sweepCompiles, sweepDevCaches, sweepOtherVersions } from './compile-store.ts';
 import type { HostInstall } from './browser.ts';
@@ -291,17 +291,16 @@ async function hostInstall(project: Project, log: (line: string) => void, option
   void bundleNodeRuntime().catch(() => {});
   for (const name of Object.keys(RUNTIME_LIBS) as RuntimeLib[]) void bundleRuntimeLib(name).catch(() => {});
   const root = rootInstall(project, plan);
-  const info = await installer.install(root, extraDependencies(root), log);
-  const parts = [{ dir: '', key: info.key }];
-  // A local package's dependencies in other versions than the root's, in its own node_modules.
-  for (const { dir, dependencies, lockfile } of plan.nested) parts.push({ dir, key: (await installer.install({ ...project, ...nestedInstall(dependencies, lockfile) }, {}, log)).key });
-  // client/, server/ …: packages of their own that the dev script starts (or that the app imports from).
-  for (const dir of packageDirs(project, plan.local)) {
-    const sub = subProject(project, dir);
-    const deps = sub.packageJson ? { ...sub.packageJson.dependencies, ...sub.packageJson.devDependencies } : {};
-    if (!Object.keys(deps).length) continue;
-    parts.push({ dir, key: (await installer.install(sub, {}, log)).key });
-  }
+  // A local package's dependencies in other versions than the root's, and client/, server/ …:
+  // packages of their own that the dev script starts (or that the app imports from), in their own
+  // node_modules. Each is an install of its own (its key, its directory), so they run together (the
+  // installer shares what they have in common); all settle before a failure is reported.
+  const others = installParts(project, plan);
+  const installs = await Promise.allSettled([installer.install(root, extraDependencies(root), log), ...others.parts.map((p) => installer.install(p.install, {}, log))]);
+  const failed = installs.find((i) => i.status === 'rejected');
+  if (failed) throw failed.reason;
+  const [info, ...rest] = installs.map((i) => (i as PromiseFulfilledResult<InstallInfo>).value);
+  const parts = [{ dir: '', key: info.key }, ...others.parts.map((p, i) => ({ dir: p.dir, key: rest[i].key }))];
   const key = parts.length > 1 ? installer.combine(parts) : info.key;
   let start: HostInstall['start'] = null;
   if (project.framework !== 'next') {
@@ -385,7 +384,7 @@ async function hostInstall(project: Project, log: (line: string) => void, option
     filesBundle,
     compileCache: compiles,
     preload: await preloadUrl(key, entry),
-    ...workspaceInfo(plan),
+    ...workspaceInfo({ ...plan, links: others.links }),
   };
 }
 
@@ -409,12 +408,7 @@ export const node: AdapterDescriptor = {
     // The client/ and server/ packages installed as projects of their own too.
     if (project.framework !== 'static') {
       try {
-        const plan = planOf(project);
-        for (const dir of packageDirs(project, plan.local)) {
-          // A client/ or server/ package is installed on its own, as npm installs it: its git dependencies are not fetched.
-          const sub = planOf(subProject(project, dir)).git[0];
-          if (sub) throw unsupportedDependency(sub.name, sub.spec, `a dependency of ${dir}/, a package installed on its own; git dependencies are fetched for the project's root, its workspaces and its local packages`);
-        }
+        installParts(project, planOf(project));
       } catch (e) {
         if (e instanceof UnsupportedDependencyError) return { verdict: 'unsupported', reason: e.message };
       }

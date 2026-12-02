@@ -35,6 +35,14 @@ const WORKER_TAG = 'sandburg-npm-resolver';
 const NON_REGISTRY_MARK = 'sandburg-non-registry-dependency';
 /** Packuments read ahead at once (most of the wait is the registry's, for stale cache entries). */
 const READ_AHEAD = 4;
+/**
+ * Resolutions that are not small run beside each other in the worker, up to this many (a project's
+ * root, client/ and server/ installs, which hostInstall runs together); more go to the CLI. An npm
+ * process costs more than the three take beside each other (with a warm cache: ~2.9 s for the three
+ * with two in the CLI, ~2.2 s all in the worker, ~2.45 s one after another); a batch's many still
+ * spread over processes.
+ */
+const LARGE_BESIDE = 3;
 /** The spec types pacote fetches from a registry's packuments. */
 const REGISTRY_SPECS = new Set(['version', 'range', 'tag']);
 
@@ -602,8 +610,8 @@ function npmRoot(): string | null {
 export class Resolver {
   private worker: Worker | null = null;
   private root: string | null | undefined;
-  /** A resolution that is not small is running. */
-  private large = false;
+  /** Resolutions running that are not small. */
+  private large = 0;
   private inflight = 0;
   private next = 0;
   private waiting = new Map<number, (answer: { error?: string; version?: string | null }) => void>();
@@ -626,13 +634,13 @@ export class Resolver {
    * Writes dir/package-lock.json for dir/package.json (and the lockfile it starts from), as
    * `npm install --package-lock-only <flags>` would (with --force: `force`). False: not done; run
    * the CLI. A `small` resolution (a side install of one or two packages) runs beside others; any
-   * other waits for none: while one runs, it is the CLI's.
+   * other waits for none: while LARGE_BESIDE run, it is the CLI's.
    */
   async resolve(dir: string, log: (line: string) => void, options: { force?: boolean; small?: boolean } = {}): Promise<boolean> {
-    if (this.large && !options.small) return false;
+    if (this.large >= LARGE_BESIDE && !options.small) return false;
     this.root ??= npmRoot();
     if (!this.root) return false;
-    if (!options.small) this.large = true;
+    if (!options.small) this.large++;
     try {
       const { error } = await this.ask({ dir, force: !!options.force });
       if (error === undefined) return true;
@@ -645,7 +653,7 @@ export class Resolver {
       log(`npm (in process): ${error.split('\n')[0]}; npm resolves again`);
       return false;
     } finally {
-      if (!options.small) this.large = false;
+      if (!options.small) this.large--;
     }
   }
 

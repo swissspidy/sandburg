@@ -143,7 +143,7 @@ async function command(argv: string[]): Promise<number> {
     return 64;
   }
   const { values, positionals } = parsed;
-  const [command, target] = positionals;
+  const [command, target, ...extra] = positionals;
   if (values.help || !command) {
     console.log(USAGE);
     return values.help ? 0 : 64;
@@ -154,6 +154,11 @@ async function command(argv: string[]): Promise<number> {
   }
   if (!target) {
     console.error(`${command}: missing argument\n\n${USAGE}`);
+    return 64;
+  }
+  // Each command takes one: another (a second project, an option's value without its option) is a mistake, not dropped.
+  if (extra.length) {
+    console.error(`${command}: unexpected argument ${JSON.stringify(extra[0])}\n\n${USAGE}`);
     return 64;
   }
   const options = sessionOptions(values, command);
@@ -169,9 +174,10 @@ async function command(argv: string[]): Promise<number> {
     console.error(`--runtime must be ${adapterNames.join(' or ')}`);
     return 64;
   }
-  const parallel = Number.parseInt(values.parallel, 10);
-  if (!Number.isInteger(parallel) || parallel < 1) {
-    console.error('--parallel must be a positive integer');
+  // Digits only: parseInt takes "4abc" (or "1e3") for 4 (or 1).
+  const parallel = /^\d+$/.test(values.parallel) ? Number(values.parallel) : NaN;
+  if (!Number.isSafeInteger(parallel) || parallel < 1) {
+    console.error(`--parallel must be a positive integer, not ${JSON.stringify(values.parallel)}`);
     return 64;
   }
   // What run and open name is loaded before the browser starts: a path that is not there fails here.
