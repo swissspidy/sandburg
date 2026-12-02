@@ -237,9 +237,10 @@ function missingAppTemplate(output: string[]): string | null {
 /**
  * load_template's error: the configured path relative to the project, as SvelteKit prints it (thrown,
  * so with "Error: " when its stack is logged). A file's path: any name with an extension (not only
- * .html), spaces included; not a message (a "[tag]", "name: …", quotes).
+ * .html), spaces included, or a path of folders without one (`src/template`); not a message (a
+ * "[tag]", "name: …", quotes, a bare word such as "the cache").
  */
-const TEMPLATE_MISSING = /^\s*(?:Error: )?((?:\.\.\/)*[\w@$~+-][^:"'<>|*?]*\.[\w-]+) does not exist$/;
+const TEMPLATE_MISSING = /^\s*(?:Error: )?((?:\.\.\/)*(?:[\w@$~+-][^:"'<>|*?]*\.[\w-]+|[\w@$~+-][^\s:"'<>|*?/]*(?:\/[^\s:"'<>|*?/]+)+)) does not exist$/;
 
 /** How the browser, esbuild, Vite and Node report an import that resolves to nothing. */
 const UNRESOLVED_IMPORT = /(?:Failed to resolve module specifier|Could not resolve|Failed to resolve import|Cannot find (?:module|package)) ["']([^"']+)["']/g;
@@ -342,7 +343,7 @@ function matchSignature(texts: string[]): string | null {
  */
 const FRAME_LOCATION = /(?:https?:\/\/[\w.-]{0,253}\.sandburg\.localhost(?::\d{1,5})?\/|webpack-internal:\/\/\/(?:\([^)\s]{0,200}\)\/)?\.\/|file:\/\/\/app\/|\(\/app\/)([^\s()]*)/g;
 /** What is not the project's own: the runtime's (/@fs/, /@id/, /__sandburg/), Next.js's, dependencies and build output. */
-const NOT_PROJECT = /^(?:@|__sandburg\/|_next\/)|(?:^|\/)(?:node_modules|\.next|\.nuxt|\.output|\.svelte-kit|\.angular|\.astro)\//;
+const NOT_PROJECT = /^(?:__virtual__\/\d{1,5}\/)?(?:@|__sandburg\/|_next\/)|(?:^|\/)(?:node_modules|\.next|\.nuxt|\.output|\.svelte-kit|\.angular|\.astro)\//;
 const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/;
 
 /**

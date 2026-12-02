@@ -501,7 +501,7 @@ test("a SvelteKit app without src/app.html is an app bug that says so, not an un
   const f = classify(input({ checks: [{ ...failedCheck, id: 'server-error', kind: 'console' }], runtimeOutput, declaredDependencies: ['@sveltejs/kit'] }));
   assert.deepEqual([f?.class, f?.rule, f?.message], ['app-bug', 'missing-app-template', 'src/app.html is missing: SvelteKit renders every page into it']);
   // A configured kit.files.appTemplate is named as SvelteKit prints it, whatever its extension, spaces included.
-  for (const template of ['src/shell.htm', 'src/page templates/app.html']) {
+  for (const template of ['src/shell.htm', 'src/page templates/app.html', 'src/template']) {
     const h = classify(input({ checks: [failedCheck], runtimeOutput: [`[runtime:stderr] ${template} does not exist`, runtimeOutput[1]], declaredDependencies: ['@sveltejs/kit'] }));
     assert.deepEqual([h?.rule, h?.message], ['missing-app-template', `${template} is missing: SvelteKit renders every page into it`]);
   }
@@ -568,6 +568,11 @@ test("a stack through a CDN's script is not the project's own; one the sandbox s
   }
   assert.equal(f('TypeError: x is undefined\n    at r (http://r-1-ref.sandburg.localhost:41234/src/main.js?t=1:5:12)'), 'app-error-before-ready');
   assert.notEqual(f('TypeError: x is undefined\n    at r (http://s-1.sandburg.localhost:39303/node_modules/.vite/deps/alpinejs.js:5:12)'), 'app-error-before-ready');
+  // The runtime's own modules behind the sandbox's /__virtual__/<port>/ prefix are not the project's either.
+  for (const path of ['@id/runtime.js', '@fs/app/node_modules/x/y.js', '@vite/client.js', '__sandburg/host.js']) {
+    assert.notEqual(f(`TypeError: x is undefined\n    at r (http://r-1.sandburg.localhost:39303/__virtual__/5173/${path}:5:12)`), 'app-error-before-ready', path);
+  }
+  assert.equal(f('TypeError: x is undefined\n    at App (http://r-1.sandburg.localhost:39303/__virtual__/5173/src/App.tsx:3:9)'), 'app-error-before-ready');
 });
 
 test("SvelteKit's missing template is the path on the line closest above the failed request, not another tool's", () => {
@@ -577,6 +582,7 @@ test("SvelteKit's missing template is the path on the line closest above the fai
   assert.deepEqual([g?.rule, g?.message], ['missing-app-template', 'src/app.html is missing: SvelteKit renders every page into it']);
   // A message, not a path, is no template.
   assert.notEqual(f(['[runtime:stderr] [vite] warning: the cache does not exist', server])?.rule, 'missing-app-template');
+  assert.notEqual(f(['[runtime:stderr] cache does not exist', server])?.rule, 'missing-app-template');
 });
 
 test("classifying cannot stall the host: the app's long texts take linear time", () => {
