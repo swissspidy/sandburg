@@ -2,7 +2,8 @@ import type { Checks } from '../../src/index.ts';
 
 export default {
   'API route answers': async ({ app, expect }) => {
-    await expect(app.getByRole('status')).toHaveText('Keep the streak going!');
+    // The app's own status line: next dev's indicator ("Compiling...") is a role=status too.
+    await expect(app.getByRole('main').getByRole('status')).toHaveText('Keep the streak going!');
   },
   'marking a habit done increments its streak': async ({ app, expect }) => {
     await app.getByRole('button', { name: 'Done today: Read' }).click();
