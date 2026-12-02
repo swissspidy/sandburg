@@ -204,6 +204,10 @@ export function createChildProcess(host: ChildProcessHost) {
       cmd.script = null;
       cmd.args = [];
     }
+    // `node --run x [-- args]`: the package's script, which the shell runs as npm run does, without its
+    // pre and post scripts, as node --run does. Not its stdin's program (a synchronous child has one).
+    const run = cmd.evalCode === null ? runScriptName(cmd.execArgv) : null;
+    if (run) return { ...common, kind: 'shell', script: ['npm', 'run', run, '--ignore-scripts', '--', ...(cmd.script ? [cmd.script, ...cmd.args] : [])].map(shellQuote).join(' ') };
     // `node` or `node -` runs what its stdin reads (process.argv[1]: `-`, or none).
     let script: string | null | undefined;
     if ((!cmd.script || cmd.script === '-') && cmd.evalCode === null && stdin !== undefined) {
@@ -211,10 +215,6 @@ export function createChildProcess(host: ChildProcessHost) {
       cmd.evalCode = stdin;
       cmd.script = null;
     }
-    // `node --run x [-- args]`: the package's script, which the shell runs as npm run does (with its pre
-    // and post scripts, which node --run skips).
-    const run = cmd.evalCode === null ? runScriptName(cmd.execArgv) : null;
-    if (run) return { ...common, kind: 'shell', script: ['npm', 'run', run, '--', ...(cmd.script ? [cmd.script, ...cmd.args] : [])].map(shellQuote).join(' ') };
     if (!cmd.script && cmd.evalCode === null) return { ...common, kind: 'fail', command: `${argv[0]} (without a script: the REPL)` };
 
     const execArgv = [...(forkIpc ? (options.execArgv ?? []) : []), ...cmd.execArgv];
@@ -590,10 +590,17 @@ export function createChildProcess(host: ChildProcessHost) {
       status = runNode(p.init);
     } else {
       pid = nextPid++;
-      runScript(p.script, p.cwd, p.env, {
+      runShell(p.script, p.cwd, p.env, (code) => {
+        status = code;
+      });
+    }
+    /** Runs a command line to its end in the shell, this thread blocked; its Node programs too (node --run's script in the shell again). */
+    function runShell(script: string, cwd: string, env: Record<string, string>, onExit: (code: number) => void) {
+      runScript(script, cwd, env, {
         node: (argv, o) => {
           const sub = plan(argv[0], argv.slice(1), { cwd: o.cwd, env: o.env }, false, stdinText);
-          o.onExit(sub.kind === 'node' ? (runNode(sub.init) ?? 143) : 127);
+          if (sub.kind === 'shell') runShell(sub.script, sub.cwd, sub.env, o.onExit);
+          else o.onExit(sub.kind === 'node' ? (runNode(sub.init) ?? 143) : 127);
           return { kill: () => {} };
         },
         readFile: (path) => {
@@ -607,9 +614,7 @@ export function createChildProcess(host: ChildProcessHost) {
         write: (fd, text) => {
           if (!write(fd, text) && !stopped) stopped = { overflow: true };
         },
-        onExit: (code) => {
-          status = code;
-        },
+        onExit,
         sync: {
           sleep: (ms) => {
             if (stopped) return;

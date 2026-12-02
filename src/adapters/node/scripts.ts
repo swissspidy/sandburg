@@ -117,6 +117,9 @@ export function expandScript(files: Files, dir: string, command: string, depth =
   if (depth > 8) return [];
   const leaves: Leaf[] = [];
   let cwd = dir;
+  // A variable a part sets on its own (`PORT=4123; node server.js`) is the shell's: it reaches the
+  // commands after it only if exported already, so they run through the shell, as sh runs them.
+  let assigned = false;
   // `a && b`, `a & b`, `a; b`: every part runs (sequentially or in the background).
   for (const raw of command.split(/\s*(?:&&|\|\||;|(?<!&)&(?!&))\s*/)) {
     const part = raw.trim();
@@ -138,9 +141,12 @@ export function expandScript(files: Files, dir: string, command: string, depth =
       at++;
       if (w !== 'exec') assignments();
     }
-    if (at === toks.length) continue;
+    if (at === toks.length) {
+      assigned ||= at > 0 && !/^(cross-env|env|exec)$/.test(toks[0].word);
+      continue;
+    }
     const words = toks.slice(at).map((t) => t.word);
-    const ctx = { env, shell: inherited.shell || unusual || needsShell(part) };
+    const ctx = { env, shell: inherited.shell || assigned || unusual || needsShell(part) };
     const recurse = (d: string, script: string) => expandScript(files, d, script, depth + 1, ctx);
     const [cmd, ...args] = words;
     if (cmd === 'cd' && args[0]) {
@@ -162,7 +168,7 @@ export function expandScript(files: Files, dir: string, command: string, depth =
     if (run) {
       const target = run.workspace !== undefined ? workspaceDir(files, cwd, run.workspace) : run.prefix ? joinDir(cwd, run.prefix) : cwd;
       const script = target === null ? undefined : readPackage(files, target)?.scripts[run.script];
-      if (script && target !== null) leaves.push(...recurse(target, script));
+      if (script && target !== null) leaves.push(...recurse(target, [script, ...run.args.map(quote)].join(' ')));
       continue;
     }
     if (cmd === 'concurrently') {
@@ -197,18 +203,20 @@ export function expandScript(files: Files, dir: string, command: string, depth =
 }
 
 function quote(word: string): string {
-  return /\s/.test(word) ? JSON.stringify(word) : word;
+  return word === '' || /\s/.test(word) ? JSON.stringify(word) : word;
 }
 
 /**
  * `npm run x`, `npm start`, `npm --prefix server run dev`, `yarn x`, `pnpm x`, `pnpm --dir server x`,
  * and in a workspace package: `npm run x -w web`, `pnpm --filter web x`, `yarn workspace web x`.
  */
-function npmRun(cmd: string, args: string[]): { script: string; prefix?: string; workspace?: string } | null {
+function npmRun(cmd: string, args: string[]): { script: string; args: string[]; prefix?: string; workspace?: string } | null {
   if (cmd !== 'npm' && cmd !== 'yarn' && cmd !== 'pnpm' && cmd !== 'bun') return null;
   let prefix: string | undefined;
   let workspace: string | undefined;
   const rest: string[] = [];
+  /** The script's arguments: what follows `--` (`npm run serve -- --port 4123`). */
+  let extra: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--prefix' || a === '-C' || a === '--dir' || a === '--cwd') prefix = args[++i];
@@ -217,13 +225,16 @@ function npmRun(cmd: string, args: string[]): { script: string; prefix?: string;
     else if ((cmd === 'npm' && a.startsWith('--workspace=')) || (cmd === 'pnpm' && a.startsWith('--filter='))) workspace = a.slice(a.indexOf('=') + 1);
     // Every workspace's script is not one script (shell.ts does not run it either).
     else if (/^(--workspaces|-ws|-r|--recursive)$/.test(a)) return null;
-    else if (a === '--') break;
+    else if (a === '--') {
+      extra = args.slice(i + 1);
+      break;
+    }
     else if (cmd === 'yarn' && a === 'workspace' && !rest.length && i + 1 < args.length) workspace = args[++i];
     else if (!a.startsWith('-')) rest.push(a);
   }
   if (!rest.length) return null;
-  if (rest[0] === 'run' || rest[0] === 'run-script') return rest[1] ? { script: rest[1], prefix, workspace } : null;
-  if (rest[0] === 'start' || rest[0] === 'dev' || cmd !== 'npm') return { script: rest[0], prefix, workspace };
+  if (rest[0] === 'run' || rest[0] === 'run-script') return rest[1] ? { script: rest[1], args: [...rest.slice(2), ...extra], prefix, workspace } : null;
+  if (rest[0] === 'start' || rest[0] === 'dev' || cmd !== 'npm') return { script: rest[0], args: [...rest.slice(1), ...extra], prefix, workspace };
   return null;
 }
 

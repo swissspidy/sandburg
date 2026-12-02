@@ -139,6 +139,11 @@ test('a direct start keeps the environment variables its scripts set, in a scrip
   assert.deepEqual(startOf({ dev: 'GREETING="hi there" MODE=a npm run serve', serve: 'MODE=b node server.js' }), direct({ GREETING: 'hi there', MODE: 'b' }));
   assert.deepEqual(startOf({ dev: 'PORT=4000 node server.js' }), direct({ PORT: '4000' }));
   assert.deepEqual(startOf({ dev: 'node server.js' }), { main: 'server.js', argv: [], command: 'node server.js', tsRunner: false });
+  // The script's arguments go with it (npm run x -- args), empty ones too.
+  assert.deepEqual(startOf({ dev: 'PORT=4000 npm run serve -- --port 4123', serve: 'node server.js' }), { ...direct({ PORT: '4000' }), argv: ['--port', '4123'], command: 'node server.js --port 4123' });
+  assert.deepEqual(startOf({ dev: 'node --run serve -- "" tail', serve: 'node server.js' }), { main: 'server.js', argv: ['', 'tail'], command: 'node server.js "" tail', tsRunner: false });
+  // A variable set on its own reaches node only if exported already: that is the shell's.
+  for (const dev of ['PORT=4123; node server.js', 'PORT=4123 && npm run serve']) assert.deepEqual(startOf({ dev, serve: 'node server.js' }), { shell: dev, command: dev, tsRunner: false }, dev);
 });
 
 test("a direct start keeps node's own options (the runtime takes --require, --import and --conditions from them), and the program's after its entry", () => {
