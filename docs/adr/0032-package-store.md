@@ -46,7 +46,14 @@ Astro apps, the same answers each time.
   difference, as before; the store shares the files on every platform. Installed in sequence, npm's
   start from a closest install (`cp -al`) had left empty directories and `.bin` links of the install
   it copied (angular-zone's `.bin/esbuild` pointed to esbuild-wasm, where npm alone links esbuild);
-  those are gone.
+  those are gone. A lent lockfile only ever gives another install registry packages under their
+  own names, from the host's configured registry, verified by integrity, at versions that
+  install's own ranges accept: only an install npm resolved itself, from no lockfile or pnpm/yarn
+  pins of the project and with no `npm:` alias in its tree, lends (its `.sandburg-complete` says
+  `lends`). A project's exact version pick is still lent (versions installs share stay the ones npm
+  picked for the first), but never its lockfile, pins or aliases: a lockfile may map an entry to any
+  registry tarball and an alias puts another package at a name, and either stays in that project's
+  own install (the store is keyed by integrity, so nothing it unpacks changes another's).
 - **Unpacking starts while npm resolves**: the packages of the lockfile an install starts from (the
   project's own, or the closest install's), and dependencies pinned to a version whose tarball npm's
   cache has (`"next": "16.4.2"`, found through npm's cache index by the tarball URL), on two threads.
