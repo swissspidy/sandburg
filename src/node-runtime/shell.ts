@@ -527,9 +527,17 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         if (!opts) return later(2, undefined, true);
         // export -p: what is exported, as sh prints it (one not set yet, by name alone).
         if (opts.flags.includes('p')) {
-          const names = [...new Set([...Object.keys(env), ...exported])].sort();
-          host.write(1, names.map((n) => (Object.hasOwn(env, n) ? `export ${n}='${env[n].replace(/'/g, `'"'"'`)}'\n` : `export ${n}\n`)).join(''));
+          // With the values NAME=value before it gave them (A=1 export -p).
+          const current = { ...env };
+          for (const [n, v] of Object.entries(assigned)) if (Object.hasOwn(env, n) || exported.has(n)) current[n] = v;
+          const names = [...new Set([...Object.keys(current), ...exported])].sort();
+          host.write(1, names.map((n) => (Object.hasOwn(current, n) ? `export ${n}='${current[n].replace(/'/g, `'"'"'`)}'\n` : `export ${n}\n`)).join(''));
           return later(0);
+        }
+        const bad = opts.rest.find((a) => !/^[A-Za-z_][A-Za-z0-9_]*(=|$)/.test(a));
+        if (bad !== undefined) {
+          host.write(2, `sh: export: ${bad.split('=')[0]}: bad variable name\n`);
+          return later(2, undefined, true);
         }
         // export A=1, or export A (with the value it has or will have); export -n A (bash's): no longer
         // exported, still set, even if it came in the environment.
@@ -758,19 +766,25 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       const own = subshell ? { ...scope } : scope;
       const ownExported = subshell ? new Set(exported) : exported;
       const ownUnset = subshell ? new Set(unset) : unset;
-      // NAME=value words before the command expand in turn, each with those before it (A=1 B=$A cmd).
+      const assign = (name: string, value: string) => (own[name] = vars[name] = value);
+      // NAME=value words before the command expand after its other words, as in dash, and in turn, each
+      // with those before it (A=1 B=$A cmd); a ${A:=x} in them sets A for the command alone if it is one
+      // of them (A= B=${A:=2} cmd), else in the shell.
+      let n = step.words.findIndex((w) => !(typeof w.parts[0] === 'string' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.parts[0])));
+      if (n < 0) n = step.words.length;
+      const rest = step.words.slice(n).map((w) => expand(w, vars, assign));
       const prefix = { ...vars };
-      const assign = (name: string, value: string) => (own[name] = vars[name] = prefix[name] = value);
-      let assigning = true;
-      const words = step.words
-        .map((w) => {
-          assigning &&= typeof w.parts[0] === 'string' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.parts[0]);
-          if (!assigning) return expand(w, vars, assign);
-          const text = expand(w, prefix, assign)!;
-          prefix[text.slice(0, text.indexOf('='))] = text.slice(text.indexOf('=') + 1);
-          return text;
-        })
-        .filter((w) => w !== null);
+      const temporary = new Set<string>();
+      for (const w of step.words.slice(0, n)) {
+        const text = expand(w, prefix, (name, value) => {
+          prefix[name] = value;
+          if (!temporary.has(name)) assign(name, value);
+        })!;
+        const name = text.slice(0, text.indexOf('='));
+        prefix[name] = text.slice(text.indexOf('=') + 1);
+        temporary.add(name);
+      }
+      const words = [...[...temporary].map((name) => `${name}=${prefix[name]}`), ...rest].filter((w) => w !== null);
       for (const r of step.redirects) {
         const target = expand(r.target, vars, assign) ?? '';
         // To another fd (2>&1) or /dev/null: the output all goes to the log anyway.

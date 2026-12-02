@@ -199,6 +199,14 @@ test('export -p prints what is exported as sh does; export -n un-exports; anothe
   const x = run('export -x A');
   assert.equal(await x.exit, 2);
   assert.deepEqual(x.err, ['sh: export: Illegal option -x\n']);
+  // With the values NAME=value before it gives them.
+  const a = run('export A=old; A=new export -p');
+  await a.exit;
+  assert.deepEqual(a.out, [`export A='new'\n`]);
+  // A name that is not one is an error that ends the script.
+  const bad = run('export 1a=value; node a.js');
+  assert.equal(await bad.exit, 2);
+  assert.deepEqual([bad.ran, bad.err], [[], ['sh: export: 1a: bad variable name\n']]);
 });
 
 test('env with no command prints the environment it would pass, and sets nothing in the shell', async () => {
@@ -214,6 +222,14 @@ test('NAME=value words before a command expand in turn, each with the ones befor
   // The command's own words with the shell's A, not the one set for it.
   assert.deepEqual([s.ran[0].env.A, s.ran[0].env.B, s.ran[0].argv[2]], ['1', '1', '0']);
   assert.equal(s.ran[1].argv[2], '1');
+  // After the command's words, as in dash: a ${A:=2} in them sets A for the command alone if it is one
+  // of them, else in the shell.
+  const d = run('A=old; A= B=${A:=2} node a.js "$A"; node b.js "$A"; B=${C:=3} node c.js "$C"; node d.js "$C"');
+  await d.exit;
+  assert.deepEqual(
+    d.ran.map((r) => [r.argv[2], r.env.A, r.env.B]),
+    [['old', '2', '2'], ['old', undefined, undefined], ['', undefined, '3'], ['3', undefined, undefined]],
+  );
 });
 
 test('unset removes a variable and its place in the environment, one that came in it too', async () => {
