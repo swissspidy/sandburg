@@ -114,7 +114,9 @@ test('a run that ends before its git dependencies are fetched stops waiting for 
   const sources = node.sources!;
   // A fetch that never finishes: only the run's signal ends the wait.
   node.sources = (_project, options) => new Promise((_, reject) => options.signal?.addEventListener('abort', () => reject(options.signal!.reason), { once: true }));
-  const own = new Session();
+  // No spare tab: one already loaded when the run starts would pass the load phase, and the run would
+  // wait for the fetch for the whole install timeout. The run's own tab is given 1 ms to load: it never does.
+  const own = new Session({ spareTab: false });
   try {
     await own.open();
     const project = projectFromFiles(
@@ -124,6 +126,8 @@ test('a run that ends before its git dependencies are fetched stops waiting for 
     // Its tab does not load in time: the run ends before mounting.
     const result = await own.run(project, { outDir, timeouts: { load: 1 }, infraRetries: 0 });
     assert.notEqual(result.status, 'passed', failures(result));
+    assert.notEqual(result.phases.find((p) => p.name === 'load')?.status, 'ok', failures(result));
+    assert.equal(result.phases.find((p) => p.name === 'mount')?.status, 'skipped', failures(result));
     const closing = Date.now();
     await own.close();
     assert.ok(Date.now() - closing < 20_000, 'close does not wait for the fetch');

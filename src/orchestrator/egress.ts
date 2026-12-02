@@ -279,8 +279,11 @@ export class EgressGateway {
   private async fetchCached(method: string, url: string, headers: Record<string, string>, allowed: OriginMatcher): Promise<{ response: CachedResponse; hit: boolean }> {
     const forwarded: Record<string, string> = {};
     for (const name of FORWARDED) if (headers[name]) forwarded[name] = headers[name];
+    // Every forwarded header is part of the key (and so of the in-flight one): the registry answers
+    // the installer's `accept` with the abbreviated package document and an app's fetch with the full one.
+    const accept = (forwarded.accept ?? '').toLowerCase().replace(/\s+/g, '');
     const key = createHash('sha256')
-      .update(`${method} ${url}\n${forwarded['user-agent'] ?? ''}`)
+      .update(`${method} ${url}\n${forwarded['user-agent'] ?? ''}\n${accept}`)
       .digest('hex');
     const path = join(this.options.cacheDir, key.slice(0, 2), key);
 

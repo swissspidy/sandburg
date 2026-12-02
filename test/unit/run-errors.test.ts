@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
-import { RunState, unwrap } from '../../src/orchestrator/run-state.ts';
+import type { BrowserContext, Frame } from 'playwright-core';
+import { MAX_DOCUMENTS, RunState, recordDocuments, unwrap } from '../../src/orchestrator/run-state.ts';
 import { AdapterError } from '../../src/host/types.ts';
 import { projectFromFiles } from '../../src/project.ts';
 
@@ -87,4 +89,39 @@ test("a server render error is the dev server's report on the page the run loads
   } finally {
     await rm(out, { recursive: true, force: true });
   }
+});
+
+test("past its cap a run still sees each live frame's latest document: an embed's reloads go first, then frames that are gone", () => {
+  const r = run();
+  const context = new EventEmitter();
+  recordDocuments(context as unknown as BrowserContext, r);
+  const frame = (detached = false) => ({ isDetached: () => detached }) as unknown as Frame;
+  const navigate = (f: Frame, url: string, status = 200) =>
+    context.emit('response', { request: () => ({ isNavigationRequest: () => true }), frame: () => f, url: () => url, status: () => status, headers: () => ({}) });
+  const app = frame();
+  const embed = frame();
+  const latest = (f: Frame) => r.documents.filter((d) => d.frame === f).at(-1)?.url;
+  // The app's cold start answers 500, then 200; an embed reloads without end; then the app's page answers 500.
+  navigate(app, '/cold', 500);
+  navigate(app, '/');
+  for (let i = 0; i < MAX_DOCUMENTS; i++) navigate(embed, `/embed?${i}`);
+  navigate(app, '/broken', 500);
+  assert.equal(r.documents.length, MAX_DOCUMENTS);
+  assert.deepEqual(r.documents.filter((d) => d.frame === app).map((d) => d.url), ['/cold', '/', '/broken']);
+  assert.equal(latest(embed), `/embed?${MAX_DOCUMENTS - 1}`);
+  // A document per frame: those of frames that are gone make room, and a live frame's never does.
+  r.documents.length = 0;
+  const gone = Array.from({ length: MAX_DOCUMENTS - 1 }, () => frame(true));
+  navigate(app, '/');
+  gone.forEach((f, i) => navigate(f, `/gone?${i}`));
+  const late = frame();
+  navigate(late, '/late');
+  assert.equal(latest(app), '/');
+  assert.equal(latest(late), '/late');
+  assert.equal(r.documents.length, MAX_DOCUMENTS);
+  const live = Array.from({ length: MAX_DOCUMENTS }, () => frame());
+  r.documents.length = 0;
+  live.forEach((f, i) => navigate(f, `/live?${i}`));
+  navigate(frame(), '/over');
+  assert.deepEqual(r.documents.map((d) => d.url), live.map((_, i) => `/live?${i}`));
 });

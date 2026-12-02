@@ -48,11 +48,28 @@ export function recordRequestFailures(context: BrowserContext, run: RunState): v
   });
 }
 
-/** The status of each document the app's frames load (a server-rendered error page is a 5xx), and when it came. */
+/** Documents a run keeps (recordDocuments). */
+export const MAX_DOCUMENTS = 200;
+
+/**
+ * The status of each document the app's frames load (a server-rendered error page is a 5xx), and when it
+ * came. Readers look at a frame's latest document: past MAX_DOCUMENTS, an earlier one of the frame with
+ * the most goes (an embed that reloads), else one of a frame that is gone, else the new one.
+ */
 export function recordDocuments(context: BrowserContext, run: RunState): void {
   context.on('response', (res) => {
     const req = res.request();
-    if (!req.isNavigationRequest() || run.documents.length >= 200) return;
+    if (!req.isNavigationRequest()) return;
+    if (run.documents.length >= MAX_DOCUMENTS) {
+      const counts = new Map<Frame, number>();
+      for (const d of run.documents) counts.set(d.frame, (counts.get(d.frame) ?? 0) + 1);
+      let busiest: Frame | null = null;
+      let most = 1;
+      for (const [frame, n] of counts) if (n > most) [busiest, most] = [frame, n];
+      const evict = busiest ? run.documents.findIndex((d) => d.frame === busiest) : run.documents.findIndex((d) => d.frame.isDetached());
+      if (evict < 0) return;
+      run.documents.splice(evict, 1);
+    }
     run.documents.push({ frame: res.frame(), url: res.url(), status: res.status(), csp: 'content-security-policy' in res.headers(), at: Date.now() });
   });
 }
