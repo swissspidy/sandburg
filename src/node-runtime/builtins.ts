@@ -21,6 +21,7 @@ import { createFs } from './builtins/fs.ts';
 import { http, https } from './builtins/http.ts';
 import { qsEscape, qsUnescape, unescapeBuffer } from './builtins/querystring.ts';
 import { punycode } from './builtins/punycode.ts';
+import { format, formatWithOptions, inspect, inspectBuffer, stripVTControlCharacters } from './builtins/inspect.ts';
 import { PROMISIFY_CUSTOM, received, timers, timersPromises } from './builtins/process.ts';
 import * as misc from './builtins/misc.ts';
 import { matchesGlob } from './builtins/glob.ts';
@@ -179,7 +180,16 @@ export function buildBuiltins() {
       close: () => new Promise<void>((res) => node.end(res)),
     });
 
+  // inspect and format are Node's (builtins/inspect.ts), and so console's output: the polyfill's
+  // printed Maps, Sets and typed arrays as {}, and errors without their stack.
+  // buf.inspect() is the same function, as in Node.
+  (Buffer.prototype as unknown as Record<PropertyKey, unknown>)[inspect.custom] = (Buffer.prototype as unknown as Record<PropertyKey, unknown>).inspect = inspectBuffer;
+  // The bundle renames the polyfill's class (Buffer15): its name is Node's, as inspect and libraries read it.
+  Object.defineProperty(Buffer, 'name', { value: 'Buffer' });
   const nodeUtil = Object.assign(Object.create(null), util, {
+    inspect,
+    format,
+    formatWithOptions,
     types: { ...(util as unknown as { types?: object }).types, isPromise: (v: unknown) => v instanceof Promise, isUint8Array: (v: unknown) => v instanceof Uint8Array, isAnyArrayBuffer: (v: unknown) => v instanceof ArrayBuffer, isArrayBufferView: ArrayBuffer.isView, isNativeError: (v: unknown) => v instanceof Error, isProxy: () => false, isExternal: () => false, isBoxedPrimitive: () => false, isModuleNamespaceObject: () => false,
       // A KeyObject is node:crypto's (looked up only for what says it is one: crypto's library loads with it).
       isKeyObject: (v: unknown) => {
@@ -192,7 +202,7 @@ export function buildBuiltins() {
     },
     TextEncoder,
     TextDecoder,
-    stripVTControlCharacters: (s: string) => s.replace(/\u001b\[[0-9;]*[A-Za-z]/g, ''),
+    stripVTControlCharacters,
     styleText: (_style: unknown, text: string) => text,
     isDeepStrictEqual: (a: unknown, b: unknown) => {
       try {
@@ -213,10 +223,8 @@ export function buildBuiltins() {
     },
     getCallSites: () => [],
     parseArgs,
-    formatWithOptions: (_options: unknown, ...args: unknown[]) => (util as unknown as { format(...a: unknown[]): string }).format(...args),
     debug: (util as unknown as { debuglog: unknown }).debuglog,
   });
-  nodeUtil.inspect.custom ??= Symbol.for('nodejs.util.inspect.custom');
   // util.promisify.custom is Node's registered symbol (the polyfill has one of its own, which no
   // library can name): a function's promise form under either is what promisify returns (setTimeout's,
   // fs.exists's, child_process.exec's: their callbacks are not (err, value)).

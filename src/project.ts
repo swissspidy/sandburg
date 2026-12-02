@@ -6,20 +6,26 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { isText, manifestOf, snapshotId, type SnapshotStore } from './store.ts';
 import type { FileTree, PackageJson, Project } from './types.ts';
-import { detectFramework } from './framework.ts';
+import { allOf, detectFramework, parsePackageJson } from './framework.ts';
 import { readZip, stripCommonRoot } from './zip.ts';
 import { isWorkspace, workspacePatterns } from './workspaces.ts';
 
 export { detectFramework };
 
-/** Never part of the app's sources, at any depth (installs, history, tools' caches and output). */
-const IGNORED_DIRS = new Set(['node_modules', '.git', '.sandburg', '.next', '.turbo', '.cache']);
-/** Build output: left out at the project's root only (`src/build/` and `packages/ui/dist/` may be source). */
-const IGNORED_ROOT_DIRS = new Set(['dist', 'build']);
+/**
+ * Never part of the app's sources, at any depth (installs, history, tools' caches and output): every
+ * framework's build directories (.next, .angular, .svelte-kit, …), which the run rebuilds and which
+ * change each local dev run, and other tools' caches.
+ */
+const IGNORED_DIRS = new Set(['node_modules', '.git', '.sandburg', ...allOf('buildDirs'), '.turbo', '.cache', '.parcel-cache', '.vercel', '.netlify']);
+/** Build output and test coverage: left out at the project's root only (`src/build/` and `packages/ui/dist/` may be source). */
+const IGNORED_ROOT_DIRS = new Set(['dist', 'build', 'coverage']);
 /** Whether a directory, `depth` directories below the project's root (0: at the root), is left out. */
 const ignoredDir = (name: string, depth: number) => IGNORED_DIRS.has(name) || (depth === 0 && IGNORED_ROOT_DIRS.has(name));
 /** Sandburg's own check files are not part of the app. */
 const IGNORED_FILES = /\.(spec|test)\.[cm]?[jt]sx?$/;
+/** The OS's folder metadata (Finder's, Explorer's), at any depth. */
+const JUNK_FILES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
 /** Loads a project from a directory, a .zip, a JSON file tree or "snapshot:<id>" (from `store`). */
@@ -43,7 +49,7 @@ export async function loadProject(path: string, store?: SnapshotStore): Promise<
     files = await readDirectory(abs);
     name = basename(abs);
   } else if (abs.endsWith('.json')) {
-    files = parseFileTree(JSON.parse(await readFile(abs, 'utf8')));
+    files = parseFileTree(JSON.parse((await readFile(abs, 'utf8')).replace(/^\uFEFF/, '')));
     name = basename(abs, '.json');
   } else if (abs.endsWith('.zip')) {
     files = filesFromZip(await readFile(abs));
@@ -80,7 +86,7 @@ async function workspaceManifest(dir: string): Promise<string[] | null> {
   }
   let pkg: PackageJson | null = null;
   try {
-    pkg = typeof files['package.json'] === 'string' ? (JSON.parse(files['package.json']) as PackageJson) : null;
+    pkg = typeof files['package.json'] === 'string' ? parsePackageJson(files['package.json']) : null;
   } catch {
     pkg = null;
   }
@@ -97,7 +103,8 @@ export function projectFromFiles(files: FileTree, meta: { name: string; path: st
   const pkgSource = files['package.json'];
   if (typeof pkgSource === 'string') {
     try {
-      packageJson = JSON.parse(pkgSource);
+      // Parsed as npm reads it (a byte order mark tolerated); the file itself is kept as it is.
+      packageJson = parsePackageJson(pkgSource);
     } catch {
       packageJson = null; // The adapter reports broken package.json as an app bug.
     }
@@ -115,14 +122,15 @@ export function projectFromFiles(files: FileTree, meta: { name: string; path: st
 /** A zip's entries as a file tree, with the same exclusions as a directory (node_modules, .git, check files, …). */
 function filesFromZip(buf: Buffer): FileTree {
   const files: FileTree = {};
-  // macOS "Compress" adds a __MACOSX/ sibling; drop it before looking for a common root folder.
-  const entries = readZip(buf).filter((e) => !e.path.startsWith('__MACOSX/'));
+  // macOS "Compress" adds a __MACOSX/ sibling, and a folder's .DS_Store can sit beside the app's
+  // folder: drop them before looking for a common root folder.
+  const entries = readZip(buf).filter((e) => !e.path.startsWith('__MACOSX/') && !JUNK_FILES.has(e.path.split('/').at(-1)!));
   for (const { path, data } of stripCommonRoot(entries)) {
     const clean = normalize(path);
     const parts = clean.split('/');
     if (parts.slice(0, -1).some((d, depth) => ignoredDir(d, depth) || d === '__MACOSX')) continue;
     const file = parts.at(-1)!;
-    if (IGNORED_FILES.test(file) || file === '.DS_Store') continue;
+    if (IGNORED_FILES.test(file)) continue;
     if (data.length > MAX_FILE_BYTES) throw new Error(`file too large: ${clean}`);
     files[clean] = isText(data) ? data.toString('utf8') : { base64: data.toString('base64') };
   }
@@ -149,7 +157,7 @@ async function readDirectory(root: string): Promise<FileTree> {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         if (!ignoredDir(entry.name, depth)) await walk(full, depth + 1);
-      } else if (entry.isFile() && !IGNORED_FILES.test(entry.name)) {
+      } else if (entry.isFile() && !IGNORED_FILES.test(entry.name) && !JUNK_FILES.has(entry.name)) {
         const buf = await readFile(full);
         if (buf.length > MAX_FILE_BYTES) throw new Error(`file too large: ${relative(root, full)}`);
         files[relative(root, full).split(sep).join('/')] = isText(buf) ? buf.toString('utf8') : { base64: buf.toString('base64') };
@@ -163,5 +171,9 @@ async function readDirectory(root: string): Promise<FileTree> {
 function normalize(path: string): string {
   const clean = path.replace(/\\/g, '/').replace(/^\.?\/+/, '');
   if (clean.split('/').includes('..')) throw new Error(`path escapes project root: ${path}`);
+  // A JSON tree's or zip's names: NUL or a line break reads as a separator to whatever lists paths,
+  // and a lone surrogate has no UTF-8 (it is written as U+FFFD, the same file as another's).
+  if (/[\0\n\r]/.test(clean)) throw new Error(`path has a NUL or a line break: ${JSON.stringify(path)}`);
+  if (!clean.isWellFormed()) throw new Error(`path is not well-formed Unicode: ${JSON.stringify(path)}`);
   return clean;
 }
