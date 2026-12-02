@@ -48,6 +48,12 @@ test('every site in a process of its own, and without the SwiftShader fallback f
   assert.ok(!options.args?.includes('--no-sandbox'));
 });
 
+test("WebRTC gets no UDP, under the switch's name in Chrome and in the headless shell (each ignores the other's)", () => {
+  const args = launchOptions({}).args ?? [];
+  assert.ok(args.includes('--webrtc-ip-handling-policy=disable_non_proxied_udp'));
+  assert.ok(args.includes('--force-webrtc-ip-handling-policy=disable_non_proxied_udp'));
+});
+
 test("a sandbox that cannot start fails the launch with the opt-out to use; other launch errors are left as they are", () => {
   // Playwright's message when Chromium reports no usable sandbox (its doRewriteStartupLog).
   const playwright = new Error("browserType.launch: Target page, context or browser has been closed\nBrowser logs:\nChromium sandboxing failed!\n================================\nTo avoid the sandboxing issue, do either of the following:");
