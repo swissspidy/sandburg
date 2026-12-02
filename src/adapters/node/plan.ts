@@ -106,22 +106,27 @@ export function rootInstall(project: Project, plan: InstallPlan): Project {
  */
 export function installParts(project: Project, plan: InstallPlan): { parts: { dir: string; install: Project }[]; links: Record<string, string> } {
   const parts: { dir: string; install: Project }[] = [];
-  // One install per directory: a package that two packages link has the same dependencies.
+  const dirs = packageDirs(project, plan.local);
+  // One install per directory: a package that two packages link has the same dependencies. One of
+  // the client/, server/ … packages keeps its own install (devDependencies, lockfile), whichever
+  // links it: its dependencies are a linked package's and more.
   const add = (dir: string, install: Project) => {
     if (!parts.some((p) => p.dir === dir)) parts.push({ dir, install });
   };
   for (const { dir, dependencies, lockfile } of plan.nested) add(dir, { ...project, ...nestedInstall(dependencies, lockfile) });
   let links = plan.links;
-  for (const dir of packageDirs(project, plan.local)) {
+  const linked: { dir: string; install: Project }[] = [];
+  for (const dir of dirs) {
     const sub = subProject(project, dir);
     const own = planOf(project, dir, sub.packageJson);
     // A client/ or server/ package is installed on its own, as npm installs it: its git dependencies are not fetched.
     if (own.git.length) throw unsupportedDependency(own.git[0].name, own.git[0].spec, `a dependency of ${dir}/, a package installed on its own; git dependencies are fetched for the project's root, its workspaces and its local packages`);
     const install = rootInstall(sub, own);
     if (Object.keys({ ...install.packageJson?.dependencies, ...install.packageJson?.devDependencies }).length) add(dir, install);
-    for (const n of own.nested) add(n.dir, { ...project, ...nestedInstall(n.dependencies, n.lockfile) });
+    for (const n of own.nested) if (!dirs.includes(n.dir)) linked.push({ dir: n.dir, install: { ...project, ...nestedInstall(n.dependencies, n.lockfile) } });
     links = { ...own.links, ...links };
   }
+  for (const l of linked) add(l.dir, l.install);
   return { parts, links };
 }
 

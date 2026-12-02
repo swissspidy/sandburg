@@ -210,6 +210,8 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
       const local = inside(dir, path);
       if (local === null) throw unsupportedDependency(name, spec, 'it points outside the project; only packages inside the project are linked');
       if (local === dir) throw unsupportedDependency(name, spec, 'a package cannot depend on its own directory');
+      // The root is the project, installed and served at '': not a package another one links.
+      if (local === '') throw unsupportedDependency(name, spec, "it points to the project's root; only packages in the project's directories are linked");
       if (!read(local)) throw new LocalPackageError(`${at}: ${name}@${spec}: no package.json at ${local || '.'}`);
       return local;
     }

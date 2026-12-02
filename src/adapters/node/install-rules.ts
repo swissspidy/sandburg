@@ -3,6 +3,7 @@
  * installer (install.ts, npm) and the browser's (browser-npm/install.ts). Browser-safe: data
  * and strings only.
  */
+import semver from 'semver';
 import type { Project } from '../../types.ts';
 
 /** Packages installed beside the project's own. */
@@ -10,8 +11,10 @@ export function extraDependencies(project: Pick<Project, 'packageJson' | 'files'
   const next = project.packageJson?.dependencies?.next ?? project.packageJson?.devDependencies?.next;
   if (typeof next !== 'string') return {};
   // SWC's official WebAssembly build replaces the native @next/swc-* binaries (omitted at install),
-  // at the version of next the install gets: the lockfile's, not the newest its range allows.
-  return { '@next/swc-wasm-nodejs': lockedVersion(project.files?.['package-lock.json'], 'next') ?? next };
+  // at the version of next the install gets: the lockfile's, not the newest its range allows (unless
+  // the lockfile is older than package.json: npm then installs a next of the range).
+  const locked = lockedVersion(project.files?.['package-lock.json'], 'next');
+  return { '@next/swc-wasm-nodejs': locked && semver.satisfies(locked, next, { loose: true }) ? locked : next };
 }
 
 /** The version a package-lock.json installs at the top for `name`, or null. */

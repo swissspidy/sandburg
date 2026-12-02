@@ -294,9 +294,10 @@ async function hostInstall(project: Project, log: (line: string) => void, option
   // A local package's dependencies in other versions than the root's, and client/, server/ …:
   // packages of their own that the dev script starts (or that the app imports from), in their own
   // node_modules. Each is an install of its own (its key, its directory), so they run together (the
-  // installer shares what they have in common); all settle before a failure is reported.
+  // installer shares what they have in common); all settle before a failure is reported. Their log
+  // lines, which interleave, name their directory.
   const others = installParts(project, plan);
-  const installs = await Promise.allSettled([installer.install(root, extraDependencies(root), log), ...others.parts.map((p) => installer.install(p.install, {}, log))]);
+  const installs = await Promise.allSettled([installer.install(root, extraDependencies(root), log), ...others.parts.map((p) => installer.install(p.install, {}, (line) => log(`${p.dir}/: ${line}`)))]);
   const failed = installs.find((i) => i.status === 'rejected');
   if (failed) throw failed.reason;
   const [info, ...rest] = installs.map((i) => (i as PromiseFulfilledResult<InstallInfo>).value);

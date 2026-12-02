@@ -40,7 +40,7 @@ const READ_AHEAD = 4;
  * root, client/ and server/ installs, which hostInstall runs together); more go to the CLI. An npm
  * process costs more than the three take beside each other (with a warm cache: ~2.9 s for the three
  * with two in the CLI, ~2.2 s all in the worker, ~2.45 s one after another); a batch's many still
- * spread over processes.
+ * spread over processes (eight projects' installs at once, 4 cores: ~6.3 s, against ~7.2 s with one).
  */
 const LARGE_BESIDE = 3;
 /** The spec types pacote fetches from a registry's packuments. */

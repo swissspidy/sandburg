@@ -472,6 +472,39 @@ test("a client/ or server/ package's file: packages resolve from it, anywhere in
   assert.match((node.probe(out) as { reason: string }).reason, /^x@file:\.\.\/\.\.\/out: .*points outside the project/);
 });
 
+test('a client/ or server/ package another one links keeps its own install, whatever the order of their directories', () => {
+  const server = { name: 'srv', scripts: { dev: 'tsx index.ts' }, dependencies: { ms: '^2.0.0' }, devDependencies: { tsx: '^4.0.0' } };
+  const lock = '{"lockfileVersion":3,"packages":{}}';
+  for (const [linker, linked] of [['client', 'server'], ['web', 'api'], ['api', 'web']]) {
+    const project = projectFromFiles(
+      {
+        'package.json': JSON.stringify({ scripts: { dev: 'node s.js' } }),
+        [`${linker}/package.json`]: JSON.stringify({ dependencies: { srv: `file:../${linked}`, react: '^18.0.0' } }),
+        [`${linked}/package.json`]: JSON.stringify(server),
+        [`${linked}/package-lock.json`]: lock,
+      },
+      { name: 'x', path: '/x' },
+    );
+    const plan = browserInstall(project);
+    const own = plan.browserInstall?.find((p) => p.dir === linked);
+    assert.deepEqual([own?.packageJson.dependencies, own?.packageJson.devDependencies, own?.lockfile], [server.dependencies, server.devDependencies, lock], `${linker} -> ${linked}`);
+    assert.equal(plan.browserInstall?.filter((p) => p.dir === linked).length, 1);
+    assert.equal(plan.links?.[`${linker}/node_modules/srv`], linked);
+  }
+});
+
+test("a dependency on the project's root is refused, from any package: the root is the project, not a package to link", () => {
+  const project = projectFromFiles(
+    {
+      'package.json': JSON.stringify({ name: 'r', scripts: { dev: 'node s.js' } }),
+      'client/package.json': JSON.stringify({ dependencies: { r: 'file:..', react: '^18.0.0' } }),
+    },
+    { name: 'x', path: '/x' },
+  );
+  assert.match((node.probe(project) as { reason: string }).reason, /^r@file:\.\.: .*points to the project's root/);
+  assert.match(message(() => plan({ '': { name: 'r', workspaces: ['packages/*'] }, 'packages/a': { name: 'a', dependencies: { r: 'file:../..' } } })), /points to the project's root/);
+});
+
 test("a client/ or server/ package's lockfile loses the entries of its file: packages, outside it too", () => {
   const lock = {
     lockfileVersion: 3,
