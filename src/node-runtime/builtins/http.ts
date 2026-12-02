@@ -8,7 +8,7 @@
 import { Buffer } from 'buffer';
 import { EventEmitter } from 'events';
 import { Duplex, Readable, Writable } from 'readable-stream';
-import { ExitError, onClosePhase, onPeerPhase, timers } from './process.ts';
+import { bindSocketPath, ExitError, onClosePhase, onPeerPhase, socketPaths, timers } from './process.ts';
 
 /** Node's http.STATUS_CODES (as of Node 24): ws, for one, answers with 426 Upgrade Required. */
 const STATUS_CODES: Record<number, string> = {
@@ -569,6 +569,7 @@ export class Server extends EventEmitter {
       this.ephemeral = !port;
     }
     servers.set(this.port, this);
+    if (typeof this.port === 'string') bindSocketPath(this, this.port);
     this.listening = true;
     queueMicrotask(() => {
       // The runtime learns of the server first, so it is reachable when the program is told; not of
@@ -596,6 +597,7 @@ export class Server extends EventEmitter {
       return this;
     }
     if (servers.get(this.port) === this) servers.delete(this.port);
+    socketPaths.delete(this);
     this.listening = false;
     timers.clearInterval(this.#checking);
     this.#checking = undefined;

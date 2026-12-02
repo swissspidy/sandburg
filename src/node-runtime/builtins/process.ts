@@ -12,6 +12,19 @@ import { norm } from '../vfs.ts';
 import { cloningEnv, envTargets } from '../env-clone.ts';
 
 
+/** The process's working directory (createProcess sets it), for socketPaths. */
+let processCwd = () => '/';
+/**
+ * The local sockets servers listen on (net and http), by server: each one's absolute path, resolved
+ * against the working directory when it began to listen, as the kernel binds it. fs's chmod and
+ * utimes find a socket there; the registries keep the path as given, which connections look up.
+ */
+export const socketPaths = new Map<object, string>();
+/** Notes a server's socket path (not an abstract \0name, which is no file). */
+export function bindSocketPath(server: object, path: string): void {
+  if (!path.startsWith('\0')) socketPaths.set(server, norm(path.startsWith('/') ? path : `${processCwd()}/${path}`));
+}
+
 export class ExitError extends Error {
   code: number;
   constructor(code: number) {
@@ -594,6 +607,7 @@ export function envObject(target: Record<string, string>): Record<string, string
 
 export function createProcess(opts: ProcessOptions) {
   let cwd = opts.cwd;
+  processCwd = () => cwd;
   let exiting = false;
   const t0 = performance.now();
   const proc = new EventEmitter() as EventEmitter & Record<string | symbol, unknown>;

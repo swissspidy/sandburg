@@ -265,7 +265,7 @@ test('a WAL-mode database written right before process.exit() is written back in
   assert.deepEqual(JSON.parse(out.stdout.trim().split('\n').pop()!), { err: null, names: ['ONE', 'two', 'three'], header: [2, 2], wal: 0 });
 });
 
-test("a WAL-mode database is written back whole, its -wal emptied, though the app's watcher of the file throws as it is written (#174)", async () => {
+test("a WAL-mode database is written back whole, its -wal emptied, though the app's watcher of the file throws once it is written (#174)", async () => {
   const files = walDatabases();
   const out = await h.run(
     {
@@ -285,9 +285,10 @@ test("a WAL-mode database is written back whole, its -wal emptied, though the ap
     },
     '/app/main.js',
   );
-  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
   const r = JSON.parse(out.stdout.trim().split('\n').pop()!);
-  assert.equal(r.thrown, 'the watcher throws');
+  // The watcher is called after the write, as Node's: what it throws is uncaught (once the files are printed), not close()'s.
+  assert.equal(r.thrown, null);
+  assert.match(out.fatal ?? '', /the watcher throws/);
   // The host's SQLite reads the pair as the next process would: everything, the -wal's old frames not replayed over it.
   const dir = mkdtempSync(join(tmpdir(), 'sandburg-wal-'));
   try {
