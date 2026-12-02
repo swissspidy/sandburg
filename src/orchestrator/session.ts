@@ -551,6 +551,8 @@ export class Session {
           recordRequestFailures(opened, run);
           recordDocuments(opened, run);
           await opened.addInitScript(PAGE_QUIET_SCRIPT);
+          // A held run opens its tab in this context once the deadline has passed: not a second one.
+          signal?.throwIfAborted();
           return opened.newPage();
         };
         // Before the app starts: a browser that gives WebRTC UDP fails the run (BrowserSetupError).

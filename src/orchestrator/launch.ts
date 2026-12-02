@@ -4,6 +4,7 @@
  * cannot start.
  */
 import { X509Certificate, createHash } from 'node:crypto';
+import { createSocket } from 'node:dgram';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Browser, LaunchOptions } from 'playwright-core';
@@ -123,46 +124,68 @@ const WEBRTC_IP_HANDLING = ['--webrtc-ip-handling-policy=disable_non_proxied_udp
 /**
  * Fails unless `browser` keeps WebRTC off UDP (WEBRTC_IP_HANDLING), so that a Chromium that knows
  * neither switch (a SANDBURG_CHROMIUM build, a renamed switch) runs no app rather than one that can
- * reach the network around the egress gateway. A peer connection with no ICE servers gathers its host
- * candidates, UDP ones, at once where UDP is allowed; under the policy it gathers none, and the check
- * ends when gathering is complete (~125 ms in the page, ~200 ms with its context: Chrome for Testing
- * 158 and its headless shell). Gathering that does not complete within `timeoutMs` fails the check too:
- * a session that cannot tell does not open, rather than hang.
+ * reach the network around the egress gateway. The check's peer connection has a STUN server of its
+ * own, a UDP socket on 127.0.0.1: where WebRTC may send UDP, it gathers a host candidate or sends that
+ * server a binding request, and either fails the check. Only a browser that sends nothing and gathers
+ * nothing passes, once gathering is complete (~200 ms with its context: Chrome for Testing 158). Not
+ * gathering host candidates is no evidence alone: under `default_public_interface_only` Chromium 158
+ * gathers none (without a STUN server it never completes), yet sends STUN over UDP. Gathering that does
+ * not complete within `timeoutMs` fails the check too: a session that cannot tell does not open, rather
+ * than hang.
  */
 export async function refuseWebRtcUdp(browser: Browser, executablePath = process.env.SANDBURG_CHROMIUM, timeoutMs = 5_000): Promise<void> {
-  const context = await browser.newContext();
+  const stun = createSocket('udp4');
+  const bound = new Promise<void>((resolve, reject) => {
+    stun.once('error', reject);
+    stun.bind(0, '127.0.0.1', resolve);
+  });
+  await bound.catch((err: unknown) => {
+    stun.close();
+    throw err;
+  });
+  stun.on('error', () => {});
+  const { port } = stun.address();
+  const sent = new Promise<string>((resolve) => stun.once('message', () => resolve(`it sent UDP to a STUN server on 127.0.0.1:${port}`)));
+  const context = await browser.newContext().catch((err: unknown) => {
+    stun.close();
+    throw err;
+  });
   try {
     const page = await context.newPage();
-    // A candidate it gathered (null: none, false: gathering did not complete in time).
-    const candidate = await page.evaluate(
-      (timeoutMs) =>
+    // What it did (null: nothing, false: gathering did not complete in time).
+    const gathered = page.evaluate(
+      ({ port, timeoutMs }) =>
         new Promise<string | null | false>((resolve) => {
-          const pc = new RTCPeerConnection();
+          const pc = new RTCPeerConnection({ iceServers: [{ urls: `stun:127.0.0.1:${port}` }] });
           const end = (found: string | null | false) => {
             clearTimeout(timer);
             pc.close();
             resolve(found);
           };
           const timer = setTimeout(() => end(false), timeoutMs);
-          pc.addEventListener('icecandidate', (e) => e.candidate?.candidate && e.candidate.type !== 'relay' && end(e.candidate.candidate));
+          pc.addEventListener('icecandidate', (e) => e.candidate?.candidate && e.candidate.type !== 'relay' && end(`it gathered "${e.candidate.candidate}"`));
           pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && end(null));
           pc.createDataChannel('check');
           void pc.createOffer().then((offer) => pc.setLocalDescription(offer));
         }),
-      timeoutMs,
+      { port, timeoutMs },
     );
-    if (candidate === null) return;
+    // Closing the context rejects a check the datagram has already decided.
+    gathered.catch(() => {});
+    const found = await Promise.race([gathered, sent]);
+    if (found === null) return;
     const named = executablePath ? ` ${executablePath} (SANDBURG_CHROMIUM or executablePath) is that browser: use Playwright's Chromium, or a build that knows one of the switches.` : '';
-    if (candidate === false) {
+    if (found === false) {
       throw new BrowserSetupError(
         `Chromium ${browser.version()} did not finish gathering WebRTC candidates within ${timeoutMs} ms, so Sandburg cannot tell whether it keeps WebRTC off UDP (${WEBRTC_IP_HANDLING.join(' and ')}), and runs no app in it.${named}`,
       );
     }
     throw new BrowserSetupError(
-      `Chromium ${browser.version()} gives WebRTC UDP despite ${WEBRTC_IP_HANDLING.join(' and ')} (it gathered "${candidate}"): an app could reach the network around the egress gateway, so Sandburg runs no app in it.${named}`,
+      `Chromium ${browser.version()} gives WebRTC UDP despite ${WEBRTC_IP_HANDLING.join(' and ')} (${found}): an app could reach the network around the egress gateway, so Sandburg runs no app in it.${named}`,
     );
   } finally {
     await context.close().catch(() => {});
+    stun.close();
   }
 }
 

@@ -13,7 +13,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer as createTcpServer, type Server } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { chromium, type Browser, type BrowserContext, type Frame, type LaunchOptions } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type Frame, type LaunchOptions, type Page } from 'playwright-core';
 import { BrowserSetupError, launchOptions, missingBrowser, refuseWebRtcUdp } from '../../src/orchestrator/launch.ts';
 import { EgressProxy } from '../../src/orchestrator/egress-proxy.ts';
 import { newEgressStats, originMatcher } from '../../src/orchestrator/egress.ts';
@@ -142,21 +142,34 @@ for (const [name, options] of browsers) {
   });
 }
 
-test('a Chromium that gives WebRTC UDP is refused, naming the browser', async (t) => {
-  // The session's launch without the switches: as a build that knows neither.
-  const browser = await launch(t, { ...session, args: session.args?.filter((a) => !a.includes('webrtc-ip-handling-policy')) });
-  if (!browser) return;
-  try {
-    await assert.rejects(refuseWebRtcUdp(browser, '/opt/my-chromium'), (err: Error) => {
-      assert.ok(err instanceof BrowserSetupError);
-      assert.match(err.message, /gives WebRTC UDP despite --webrtc-ip-handling-policy=disable_non_proxied_udp and --force-webrtc-ip-handling-policy=disable_non_proxied_udp \(it gathered "candidate:.* typ host/);
-      assert.match(err.message, /\/opt\/my-chromium \(SANDBURG_CHROMIUM or executablePath\)/);
-      return true;
-    });
-  } finally {
-    await browser.close();
-  }
-});
+// The session's launch without the switches (as a build that knows neither), or with another policy
+// in their place. default_public_interface_only gathers no host candidate (Chromium 158), yet sends
+// STUN over UDP: what it sends the check's own STUN server refuses it.
+const permissive: [string, RegExp][] = [
+  ['no policy', /\((it gathered "candidate:.* typ host|it sent UDP to a STUN server on 127\.0\.0\.1:\d+)/],
+  ['default', /\((it gathered "candidate:.* typ host|it sent UDP to a STUN server on 127\.0\.0\.1:\d+)/],
+  ['default_public_and_private_interfaces', /\((it gathered "candidate:.* typ host|it sent UDP to a STUN server on 127\.0\.0\.1:\d+)/],
+  ['default_public_interface_only', /\(it sent UDP to a STUN server on 127\.0\.0\.1:\d+\)/],
+];
+for (const [policy, evidence] of permissive) {
+  test(`a Chromium that gives WebRTC UDP (${policy}) is refused, naming the browser`, async (t) => {
+    const args = session.args?.filter((a) => !a.includes('webrtc-ip-handling-policy')) ?? [];
+    if (policy !== 'no policy') args.push(`--webrtc-ip-handling-policy=${policy}`, `--force-webrtc-ip-handling-policy=${policy}`);
+    const browser = await launch(t, { ...session, args });
+    if (!browser) return;
+    try {
+      await assert.rejects(refuseWebRtcUdp(browser, '/opt/my-chromium'), (err: Error) => {
+        assert.ok(err instanceof BrowserSetupError);
+        assert.match(err.message, /gives WebRTC UDP despite --webrtc-ip-handling-policy=disable_non_proxied_udp and --force-webrtc-ip-handling-policy=disable_non_proxied_udp/);
+        assert.match(err.message, evidence);
+        assert.match(err.message, /\/opt\/my-chromium \(SANDBURG_CHROMIUM or executablePath\)/);
+        return true;
+      });
+    } finally {
+      await browser.close();
+    }
+  });
+}
 
 /** A fake reference runtime whose start() serves `html` once `starting` lets it; `app` is its server. */
 function fakeRuntime(html: string, starting: Promise<void> = Promise.resolve()): NodeRuntime & { app: Server } {
@@ -258,6 +271,49 @@ test("a reference runtime that starts after its start phase timed out gets no br
     // The session's own (the code cache compiles axe-core in one while it opens) aside.
     const contexts = browser.contexts().filter((c) => !c.pages().some((p) => p.url().startsWith('http://code-cache.sandburg.invalid/')));
     assert.deepEqual(contexts.map((c) => c.pages().map((p) => p.url())), []);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a held run whose start phase times out while its context is being set up holds one tab, not two', async (t) => {
+  const dir = project();
+  const s = await openSession(t, dir);
+  if (!s) return;
+  try {
+    const runtime = fakeRuntime('<p>app</p>');
+    t.after(() => void runtime.app.close());
+    // The run's context (the one with its egress proxy) finishes its init script only once the held
+    // tab is open: after the start phase's deadline, while the start callback still awaits it.
+    const browser = (s as unknown as { browser: Browser }).browser;
+    const newContext = browser.newContext.bind(browser);
+    let held: Page | null = null;
+    const opened: string[] = [];
+    browser.newContext = async (options) => {
+      const context = await newContext(options);
+      if (!options?.proxy) return context;
+      const tabOpened = new Promise<Page>((resolve) => context.once('page', resolve));
+      const addInitScript = context.addInitScript.bind(context);
+      context.addInitScript = (async (script: string) => {
+        const added = await addInitScript(script);
+        held = await tabOpened;
+        return added;
+      }) as BrowserContext['addInitScript'];
+      const newPage = context.newPage.bind(context);
+      context.newPage = () => {
+        opened.push(new Error().stack?.split('\n')[2]?.trim() ?? '');
+        return newPage();
+      };
+      return context;
+    };
+    const running = s.run(dir, { nodeRuntime: () => runtime, infraRetries: 0, hold: true, timeouts: { start: 50 }, outDir: join(dir, '.out') });
+    while (!held) await new Promise((resolve) => setImmediate(resolve));
+    // The start callback's continuation, after the init script, runs in the microtasks before this.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(opened.length, 1, opened.join('; '));
+    await (held as Page).close();
+    const result = await running;
+    assert.equal(result.phases.find((p) => p.name === 'start')?.status, 'timeout');
   } finally {
     await s.close();
   }
