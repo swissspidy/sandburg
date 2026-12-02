@@ -207,7 +207,7 @@ async function upstreamProxy(answer: (s: Socket) => void) {
   };
 }
 
-test('a CONNECT the upstream proxy closes without answering gets a 502 and is recorded', async () => {
+test('a CONNECT the upstream proxy closes without answering gets a 502 and is recorded', { timeout: 10_000 }, async () => {
   const upstream = await upstreamProxy((s) => s.end());
   const stats = newEgressStats();
   const proxy = new EgressProxy(() => true, stats);
@@ -221,7 +221,7 @@ test('a CONNECT the upstream proxy closes without answering gets a 502 and is re
   }
 });
 
-test('a CONNECT the upstream proxy does not answer gets a 502 at the deadline and is recorded', async (t) => {
+test('a CONNECT the upstream proxy does not answer gets a 502 at the deadline and is recorded', { timeout: 10_000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const upstream = await upstreamProxy(() => {});
   const stats = newEgressStats();
@@ -241,7 +241,7 @@ test('a CONNECT the upstream proxy does not answer gets a 502 at the deadline an
   }
 });
 
-test('closing the proxy closes a connection upstream that waits for its answer', async () => {
+test('closing the proxy closes a connection upstream that waits for its answer', { timeout: 10_000 }, async () => {
   const upstream = await upstreamProxy(() => {});
   const stats = newEgressStats();
   const proxy = new EgressProxy(() => true, stats);
@@ -253,5 +253,23 @@ test('closing the proxy closes a connection upstream that waits for its answer',
     if (!waiting.closed) await new Promise((r) => waiting.once('close', r));
   } finally {
     upstream.restore();
+  }
+});
+
+test('a browser that hangs up while the upstream proxy has not answered closes the connection upstream, unrecorded', { timeout: 10_000 }, async () => {
+  const upstream = await upstreamProxy(() => {});
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    const browser = connect(proxy.port, '127.0.0.1', () => browser.write('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'));
+    browser.on('error', () => {});
+    const waiting = await upstream.connected;
+    browser.destroy();
+    if (!waiting.closed) await new Promise((r) => waiting.once('close', r));
+    assert.deepEqual(stats.failed, []);
+  } finally {
+    upstream.restore();
+    await proxy.close();
   }
 });

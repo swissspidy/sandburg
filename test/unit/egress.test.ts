@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { EgressGateway, PACKUMENT_MAX_AGE_MS, isFresh, originMatcher, type CachedResponse, type OriginMatcher } from '../../src/orchestrator/egress.ts';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { EgressGateway, PACKUMENT_MAX_AGE_MS, isFresh, originMatcher, writeCache, type CachedResponse, type OriginMatcher } from '../../src/orchestrator/egress.ts';
 import { tempDir } from './temp-dir.ts';
 
 test('origin allowlist supports exact and wildcard origins', () => {
@@ -65,4 +67,18 @@ test('answers for one URL with different Accept headers are cached and fetched a
   // The same Accept, spaced or cased otherwise, is the same entry.
   assert.deepEqual(await get('Application/VND.npm.install-v1+json;q=1.0,  application/json;q=0.8'), { kind: 'abbreviated', hit: true });
   assert.equal(upstream, 2);
+});
+
+test('a request without an Accept header has the cache key it had before Accept was in it: a restored cache still answers offline', async () => {
+  const cacheDir = tempDir('sandburg-egress-');
+  const url = 'https://registry.npmjs.org/react/-/react-19.0.0.tgz';
+  const key = createHash('sha256').update(`GET ${url}\nUA`).digest('hex');
+  await writeCache(join(cacheDir, key.slice(0, 2), key), url, { status: 200, headers: { 'content-type': 'application/octet-stream' }, body: Buffer.from('tarball') });
+  const gw = new EgressGateway({ cacheDir, offline: true });
+  const fetchCached = (gw as unknown as { fetchCached(m: string, u: string, h: Record<string, string>, a: OriginMatcher): Promise<{ response: CachedResponse; hit: boolean }> }).fetchCached.bind(gw);
+  const { response, hit } = await fetchCached('GET', url, { 'user-agent': 'UA' }, originMatcher(['https://registry.npmjs.org']));
+  assert.equal(hit, true);
+  assert.equal(response.body.toString(), 'tarball');
+  // With an Accept header, the entry is another one: offline, a miss.
+  await assert.rejects(fetchCached('GET', url, { 'user-agent': 'UA', accept: '*/*' }, originMatcher(['https://registry.npmjs.org'])), /offline mode/);
 });

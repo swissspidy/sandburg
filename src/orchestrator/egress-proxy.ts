@@ -89,10 +89,30 @@ export class EgressProxy {
       return;
     }
     policy.stats.tunneled = (policy.stats.tunneled ?? 0) + 1;
-    openUpstream(host, port, (upstream) => this.track(upstream))
+    // The browser hangs up while the connection upstream is still being made: it goes too. Its
+    // socket is read meanwhile to see that (what it sends before the answer goes upstream after).
+    let opening: Socket | null = null;
+    const early: Buffer[] = [head];
+    const keep = (chunk: Buffer) => early.push(chunk);
+    const hungUp = () => opening?.destroy();
+    const waited = () => {
+      socket.off('data', keep);
+      socket.off('end', hungUp);
+      socket.off('close', hungUp);
+      socket.pause();
+    };
+    socket.on('data', keep);
+    socket.once('end', hungUp);
+    socket.once('close', hungUp);
+    openUpstream(host, port, (upstream) => {
+      opening = upstream;
+      this.track(upstream);
+    })
       .then((upstream) => {
+        waited();
+        if (socket.destroyed || socket.readableEnded) return void upstream.destroy();
         socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-        if (head.length) upstream.write(head);
+        for (const chunk of early) if (chunk.length) upstream.write(chunk);
         upstream.pipe(socket);
         socket.pipe(upstream);
         const close = () => {
@@ -103,6 +123,8 @@ export class EgressProxy {
         socket.on('error', close);
       })
       .catch((err: Error) => {
+        waited();
+        if (socket.destroyed || socket.readableEnded) return void socket.destroy(); // the browser's own hang-up, not a failure
         record(policy.stats.failed, { url: origin, method: 'CONNECT', reason: err.message });
         socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
       });

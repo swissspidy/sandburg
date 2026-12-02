@@ -281,9 +281,10 @@ export class EgressGateway {
     for (const name of FORWARDED) if (headers[name]) forwarded[name] = headers[name];
     // Every forwarded header is part of the key (and so of the in-flight one): the registry answers
     // the installer's `accept` with the abbreviated package document and an app's fetch with the full one.
-    const accept = (forwarded.accept ?? '').toLowerCase().replace(/\s+/g, '');
+    // Without one, the key is what it was before `accept` was in it (a restored cache still answers).
+    const accept = forwarded.accept?.toLowerCase().replace(/\s+/g, '');
     const key = createHash('sha256')
-      .update(`${method} ${url}\n${forwarded['user-agent'] ?? ''}\n${accept}`)
+      .update(`${method} ${url}\n${forwarded['user-agent'] ?? ''}${accept ? `\n${accept}` : ''}`)
       .digest('hex');
     const path = join(this.options.cacheDir, key.slice(0, 2), key);
 

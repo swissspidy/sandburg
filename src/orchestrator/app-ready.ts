@@ -119,8 +119,8 @@ export async function failFastOnAppError(render: Promise<void>, run: RunState, l
     /** When each of the app's errors was first seen (looked for while a page's server error waits to be checked again too). */
     const firstSeen = new Map<object, number>();
     // The app's page: its frame's documents (not the host page's, nor those of frames the app embeds).
-    const pageDocuments = () => (frame ? run.documents.filter((d) => d.frame === frame) : run.documents.filter((d) => !d.url.includes('/__sandburg/')));
-    const pageDocument = () => pageDocuments().at(-1);
+    const pageDocuments = () => run.documents.filter((d) => !d.url.includes('/__sandburg/'));
+    const pageDocument = () => (frame ? (run.latestDocument(frame) ?? undefined) : pageDocuments().at(-1));
     const serverError = () => {
       const page = pageDocument();
       return page && page.status >= 500 && page.status !== 503 ? page : null;
@@ -142,7 +142,7 @@ export async function failFastOnAppError(render: Promise<void>, run: RunState, l
         // the app's own request to that URL failing (a POST from a server action, htmx or Turbo).
         const pageLoad = (c: ConsoleEntry) => {
           if (!c.url || !FAILED_LOAD_5XX.test(c.text)) return false;
-          const loads = pageDocuments().filter((d) => d.url === c.url && d.status >= 500).length;
+          const loads = frame ? run.serverErrorLoads(frame, c.url) : pageDocuments().filter((d) => d.url === c.url && d.status >= 500).length;
           // The page's own reports only (the host page's, for the same URL, are not about the app's frame).
           const upTo = run.console.slice(0, run.console.indexOf(c) + 1).filter((e) => e.source === 'app' && e.url === c.url && FAILED_LOAD_5XX.test(e.text)).length;
           return upTo <= loads;

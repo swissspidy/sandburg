@@ -620,7 +620,7 @@ export class Session {
             // The host page's frame for the app, there before the app loads into it.
             const frame = await appFrame(page);
             // A dev server that answers 503 while it builds (Nuxt's "Dev server is loading...") shows a loading page.
-            const loading = () => run.documents.filter((d) => d.frame === frame).at(-1)?.status === 503;
+            const loading = () => run.latestDocument(frame)?.status === 503;
             const loadingPage = async () => loading() || (await frame.evaluate(() => document.documentElement.outerHTML.includes('__NUXT_LOADING__')).catch(() => false));
             const rendered = () => host('rendered', options.readySelector ?? null) as Promise<boolean>;
             // Watched from the first load on: a dev server that never answers the page's request (Angular's,
@@ -765,7 +765,7 @@ async function runChecksPhase(
         appErrors: () => run.pageErrors.filter((e) => e.source === 'app'),
         appConsole: () => run.console.filter((c) => c.source === 'app'),
         network: () => ({ failed: run.network?.failed ?? [], blocked: run.network?.blocked ?? [] }),
-        appDocument: () => run.documents.filter((d) => d.frame === app).at(-1) ?? null,
+        appDocument: () => run.latestDocument(app),
         hostOrigin,
         appSettled,
         axeCode,

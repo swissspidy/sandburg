@@ -91,37 +91,34 @@ test("a server render error is the dev server's report on the page the run loads
   }
 });
 
-test("past its cap a run still sees each live frame's latest document: an embed's reloads go first, then frames that are gone", () => {
+test("past its history's cap a run still has each frame's latest document and counts every 5xx it loaded", () => {
   const r = run();
   const context = new EventEmitter();
   recordDocuments(context as unknown as BrowserContext, r);
-  const frame = (detached = false) => ({ isDetached: () => detached }) as unknown as Frame;
+  const frame = () => ({}) as unknown as Frame;
   const navigate = (f: Frame, url: string, status = 200) =>
     context.emit('response', { request: () => ({ isNavigationRequest: () => true }), frame: () => f, url: () => url, status: () => status, headers: () => ({}) });
+  // The app's cold start answers 500, then 200; 199 live popups load a document each; an embed reloads
+  // without end; then the app's page answers 500.
   const app = frame();
   const embed = frame();
-  const latest = (f: Frame) => r.documents.filter((d) => d.frame === f).at(-1)?.url;
-  // The app's cold start answers 500, then 200; an embed reloads without end; then the app's page answers 500.
-  navigate(app, '/cold', 500);
+  navigate(app, '/', 500);
   navigate(app, '/');
-  for (let i = 0; i < MAX_DOCUMENTS; i++) navigate(embed, `/embed?${i}`);
+  const popups = Array.from({ length: MAX_DOCUMENTS - 1 }, () => frame());
+  popups.forEach((f, i) => navigate(f, `/popup?${i}`));
   navigate(app, '/broken', 500);
+  assert.equal(r.latestDocument(app)?.url, '/broken');
+  for (let i = 0; i < 2 * MAX_DOCUMENTS; i++) navigate(embed, `/embed?${i}`);
+  navigate(app, '/', 500);
+  // The history keeps the latest MAX_DOCUMENTS of all frames.
   assert.equal(r.documents.length, MAX_DOCUMENTS);
-  assert.deepEqual(r.documents.filter((d) => d.frame === app).map((d) => d.url), ['/cold', '/', '/broken']);
-  assert.equal(latest(embed), `/embed?${MAX_DOCUMENTS - 1}`);
-  // A document per frame: those of frames that are gone make room, and a live frame's never does.
-  r.documents.length = 0;
-  const gone = Array.from({ length: MAX_DOCUMENTS - 1 }, () => frame(true));
-  navigate(app, '/');
-  gone.forEach((f, i) => navigate(f, `/gone?${i}`));
-  const late = frame();
-  navigate(late, '/late');
-  assert.equal(latest(app), '/');
-  assert.equal(latest(late), '/late');
-  assert.equal(r.documents.length, MAX_DOCUMENTS);
-  const live = Array.from({ length: MAX_DOCUMENTS }, () => frame());
-  r.documents.length = 0;
-  live.forEach((f, i) => navigate(f, `/live?${i}`));
-  navigate(frame(), '/over');
-  assert.deepEqual(r.documents.map((d) => d.url), live.map((_, i) => `/live?${i}`));
+  assert.equal(r.documents.at(-1)?.url, '/');
+  // Each frame's latest, and the 5xx loads of each URL, are kept whatever the history dropped.
+  assert.deepEqual([r.latestDocument(app)?.url, r.latestDocument(app)?.status], ['/', 500]);
+  assert.equal(r.latestDocument(popups[0])?.url, '/popup?0');
+  assert.equal(r.latestDocument(embed)?.url, `/embed?${2 * MAX_DOCUMENTS - 1}`);
+  assert.equal(r.latestDocument(frame()), null);
+  assert.equal(r.serverErrorLoads(app, '/'), 2);
+  assert.equal(r.serverErrorLoads(app, '/broken'), 1);
+  assert.equal(r.serverErrorLoads(embed, '/'), 0);
 });

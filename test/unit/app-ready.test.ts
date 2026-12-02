@@ -15,6 +15,13 @@ const runState = () => ({
   pageErrors: [] as Partial<PageError>[],
   documents: [] as { url: string; status: number; frame?: unknown; at?: number }[],
   sourceFindings: null as SourceFinding[] | null,
+  // As RunState's, from all of `documents` (a test's are few).
+  latestDocument(frame: unknown) {
+    return this.documents.filter((d) => d.frame === frame).at(-1) ?? null;
+  },
+  serverErrorLoads(frame: unknown, url: string) {
+    return this.documents.filter((d) => d.frame === frame && d.url === url && d.status >= 500).length;
+  },
 });
 const asRun = (run: ReturnType<typeof runState>) => run as unknown as RunState;
 
