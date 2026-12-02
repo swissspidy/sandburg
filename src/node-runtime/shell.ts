@@ -129,6 +129,11 @@ function tokenize(script: string): Token[] {
         while (j + 1 < script.length && script[j + 1] !== '\n') j++;
         continue;
       }
+      if (ch === '\\' && script[j + 1] === '\n') {
+        // A line continuation is removed: it neither starts nor ends a word.
+        j++;
+        continue;
+      }
       wordStart = /[\s;&|()]/.test(ch);
       if (ch === "'" || ch === '"') q = ch;
       else if (ch === '\\') j++;

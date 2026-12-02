@@ -431,6 +431,18 @@ test("a comment in a ( subshell ) is not its end: a ) in it is the comment's", a
   assert.deepEqual(s.argv(), ['a.js']);
 });
 
+test('in a ( subshell ), a comment after a line continuation is still a comment', async () => {
+  const s = run('(node a.js; \\\n# ) comment\nnode b.js)');
+  assert.equal(await s.exit, 0);
+  assert.deepEqual(
+    s.ran.map((r) => r.argv),
+    [
+      ['node', 'a.js'],
+      ['node', 'b.js'],
+    ],
+  );
+});
+
 test('in a ( subshell ), a # inside a word is literal, even after an escaped space or a quote', async () => {
   const s = run("(node a.js x\\ #) && (node b.js 'y'#)");
   assert.equal(await s.exit, 0);
