@@ -70,13 +70,9 @@ const STDERR = ['TypeError: bad', '    at x (/app/a.js:1:1) {', "  code: 'E_BAD'
 test('console and util.inspect print values as Node does: errors with their stack, collections, typed arrays, class names, format specifiers, line breaking', async () => {
   const out = await h.run({ 'print.cjs': readFileSync(new URL('./fixtures/inspect/print.cjs', import.meta.url), 'utf8') }, '/app/print.cjs');
   assert.equal(out.fatal, null, out.fatal ?? out.stderr);
-  const printed: [string, string[]][] = [];
-  for (const line of out.stdout.trimEnd().split('\n')) {
-    if (line.startsWith('== ')) printed.push([line.slice(3), []]);
-    else printed.at(-1)?.[1].push(line);
-  }
-  assert.deepEqual(printed, STDOUT);
-  assert.deepEqual(out.stderr.trimEnd().split('\n'), STDERR);
+  assert.equal(out.exit, 0);
+  assert.equal(out.stdout, STDOUT.map(([label, lines]) => [`== ${label}`, ...lines].join('\n')).join('\n') + '\n');
+  assert.equal(out.stderr, STDERR.join('\n') + '\n');
 });
 
 // Node reads a proxy's target without its traps and a Map's size without its getter; here they run,
@@ -100,10 +96,68 @@ test("inspect does not throw for what a value's traps or getters throw, and stop
         } catch (e) {
           console.log('custom threw', e.message);
         }
+        // An error whose name getter throws, thrown by a trap, is not taken for a stack overflow.
+        const unnamed = new Error('no name');
+        Object.defineProperty(unnamed, 'name', { get() { throw new Error('name'); } });
+        console.log(util.inspect(new Proxy({}, { get() { throw unnamed; } })));
       `,
     },
     '/app/main.js',
   );
   assert.equal(out.fatal, null, out.fatal ?? out.stderr);
-  assert.deepEqual(out.stdout.trimEnd().split('\n'), ['ThrowingMap(1) [Map] { 1 => 2 }', '{ proxy: <Revoked Proxy>, trap: <Inspection threw (trap)>, after: 1 }', 'true', 'custom threw from custom']);
+  assert.equal(out.exit, 0);
+  assert.deepEqual(out.stdout.trimEnd().split('\n'), ['ThrowingMap(1) [Map] { 1 => 2 }', '{ proxy: <Revoked Proxy>, trap: <Inspection threw (trap)>, after: 1 }', 'true', 'custom threw from custom', '<Inspection threw (no name)>']);
+});
+
+// What Node 24 prints for these (as fixtures/inspect/print.cjs, run under Node).
+test('inspect prints odd typed arrays, errors, proxies and long Buffers as Node does, and console.dir indents once', async () => {
+  const out = await h.run(
+    {
+      'main.js': `
+        const util = require('util');
+        console.log(util.inspect(Object.setPrototypeOf(new Uint8Array(2), null)));
+        const named = new Error('boom');
+        named.name = 42;
+        named.stack = 'Error: boom\\n    at x (/app/a.js:1:1)';
+        console.log(util.inspect(named));
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        console.log(util.format('%s|', proxy));
+        const unnamed = Buffer.from([1, 2]);
+        Object.defineProperty(unnamed, 'constructor', { value: undefined });
+        console.log(util.inspect(unnamed));
+        const long = Buffer.alloc(60, 7);
+        console.log(long.inspect() === util.inspect(long));
+        // Past every byte the engine would list (Node lists none of them).
+        const big = Buffer.alloc(2 ** 25);
+        big[Symbol('s')] = 1;
+        console.log(util.inspect(big).slice(-40));
+        console.log(util.inspect(new Uint8Array(2 ** 25)).split('\\n').slice(-2).join('|'));
+        console.group('g');
+        console.dir({ get a() { console.groupEnd(); return 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; }, b: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }, { getters: true });
+      `,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.equal(out.exit, 0);
+  assert.equal(
+    out.stdout,
+    [
+      '[Uint8Array(2): null prototype] [ 0, 0 ]',
+      'Error: boom',
+      '    at x (/app/a.js:1:1)',
+      '<Revoked Proxy>|',
+      '<Buffer 01 02>',
+      'true',
+      '0 ... 33554382 more bytes, Symbol(s): 1>',
+      '  ... 33554332 more items|]',
+      'g',
+      '{',
+      "  a: [Getter: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'],",
+      "  b: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'",
+      '}',
+      '',
+    ].join('\n'),
+  );
 });

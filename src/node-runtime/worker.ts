@@ -544,13 +544,15 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
   const counts = new Map<string, number>();
   const times = new Map<string, number>();
   let indent = '';
-  const emit = (stream: 'stdout' | 'stderr') => (...args: unknown[]) => write(stream, indent + nodeUtil.format(...args).replaceAll('\n', `\n${indent}`) + '\n');
+  // As Node's: the group's indent is read once the value is formatted (a getter may end the group).
+  const indented = (text: string) => indent + text.replaceAll('\n', `\n${indent}`) + '\n';
+  const emit = (stream: 'stdout' | 'stderr') => (...args: unknown[]) => write(stream, indented(nodeUtil.format(...args)));
   const nodeConsole = {
     log: emit('stdout'), info: emit('stdout'), debug: emit('stdout'),
     warn: emit('stderr'), error: emit('stderr'),
     trace: (...a: unknown[]) => emit('stderr')(`Trace: ${nodeUtil.format(...a)}\n${new Error().stack?.split('\n').slice(2).join('\n')}`),
     // As Node's: without the value's own [inspect.custom].
-    dir: (v: unknown, o?: object) => write('stdout', indent + nodeUtil.inspect(v, { customInspect: false, ...o }).replaceAll('\n', `\n${indent}`) + '\n'),
+    dir: (v: unknown, o?: object) => write('stdout', indented(nodeUtil.inspect(v, { customInspect: false, ...o }))),
     dirxml: emit('stdout'),
     table: (v: unknown) => emit('stdout')(v),
     // As Node's: a string first argument (a format string for the rest) follows "Assertion failed: ".

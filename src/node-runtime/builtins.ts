@@ -181,7 +181,8 @@ export function buildBuiltins() {
 
   // inspect and format are Node's (builtins/inspect.ts), and so console's output: the polyfill's
   // printed Maps, Sets and typed arrays as {}, and errors without their stack.
-  (Buffer.prototype as unknown as Record<symbol, unknown>)[inspect.custom] = inspectBuffer;
+  // buf.inspect() is the same function, as in Node.
+  (Buffer.prototype as unknown as Record<PropertyKey, unknown>)[inspect.custom] = (Buffer.prototype as unknown as Record<PropertyKey, unknown>).inspect = inspectBuffer;
   // The bundle renames the polyfill's class (Buffer15): its name is Node's, as inspect and libraries read it.
   Object.defineProperty(Buffer, 'name', { value: 'Buffer' });
   const nodeUtil = Object.assign(Object.create(null), util, {

@@ -152,6 +152,7 @@ const brand = (check: (v: any) => unknown) => (v: any) => {
 const getter = (proto: object, key: PropertyKey) => Object.getOwnPropertyDescriptor(proto, key)!.get!;
 const TypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayTag = uncurry(getter(TypedArrayPrototype, Symbol.toStringTag));
+const typedArrayLength = uncurry(getter(TypedArrayPrototype, 'length'));
 const nativeToString = uncurry(Object.prototype.toString);
 // Reads Symbol.toStringTag, whose getter may throw.
 const objectToString = (v: unknown): string => {
@@ -220,7 +221,12 @@ const [overflowName, overflowMessage] = (() => {
   return [];
 })();
 function isStackOverflowError(err: unknown): boolean {
-  return err instanceof Error && err.name === overflowName && err.message === overflowMessage;
+  try {
+    return err instanceof Error && err.name === overflowName && err.message === overflowMessage;
+  } catch {
+    // Its name or message cannot be read: not the engine's.
+    return false;
+  }
 }
 
 // What an [inspect.custom] threw: it goes on out of inspect, past the guards that catch what
@@ -505,6 +511,23 @@ function getOwnNonIndexProperties(value: any, showHidden: boolean): PropertyKey[
   return getKeys(value, showHidden).filter((key) => typeof key !== 'string' || !numberRegExp.test(key) || Number(key) > 2 ** 32 - 2);
 }
 
+// A typed array's own keys past its indices. Node's binding skips the indices; here every one is
+// listed first (and past some 2**24 the engine refuses to): past this length its names are read only
+// with showHidden, and only its symbols otherwise.
+const kMaxIndexScan = 2 ** 16;
+function getTypedArrayKeys(value: any, length: number, showHidden: boolean): PropertyKey[] {
+  if (length <= kMaxIndexScan) return getOwnNonIndexProperties(value, showHidden);
+  if (showHidden) {
+    try {
+      return getOwnNonIndexProperties(value, showHidden);
+    } catch {
+      // Too many properties to enumerate.
+    }
+  }
+  const symbols = Object.getOwnPropertySymbols(value);
+  return showHidden ? symbols : symbols.filter((key) => isEnumerable(value, key));
+}
+
 function getCtxStyle(value: any, constructor: string | null, tag: string) {
   let fallback = '';
   if (constructor === null) {
@@ -546,24 +569,25 @@ function inspectURLSearchParams(this: URLSearchParams, recurseTimes: number | nu
 /** Node's Buffer.prototype[inspect.custom]: `<Buffer 01 02 … n more bytes>`, and its own properties. */
 export function inspectBuffer(this: Uint8Array & { hexSlice?: unknown }, _recurseTimes: number, ctx: any): string {
   const max = 50;
-  const actualMax = Math.min(max, this.length);
-  const remaining = this.length - max;
+  const length = typedArrayLength(this);
+  const actualMax = Math.min(max, length);
+  const remaining = length - max;
   let str = '';
   for (let i = 0; i < actualMax; i++) str += (i ? ' ' : '') + this[i].toString(16).padStart(2, '0');
   if (remaining > 0) str += ` ... ${remaining} more byte${remaining > 1 ? 's' : ''}`;
   if (ctx) {
     let extras = false;
     const obj: Record<PropertyKey, unknown> = Object.create(null);
-    for (const key of getOwnNonIndexProperties(this, ctx.showHidden)) {
+    for (const key of getTypedArrayKeys(this, length, ctx.showHidden)) {
       extras = true;
       obj[key] = (this as unknown as Record<PropertyKey, unknown>)[key];
     }
     if (extras) {
-      if (this.length !== 0) str += ', ';
+      if (length !== 0) str += ', ';
       str += inspect(obj, { ...ctx, breakLength: Infinity, compact: true }).slice(27, -2);
     }
   }
-  return `<${this.constructor.name} ${str}>`;
+  return `<${(this.constructor as { name?: string } | undefined)?.name || 'Buffer'} ${str}>`;
 }
 
 function formatValue(ctx: Ctx, value: any, recurseTimes: number, typedArray?: boolean): string {
@@ -682,17 +706,17 @@ function formatRaw(ctx: Ctx, value: any, recurseTimes: number, typedArray?: bool
       if (size === 0 && keys.length === 0 && protoProps === undefined) return `${prefix}{}`;
       braces = [`${prefix}{`, '}'];
     } else if (isTypedArray(value)) {
-      keys = getOwnNonIndexProperties(value, ctx.showHidden);
+      const size = typedArrayLength(value);
+      keys = getTypedArrayKeys(value, size, ctx.showHidden);
       let bound = value;
       let fallback = '';
       if (constructor === null) {
         fallback = typedArrayTag(value);
         bound = new (globalThis as any)[fallback](value);
       }
-      const size = value.length;
       const prefix = getPrefix(constructor, tag, fallback, `(${size})`);
       braces = [`${prefix}[`, ']'];
-      if (value.length === 0 && keys.length === 0 && !ctx.showHidden) return `${braces[0]}]`;
+      if (size === 0 && keys.length === 0 && !ctx.showHidden) return `${braces[0]}]`;
       formatter = (c) => formatTypedArray(bound, size, c);
       extrasType = kArrayExtrasType;
       if (ctx.showHidden) {
@@ -964,7 +988,7 @@ function improveStack(stack: string, constructor: string | null, name: any, tag:
   // A stack trace may contain arbitrary data: only "regular errors" are changed.
   let len = name.length;
   if (typeof name !== 'string') stack = stack.replace(`${name}`, `${name} [${getPrefix(constructor, tag, 'Error').slice(0, -1)}]`);
-  if (constructor === null || (name.endsWith('Error') && stack.startsWith(name) && (stack.length === len || stack[len] === ':' || stack[len] === '\n'))) {
+  if (constructor === null || (String(name).endsWith('Error') && stack.startsWith(name) && (stack.length === len || stack[len] === ':' || stack[len] === '\n'))) {
     let fallback = 'Error';
     if (constructor === null) {
       const start = /^([A-Z][a-z_ A-Z0-9[\]()-]+)(?::|\n {4}at)/.exec(stack) || /^([a-z_A-Z0-9-]*Error)$/.exec(stack);
@@ -1409,6 +1433,15 @@ function hasBuiltInToString(value: any) {
   return descriptor !== undefined && typeof descriptor.value === 'function' && builtInObjects.has(descriptor.value.name);
 }
 
+// What cannot be read (a revoked proxy) is inspected, as Node counts proxies as built-in objects.
+function hasBuiltInToStringGuarded(value: any) {
+  try {
+    return hasBuiltInToString(value);
+  } catch {
+    return true;
+  }
+}
+
 const firstErrorLine = (error: Error) => error.message.split('\n', 1)[0];
 let CIRCULAR_ERROR_MESSAGE: string | undefined;
 function tryStringify(arg: unknown) {
@@ -1465,7 +1498,7 @@ function formatWithOptionsInternal(inspectOptions: any, args: unknown[]) {
               const tempArg = args[++a];
               if (typeof tempArg === 'number') tempStr = formatNumberNoColor(tempArg, inspectOptions);
               else if (typeof tempArg === 'bigint') tempStr = formatBigIntNoColor(tempArg, inspectOptions);
-              else if (typeof tempArg !== 'object' || tempArg === null || !hasBuiltInToString(tempArg)) tempStr = String(tempArg);
+              else if (typeof tempArg !== 'object' || tempArg === null || !hasBuiltInToStringGuarded(tempArg)) tempStr = String(tempArg);
               else tempStr = inspect(tempArg, { ...inspectOptions, compact: 3, colors: false, depth: 0 });
               break;
             }
