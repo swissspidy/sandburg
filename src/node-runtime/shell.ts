@@ -447,9 +447,12 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
     return host.readFile(`${path}/package.json`) !== null ? path : null;
   };
 
-  /** A builtin's options (`-p`, `-vf`, up to `--`) among `allowed`, and its other words; null for another, as sh says. */
-  const options = (name: string, args: string[], allowed: string): { flags: Set<string>; rest: string[] } | null => {
-    const flags = new Set<string>();
+  /**
+   * A builtin's options (`-p`, `-vf`, up to `--`) among `allowed`, in order, and its other words; null
+   * for another, as sh says.
+   */
+  const options = (name: string, args: string[], allowed: string): { flags: string[]; rest: string[] } | null => {
+    const flags: string[] = [];
     let k = 0;
     for (; k < args.length && /^-./.test(args[k]); k++) {
       if (args[k] === '--') {
@@ -461,7 +464,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
           host.write(2, `sh: ${name}: Illegal option -${c}\n`);
           return null;
         }
-        flags.add(c);
+        flags.push(c);
       }
     }
     return { flags, rest: args.slice(k) };
@@ -487,9 +490,10 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
   /**
    * Runs one command with environment `env`; calls done(exit code). What it sets (A=1, export A) goes in
    * `scope`, the shell's variables, and `exported`, the names of those that are in the environment;
-   * `unset`, those taken out of it that came in it (unset HOME).
+   * `unset`, those taken out of it that came in it (unset HOME). done's `exit`: the script ends there
+   * (exit, a special builtin's error), as in sh.
    */
-  const command = (input: string[], dir: string, env: Record<string, string>, scope: Record<string, string>, exported: Set<string>, unset: Set<string>, done: (code: number, cwd?: string) => void) => {
+  const command = (input: string[], dir: string, env: Record<string, string>, scope: Record<string, string>, exported: Set<string>, unset: Set<string>, done: (code: number, cwd?: string, exit?: boolean) => void) => {
     const words = [...input];
     const assigned: Record<string, string> = {};
     while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
@@ -502,24 +506,27 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       return done(0);
     }
     const [cmd, ...args] = words;
-    // On export, a special builtin, they stay set in the shell (A=1 export A), as in sh.
-    if (cmd === 'export') Object.assign(scope, assigned);
-    const later = (code: number, newDir?: string) => (host.sync ? done(code, newDir) : queueMicrotask(() => done(code, newDir)));
+    // On a special builtin, they stay set in the shell (A=1 export A), as in sh.
+    if (/^(export|unset|:|exit)$/.test(cmd)) Object.assign(scope, assigned);
+    const later = (code: number, newDir?: string, exit?: boolean) => (host.sync ? done(code, newDir, exit) : queueMicrotask(() => done(code, newDir, exit)));
     switch (cmd) {
       case 'cd': {
-        // A HOME set in the script but not exported (HOME=/tmp; cd) counts too.
-        const to = join(dir, args[0] ?? localEnv.HOME ?? scope.HOME ?? '/');
+        // A HOME set in the script but not exported (HOME=/tmp; cd) counts too; with none (or an empty
+        // one), cd stays where it is.
+        const path = args[0] ?? localEnv.HOME ?? scope.HOME;
+        if (!path) return later(0);
+        const to = join(dir, path);
         if (!host.exists(to)) {
-          host.write(2, `sh: cd: ${args[0]}: No such file or directory\n`);
+          host.write(2, `sh: cd: ${path}: No such file or directory\n`);
           return later(1);
         }
         return later(0, to);
       }
       case 'export': {
         const opts = options('export', args, 'pn');
-        if (!opts) return later(2);
+        if (!opts) return later(2, undefined, true);
         // export -p: what is exported, as sh prints it (one not set yet, by name alone).
-        if (opts.flags.has('p')) {
+        if (opts.flags.includes('p')) {
           const names = [...new Set([...Object.keys(env), ...exported])].sort();
           host.write(1, names.map((n) => (Object.hasOwn(env, n) ? `export ${n}='${env[n].replace(/'/g, `'"'"'`)}'\n` : `export ${n}\n`)).join(''));
           return later(0);
@@ -530,7 +537,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
           const eq = a.indexOf('=');
           const name = eq === -1 ? a : a.slice(0, eq);
           if (eq !== -1) scope[name] = a.slice(eq + 1);
-          if (!opts.flags.has('n')) exported.add(name);
+          if (!opts.flags.includes('n')) exported.add(name);
           else {
             if (!Object.hasOwn(scope, name) && Object.hasOwn(env, name)) scope[name] = env[name];
             exported.delete(name);
@@ -541,14 +548,14 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       }
       case 'unset': {
         // unset A, unset -v A: the variable, and its place in the environment. unset -f: a function, and
-        // there are none.
+        // there are none. The last of them counts (unset -fv A unsets A), as in dash.
         const opts = options('unset', args, 'fv');
-        if (!opts) return later(2);
-        if (opts.flags.has('f')) return later(0);
+        if (!opts) return later(2, undefined, true);
+        if (opts.flags.lastIndexOf('f') > opts.flags.lastIndexOf('v')) return later(0);
         for (const name of opts.rest) {
           if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
             host.write(2, `sh: unset: ${name}: bad variable name\n`);
-            return later(2);
+            return later(2, undefined, true);
           }
           delete scope[name];
           exported.delete(name);
@@ -565,7 +572,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       case 'false':
         return later(1);
       case 'exit':
-        return later(Number(args[0] ?? 0));
+        return later(Number(args[0] ?? 0), undefined, true);
       case 'sleep': {
         const seconds = sleepSeconds(args);
         if (typeof seconds === 'string') {
@@ -772,7 +779,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       }
       if (step.piped) host.write(2, `sh: pipes are not supported; running "${step.group !== undefined ? `(${step.group})` : words.join(' ')}" alone\n`);
       const childEnv = environment(own, ownExported, ownUnset);
-      const run = (then: (code: number, newDir?: string) => void) =>
+      const run = (then: (code: number, newDir?: string, exit?: boolean) => void) =>
         step.group !== undefined ? sequence(step.group, cwd, childEnv, (code) => then(code), undefined, { vars: own, exported: ownExported }) : command(words, cwd, childEnv, own, ownExported, ownUnset, then);
       if (step.then === '&') {
         background++;
@@ -785,11 +792,12 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       }
       const ahead = i < list.length - 1;
       if (ahead) host.stepsAhead?.(1);
-      run((code, newDir) => {
+      run((code, newDir, exit) => {
         if (ahead) host.stepsAhead?.(-1);
         last = code;
-        // Not a piped cd's (cd dist | cat), in its subshell.
+        // Not a piped cd's (cd dist | cat), in its subshell; nor a piped exit, which ends that alone.
         if (newDir && !step.piped) cwd = newDir;
+        if (exit && !step.piped) return next(list.length, false);
         next(i + 1, step.then === '&&' ? code !== 0 : step.then === '||' ? code === 0 : false);
       });
     };

@@ -230,6 +230,43 @@ test('unset removes a variable and its place in the environment, one that came i
   const bad = run('unset 1a');
   assert.equal(await bad.exit, 2);
   assert.deepEqual(bad.err, ['sh: unset: 1a: bad variable name\n']);
+  // The last of -f and -v counts, as in dash.
+  const fv = run('unset -fv A; unset -vf B; node a.js "${A-unset}" "${B-unset}"', { env: { A: '1', B: '2' } });
+  await fv.exit;
+  assert.deepEqual(fv.ran[0].argv.slice(2), ['unset', '2']);
+});
+
+test('unset in a pipe, a background command or a ( subshell ) stays in it', async () => {
+  const s = run('unset HOME | true; (unset X); unset X & node a.js "$HOME" "$X"', { env: { HOME: '/root', X: 'inh' } });
+  await s.exit;
+  assert.deepEqual([s.ran[0].argv.slice(2), s.ran[0].env.HOME, s.ran[0].env.X], [['/root', 'inh'], '/root', 'inh']);
+});
+
+test('exit, or an error in a special builtin (export, unset), ends the script, as in sh; in a subshell, a pipe or the background, that alone', async () => {
+  for (const [script, code] of [['exit 3; node a.js', 3], ['unset 1a; node a.js', 2], ['export -x A; node a.js', 2], ['false || exit 4 && node a.js; node b.js', 4]] as const) {
+    const s = run(script);
+    assert.equal(await s.exit, code, script);
+    assert.deepEqual(s.ran, [], script);
+  }
+  const sub = run('(unset 1a; node a.js); export -x A | true; exit 3 | true; unset 1a & node b.js');
+  assert.equal(await sub.exit, 0);
+  assert.deepEqual(sub.argv(), ['b.js']);
+});
+
+test('NAME=value before unset or :, special builtins, stays set in the shell, as in sh', async () => {
+  const s = run('A=1 unset B; C=2 :; node a.js "${A-u}" "${C-u}"');
+  await s.exit;
+  assert.deepEqual([s.ran[0].argv.slice(2), s.ran[0].env.A, s.ran[0].env.C], [['1', '2'], undefined, undefined]);
+});
+
+test('cd with no HOME, or an empty one, stays where it is', async () => {
+  const files = { '/app/dist/p.js': '' };
+  const s = run('cd dist; unset HOME; cd; node p.js; HOME=; cd; node p.js', { files, env: { HOME: '/root' } });
+  assert.equal(await s.exit, 0);
+  assert.deepEqual([s.ran.map((r) => r.cwd), s.err], [['/app/dist', '/app/dist'], []]);
+  const missing = run('cd', { env: { HOME: '/nowhere' } });
+  assert.equal(await missing.exit, 1);
+  assert.deepEqual(missing.err, ['sh: cd: /nowhere: No such file or directory\n']);
 });
 
 test('redirections are not arguments: an fd before > < >> is part of it, and /dev/null or another fd is ignored (the output goes to the log)', async () => {
