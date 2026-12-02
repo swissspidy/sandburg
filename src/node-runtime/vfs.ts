@@ -52,6 +52,12 @@ interface FileNode {
 
 export type WatchListener = (event: 'rename' | 'change', path: string) => void;
 
+/** A listener of one path (see watchPath): the path's own changes, its entries', and with `recursive` those below. */
+interface PathWatcher {
+  recursive: boolean;
+  listener: WatchListener;
+}
+
 /** Remote files this large are held weakly once read (see Vfs.read). */
 const KEEP_REMOTE_BELOW = 4 << 20;
 
@@ -67,6 +73,8 @@ export class Vfs {
   private dirMtimes = new Map<string, number>();
   private inos = 1;
   private watchers = new Set<WatchListener>();
+  /** watchPath's listeners by the path they watch, so a change is told only to those of the paths above it. */
+  private pathWatchers = new Map<string, Set<PathWatcher>>();
   private fetchRemote: (path: string) => Uint8Array;
   /** Directories whose files are tracked (see track()), and whether one of them changed since. */
   private tracked: string[] | null = null;
@@ -131,6 +139,23 @@ export class Vfs {
   watch(listener: WatchListener): () => void {
     this.watchers.add(listener);
     return () => this.watchers.delete(listener);
+  }
+
+  /**
+   * Tells `listener` of changes to `path` and to the entries of the directory it is, and with
+   * `recursive` to everything below it, as inotify (fs.watch) does. A change costs a lookup per
+   * directory above the path, not a call per listener (an app may watch a thousand directories).
+   */
+  watchPath(path: string, recursive: boolean, listener: WatchListener): () => void {
+    path = norm(path);
+    const w: PathWatcher = { recursive, listener };
+    let set = this.pathWatchers.get(path);
+    if (!set) this.pathWatchers.set(path, (set = new Set()));
+    set.add(w);
+    return () => {
+      set.delete(w);
+      if (!set.size && this.pathWatchers.get(path) === set) this.pathWatchers.delete(path);
+    };
   }
 
   exists(path: string): boolean {
@@ -287,15 +312,17 @@ export class Vfs {
     this.emit('rename', path);
   }
 
+  /** As rename(2): a file replaces a file, a directory an empty directory, and a directory cannot go into itself. */
   rename(from: string, to: string): void {
     from = norm(from);
     to = norm(to);
-    if (from === to) return;
     const f = this.files.get(from);
+    if (!f && !this.dirs.has(from)) throw new FsError('ENOENT', 'rename', from);
+    if (from === to) return;
+    if (!this.dirs.has(parent(to))) throw new FsError(this.files.has(parent(to)) ? 'ENOTDIR' : 'ENOENT', 'rename', from);
     if (f) {
+      if (this.dirs.has(to)) throw new FsError('EISDIR', 'rename', from);
       if (f.data === null) f.data = this.read(from);
-      if (this.dirs.has(to)) throw new FsError('EISDIR', 'rename', to);
-      if (!this.dirs.has(parent(to))) throw new FsError('ENOENT', 'rename', to);
       this.files.delete(from);
       this.dirs.get(parent(from))?.delete(base(from));
       this.files.set(to, { ...f, mtimeMs: Date.now() });
@@ -306,10 +333,14 @@ export class Vfs {
       this.emit('rename', to);
       return;
     }
-    if (!this.dirs.has(from)) throw new FsError('ENOENT', 'rename', from);
-    this.mkdir(to, true);
+    if (to.startsWith(from + '/') || from === '/') throw new FsError('EINVAL', 'rename', from);
+    if (this.files.has(to)) throw new FsError('ENOTDIR', 'rename', from);
+    const target = this.dirs.get(to);
+    if (target?.size) throw new FsError('ENOTEMPTY', 'rename', from);
+    if (target) this.rmdir(to);
+    this.mkdir(to);
     for (const child of this.readdir(from)) this.rename(join(from, child), join(to, child));
-    this.rmdir(from, true);
+    this.rmdir(from);
   }
 
   private addDir(path: string): void {
@@ -328,6 +359,14 @@ export class Vfs {
 
   private emit(event: 'rename' | 'change', path: string): void {
     for (const w of this.watchers) w(event, path);
+    if (!this.pathWatchers.size) return;
+    // The path's own listeners, its directory's, then those of the directories above that watch recursively.
+    this.pathWatchers.get(path)?.forEach((w) => w.listener(event, path));
+    if (path === '/') return;
+    for (let dir = parent(path), direct = true; ; dir = parent(dir), direct = false) {
+      this.pathWatchers.get(dir)?.forEach((w) => (direct || w.recursive) && w.listener(event, path));
+      if (dir === '/') break;
+    }
   }
 }
 
