@@ -318,10 +318,12 @@ export function installPlan(files: FileTree, pkg: PackageJson | null, extraHosts
   const links: Record<string, string> = {};
   for (const [name, dir] of Object.entries(workspaces)) if (hoisted(name) === undefined) links[`node_modules/${name}`] = dir;
   for (const { dir, name, to } of declared) {
-    const link = `${top}${name}`;
-    if (own(links, link) === to) continue;
-    if (own(links, link) === undefined && hoisted(name) === undefined) links[link] = to;
-    else links[dir ? `${dir}/node_modules/${name}` : link] = to;
+    const atTop = `${top}${name}`;
+    if (own(links, atTop) === to) continue;
+    const link = own(links, atTop) === undefined && hoisted(name) === undefined ? atTop : dir ? `${dir}/node_modules/${name}` : atTop;
+    // Not a package inside itself (client/ → server/ → client/: client/node_modules/c), its own
+    // descendant: it is there as it is.
+    if (!link.startsWith(`${to}/`)) links[link] = to;
   }
 
   // The lockfile's single-version packages, pinned with overrides when every dependency the packages

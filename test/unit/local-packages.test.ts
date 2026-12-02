@@ -493,6 +493,41 @@ test('a client/ or server/ package another one links keeps its own install, what
   }
 });
 
+test("a client/ or server/ package another one links gets the peers that one installs for it, beside its own install", () => {
+  const parts = (files: Record<string, object>) => {
+    const project = projectFromFiles({ 'package.json': JSON.stringify({ scripts: { dev: 'node s.js' } }), ...Object.fromEntries(Object.entries(files).map(([k, v]) => [k, JSON.stringify(v)])) }, { name: 'x', path: '/x' });
+    return Object.fromEntries(browserInstall(project).browserInstall!.map((p) => [p.dir, [p.packageJson.dependencies, p.packageJson.devDependencies]]));
+  };
+  // A shared/ two packages link, with a peer.
+  const shared = parts({
+    'client/package.json': { dependencies: { s: 'file:../shared', react: '^18.0.0' } },
+    'server/package.json': { dependencies: { s: 'file:../shared' } },
+    'shared/package.json': { name: 's', dependencies: { zod: '^3.0.0' }, peerDependencies: { react: '*' } },
+  });
+  assert.deepEqual(shared.shared, [{ react: '*', zod: '^3.0.0' }, undefined]);
+  // A server/ with its own dependencies and a peer, linked from client/.
+  const server = parts({
+    'client/package.json': { dependencies: { srv: 'file:../server' } },
+    'server/package.json': { name: 'srv', dependencies: { ms: '^2.0.0' }, devDependencies: { tsx: '^4.0.0' }, peerDependencies: { react: '^18.0.0' } },
+  });
+  assert.deepEqual(server.server, [{ react: '^18.0.0', ms: '^2.0.0' }, { tsx: '^4.0.0' }]);
+  // A server/ with peers only.
+  const peers = parts({ 'client/package.json': { dependencies: { srv: 'file:../server' } }, 'server/package.json': { name: 'srv', peerDependencies: { react: '^18.0.0' } } });
+  assert.deepEqual(peers.server, [{ react: '^18.0.0' }, undefined]);
+});
+
+test('client/ → server/ → client/: no package is linked inside itself', () => {
+  const project = projectFromFiles(
+    {
+      'package.json': JSON.stringify({ scripts: { dev: 'node s.js' } }),
+      'client/package.json': JSON.stringify({ name: 'c', dependencies: { srv: 'file:../server' } }),
+      'server/package.json': JSON.stringify({ name: 'srv', dependencies: { c: 'file:../client' } }),
+    },
+    { name: 'x', path: '/x' },
+  );
+  assert.deepEqual(browserInstall(project).links, { 'client/node_modules/srv': 'server', 'server/node_modules/c': 'client' });
+});
+
 test("a dependency on the project's root is refused, from any package: the root is the project, not a package to link", () => {
   const project = projectFromFiles(
     {
