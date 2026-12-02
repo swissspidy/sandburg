@@ -9,8 +9,10 @@ export const envTargets = new WeakMap<object, Record<string, string>>();
 /**
  * Posts or clones `value` with `clone`. Structured cloning refuses a Proxy, and so process.env
  * (envObject): when it refuses `value` for an environment in it, `value` goes again as a copy with each
- * environment as the plain object it wraps (see plainEnvCopy), as Node clones process.env. A value with
- * none is cloned as it is, once: its getters are read once, and an error is the clone's own.
+ * environment as the plain object it wraps (see plainEnvCopy), as Node clones process.env. A value the
+ * clone takes is read once. One it refuses is scanned for an environment, a second read of its getters
+ * (with an environment or not): a value with none then fails with the clone's own error, as does a
+ * scan that throws.
  */
 export function cloningEnv<T, R>(value: T, clone: (v: T) => R): R {
   try {
