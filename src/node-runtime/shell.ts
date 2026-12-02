@@ -464,8 +464,11 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
     }
   };
 
-  /** Runs one command; calls done(exit code). */
-  const command = (input: string[], dir: string, env: Record<string, string>, scope: Record<string, string>, done: (code: number, cwd?: string) => void) => {
+  /**
+   * Runs one command with environment `env`; calls done(exit code). What it sets (A=1, export A) goes in
+   * `scope`, the shell's variables, and `exported`, the names of those that are in the environment.
+   */
+  const command = (input: string[], dir: string, env: Record<string, string>, scope: Record<string, string>, exported: Set<string>, done: (code: number, cwd?: string) => void) => {
     const words = [...input];
     const assigned: Record<string, string> = {};
     while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
@@ -489,7 +492,13 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         return later(0, to);
       }
       case 'export':
-        for (const a of args) if (a.includes('=')) scope[a.slice(0, a.indexOf('='))] = a.slice(a.indexOf('=') + 1);
+        // export A=1, or export A (with the value it has or will have).
+        for (const a of args) {
+          if (a.startsWith('-')) continue;
+          const eq = a.indexOf('=');
+          if (eq !== -1) scope[a.slice(0, eq)] = a.slice(eq + 1);
+          exported.add(eq === -1 ? a : a.slice(0, eq));
+        }
         return later(0);
       case 'echo':
         host.write(1, `${args.join(' ')}\n`);
@@ -531,7 +540,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       }
       case 'cross-env':
       case 'env':
-        return command(args, dir, localEnv, scope, done);
+        return command(args, dir, localEnv, scope, exported, done);
       case 'sh':
       case 'bash':
       case '/bin/sh':
@@ -540,10 +549,10 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         break;
     }
     if (SCRIPT_RUNNERS.test(cmd)) {
-      if (cmd === 'npm' && args[0] === 'exec') return command(args.slice(1).filter((a) => a !== '--' && !/^(-y|--yes)$/.test(a)), dir, localEnv, scope, done);
-      if ((cmd === 'pnpm' || cmd === 'yarn') && (args[0] === 'exec' || args[0] === 'dlx')) return command(args.slice(1), dir, localEnv, scope, done);
+      if (cmd === 'npm' && args[0] === 'exec') return command(args.slice(1).filter((a) => a !== '--' && !/^(-y|--yes)$/.test(a)), dir, localEnv, scope, exported, done);
+      if ((cmd === 'pnpm' || cmd === 'yarn') && (args[0] === 'exec' || args[0] === 'dlx')) return command(args.slice(1), dir, localEnv, scope, exported, done);
       // `bun x vite` is bunx; `--bun` (run it with Bun instead of Node) has no meaning here.
-      if (cmd === 'bun' && args[0] === 'x') return command(args.slice(1).filter((a) => a !== '--bun' && a !== '--'), dir, localEnv, scope, done);
+      if (cmd === 'bun' && args[0] === 'x') return command(args.slice(1).filter((a) => a !== '--bun' && a !== '--'), dir, localEnv, scope, exported, done);
       const target = packageScript(words, dir);
       if (target && 'error' in target) {
         host.write(2, `sh: ${target.error}\n`);
@@ -585,7 +594,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
     }
     if (cmd === 'npx' || cmd === 'bunx') {
       const rest = args.filter((a) => !/^(-y|--yes|--no-install|-q|--quiet|--bun)$/.test(a));
-      return command(rest, dir, localEnv, scope, done);
+      return command(rest, dir, localEnv, scope, exported, done);
     }
     let argv: string[] | null = null;
     const runner = FILE_RUNNERS.test(cmd) ? fileRunner(cmd, args) : null;
@@ -622,7 +631,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
    * Runs a whole script; `done` gets the last foreground command's code, once its background commands
    * have ended too; `foreground` gets it as soon as its foreground commands have.
    */
-  const sequence = (text: string, dir: string, env: Record<string, string>, done: (code: number) => void, foreground?: (code: number) => void) => {
+  const sequence = (text: string, dir: string, env: Record<string, string>, done: (code: number) => void, foreground?: (code: number) => void, parent?: { vars: Record<string, string>; exported: Set<string> }) => {
     let list: Step[];
     try {
       list = steps(tokenize(text));
@@ -633,8 +642,17 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
     }
     // What the script itself sets (A=1, export B=2), over `env` for each command after it: not a copy
     // of `env`, which would undo what a list is run with (NODE_ENV=production npm run serve). Its own:
-    // a ( subshell ), sh -c or npm script sets nothing in the shell that runs it.
-    const scope: Record<string, string> = {};
+    // a ( subshell ), sh -c or npm script sets nothing in the shell that runs it. A ( subshell ) starts
+    // with its shell's variables; sh -c and an npm script, with the environment only.
+    const scope: Record<string, string> = { ...parent?.vars };
+    // Which of them commands get in their environment, as in sh: those exported (export A, export
+    // B=2) or that came in it; a bare A=1 is for $A only.
+    const exported = new Set(parent?.exported);
+    const environment = (vars: Record<string, string>, names: Set<string>) => {
+      const out = { ...env };
+      for (const [name, value] of Object.entries(vars)) if (names.has(name) || Object.hasOwn(env, name)) out[name] = value;
+      return out;
+    };
     let cwd = dir;
     let last = 0;
     let background = 0;
@@ -659,7 +677,8 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       // Expanded now, with what the commands before set (`export X=1 && node a.js $X`).
       const vars = { ...env, ...scope };
       // A background command's own (${PORT:=8000} &, X=1 &): it runs in a subshell, as in sh.
-      const own = step.then === '&' ? {} : scope;
+      const own = step.then === '&' ? { ...scope } : scope;
+      const ownExported = step.then === '&' ? new Set(exported) : exported;
       const assign = (name: string, value: string) => (own[name] = vars[name] = value);
       const words = step.words.map((w) => expand(w, vars, assign)).filter((w) => w !== null);
       for (const r of step.redirects) {
@@ -669,7 +688,9 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         host.write(2, r.op.includes('<') && r.op !== '<>' ? `sh: redirection from ${target} is not supported\n` : `sh: redirection to ${target} is not supported; the output goes to the log\n`);
       }
       if (step.piped) host.write(2, `sh: pipes are not supported; running "${step.group !== undefined ? `(${step.group})` : words.join(' ')}" alone\n`);
-      const run = (then: (code: number, newDir?: string) => void) => (step.group !== undefined ? sequence(step.group, cwd, vars, (code) => then(code)) : command(words, cwd, vars, own, then));
+      const childEnv = environment(own, ownExported);
+      const run = (then: (code: number, newDir?: string) => void) =>
+        step.group !== undefined ? sequence(step.group, cwd, childEnv, (code) => then(code), undefined, { vars: own, exported: ownExported }) : command(words, cwd, childEnv, own, ownExported, then);
       if (step.then === '&') {
         background++;
         run(() => {

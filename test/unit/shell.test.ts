@@ -73,8 +73,8 @@ test('quotes and backslashes keep words whole; variables expand, except in singl
   assert.deepEqual(e.out, ['$ /root\n']);
 });
 
-test('NAME=value before a command sets it for that command; alone, or with export, for the rest of the script', async () => {
-  const s = run('PORT=4000 node server.js; node other.js; A=1; export B=2; node last.js', { env: { HOME: '/root' } });
+test('NAME=value before a command sets it for that command; with export, for the rest of the script', async () => {
+  const s = run('PORT=4000 node server.js; node other.js; A=1; export A; export B=2; node last.js', { env: { HOME: '/root' } });
   await s.exit;
   assert.equal(s.ran[0].env.PORT, '4000');
   assert.equal(s.ran[0].env.HOME, '/root');
@@ -91,10 +91,33 @@ test('NAME=value before a command sets it for that command; alone, or with expor
     await n.exit;
     assert.deepEqual([n.ran[0].env.NODE_ENV, n.ran[0].env.PORT], ['production', '4000'], script);
   }
-  // A bare assignment sets that variable alone: the next command list still has its own.
-  const b = run('A=1; NODE_ENV=production npm run serve', { files, env: { NODE_ENV: 'development' } });
+  // An exported assignment sets that variable alone: the next command list still has its own.
+  const b = run('export A=1; NODE_ENV=production npm run serve', { files, env: { NODE_ENV: 'development' } });
   await b.exit;
   assert.deepEqual([b.ran[0].env.A, b.ran[0].env.NODE_ENV], ['1', 'production']);
+});
+
+test('a bare NAME=value is a shell variable, as in sh: $NAME has it, a command\'s environment only once it is exported', async () => {
+  const files = { '/app/package.json': JSON.stringify({ scripts: { show: 'node show.js' } }) };
+  const s = run('A=1; node a.js $A && B=2 && node b.js; (node c.js "$A"); sh -c "node d.js"; npm run show; export A; node e.js; export C; C=3; node f.js; HOME=/x; node g.js', {
+    files,
+    env: { HOME: '/root' },
+  });
+  await s.exit;
+  const env = (i: number) => [s.ran[i].env.A, s.ran[i].env.B, s.ran[i].env.C];
+  assert.deepEqual(s.ran[0].argv, ['node', 'a.js', '1']);
+  assert.deepEqual(s.ran[2].argv, ['node', 'c.js', '1']);
+  // Not in the environment of a command, a ( subshell )'s, sh -c's or an npm script's.
+  for (const i of [0, 1, 2, 3, 4]) assert.deepEqual(env(i), [undefined, undefined, undefined], s.ran[i].argv[1]);
+  // export A: in it from then on, with B still not; export C before C=3: once it is set.
+  assert.deepEqual(env(5), ['1', undefined, undefined]);
+  assert.deepEqual(env(6), ['1', undefined, '3']);
+  // One that came in the environment stays in it, with its new value.
+  assert.equal(s.ran[7].env.HOME, '/x');
+  // A ( subshell ) gets the shell variables, and may export them for its commands alone.
+  const sub = run('A=1; (export A; node a.js); node b.js');
+  await sub.exit;
+  assert.deepEqual([sub.ran[0].env.A, sub.ran[1].env.A], ['1', undefined]);
 });
 
 test('sh -c and bash -c run their script in this shell', async () => {
