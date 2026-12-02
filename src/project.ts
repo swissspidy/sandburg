@@ -171,5 +171,9 @@ async function readDirectory(root: string): Promise<FileTree> {
 function normalize(path: string): string {
   const clean = path.replace(/\\/g, '/').replace(/^\.?\/+/, '');
   if (clean.split('/').includes('..')) throw new Error(`path escapes project root: ${path}`);
+  // A JSON tree's or zip's names: NUL or a line break reads as a separator to whatever lists paths,
+  // and a lone surrogate has no UTF-8 (it is written as U+FFFD, the same file as another's).
+  if (/[\0\n\r]/.test(clean)) throw new Error(`path has a NUL or a line break: ${JSON.stringify(path)}`);
+  if (!clean.isWellFormed()) throw new Error(`path is not well-formed Unicode: ${JSON.stringify(path)}`);
   return clean;
 }

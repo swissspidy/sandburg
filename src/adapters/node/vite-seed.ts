@@ -19,6 +19,7 @@
 import { createHash } from 'node:crypto';
 import type { FileTree, Project } from '../../types.ts';
 import { projectFromFiles } from '../../project.ts';
+import { hashFiles } from '../../store.ts';
 import { parsePackageJson } from '../../framework.ts';
 
 export const VITE_SEED_DIRS = ['node_modules/.vite/deps'];
@@ -101,12 +102,8 @@ export function viteSeed(project: Project, installKey: string, salt: string): { 
   const kept = settingsFiles(project.files);
   if (Object.entries(kept).some(([path, content]) => /(^|\/)vite\.config\.[cm]?[jt]s$/.test(path) && typeof content === 'string' && /optimizeDeps/.test(content))) return null;
 
-  const h = createHash('sha256').update(`vite-seed\0${salt}\0${installKey}\0${JSON.stringify(specifiers)}\0`);
-  for (const path of Object.keys(kept).sort()) {
-    const content = path === 'package.json' ? normalizedPackageJson(kept[path]) : kept[path];
-    h.update(path).update('\0').update(typeof content === 'string' ? content : JSON.stringify(content)).update('\0');
-  }
-  const key = h.digest('hex').slice(0, 24);
+  const keyed = 'package.json' in kept ? { ...kept, 'package.json': normalizedPackageJson(kept['package.json']) } : kept;
+  const key = hashFiles(createHash('sha256').update(`vite-seed\0${salt}\0${installKey}\0${JSON.stringify(specifiers)}\0`), keyed).digest('hex').slice(0, 24);
 
   const files: FileTree = {
     ...kept,
@@ -142,8 +139,8 @@ function settingsFiles(files: FileTree): FileTree {
 }
 
 /** package.json as it matters to installing and running Vite: without the name and other labels. */
-function normalizedPackageJson(content: FileTree[string]): string {
-  if (typeof content !== 'string') return JSON.stringify(content);
+function normalizedPackageJson(content: FileTree[string]): FileTree[string] {
+  if (typeof content !== 'string') return content;
   try {
     const { name: _n, version: _v, description: _d, private: _p, author: _a, license: _l, ...rest } = parsePackageJson<Record<string, unknown>>(content);
     return JSON.stringify(rest);

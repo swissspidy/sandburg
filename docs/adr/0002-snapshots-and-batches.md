@@ -24,6 +24,16 @@ a test that proves the network is blocked except for the mirror.
   canonical manifest (`path\0blob\n` lines in sorted order). The same tree
   always gets the same id, whatever its source, and the id is stable across
   machines.
+
+  Amended (2026-12): those lines were not injective. A path holding a NUL
+  and a newline (a JSON tree's or zip's) could spell two entries, so two
+  trees had one id and `put()` kept the first. The manifest is now hashed as
+  one `JSON.stringify([path, blob])` line per file, and JSON and zip projects
+  with a NUL, a line break or a lone surrogate in a path are refused. Ids
+  are still stable for a given scheme, but changed once with it: records
+  stored before keep their files and ids, so `snapshot:<old id>` still
+  loads, while the run reports the tree's new `snapshotId`, and storing the
+  tree again stores it (blobs shared) under the new id.
 - Every run stores its snapshot first. `result.project.snapshotId` replaces
   `contentHash`, since the two were the same idea. This changes schema v1
   before anything consumes it, so the version stays 1.
@@ -31,7 +41,10 @@ a test that proves the network is blocked except for the mirror.
   (`run`, `batch` items, `open`, the library). `sandburg snapshot <dir>`
   stores a tree and prints its id. `sandburg open <project>` loads a project
   in a visible tab and keeps it open. This is the viewer's primitive.
-- Names are informational and not part of the id. The first writer wins.
+- Names are informational and not part of the id. The first writer wins
+  (amended 2026-12: the first record stored; a concurrent put of the same
+  tree used to rename its own over it, and now links it, which never
+  replaces).
 - An agent trajectory is a list of snapshot ids, one per step. Consecutive
   steps share most blobs, so a trajectory costs about one project plus the
   diffs. Lineage (parent, step number, note) belongs in the harness that
