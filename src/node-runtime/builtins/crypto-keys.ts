@@ -792,8 +792,9 @@ export function makeSigning(deps: KeyDeps) {
       return Buffer.from(toBytes(rsaPrivateOp(k, toBig(em)), len));
     }
     if (k.kind === 'ec') {
-      // RFC 6979's deterministic nonce (bits2int of the digest, as OpenSSL truncates it), and high S
-      // as OpenSSL signs: DER, or IEEE P1363's r || s (compact).
+      // A deterministic nonce (RFC 6979's, with the curve's hash as its HMAC, as elliptic's was; Node's
+      // are random), bits2int of the digest as OpenSSL truncates it, and high S as OpenSSL signs: DER,
+      // or IEEE P1363's r || s (compact).
       const format = dsaEncoding(opts) === 'der' ? 'der' : 'compact';
       return Buffer.from(k.curve.ecdsa.sign(digest, k.d!, { prehash: false, lowS: false, format }));
     }
