@@ -89,10 +89,18 @@ function nextGoHandler(files: FileTree, app: string | undefined): string | null 
   const level = !has('app/') && !has('pages/') && (has('src/app/') || has('src/pages/')) ? 'src/' : '';
   const route = new RegExp(`^${level}app/(?:[^_/][^/]*/)*route\\.go$`);
   // Comments left out (a line comment does not start after a colon: not a URL's //).
-  const config = (p: string) => String(files[`${root}${p}`]).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  const config = (p: string) => codeOnly(String(files[`${root}${p}`]));
   const goRoutes = rels.some((p) => /^next\.config\.[cm]?[jt]s$/.test(p) && /\bgoRoutes\s*:\s*true\b/.test(config(p)));
   const found = rels.find((p) => route.test(p) || (goRoutes && p === `${level}proxy.go`));
   return found === undefined ? null : `${root}${found}: Next.js handlers written in Go (route.go, proxy.go) need Turbopack and the Go toolchain, which the node runtime does not have`;
+}
+
+/**
+ * A config's code, with its comments and string contents removed: strings are matched first, so a
+ * `//` inside one (a URL) is not a comment, and a comment's text (`// goRoutes: true`) is not code.
+ */
+function codeOnly(source: string): string {
+  return source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (_m, string?: string) => (string ? '""' : ' '));
 }
 
 const configFile = (name: string) => (paths: string[]) => paths.some((p) => new RegExp(`^${name}\\.config\\.[cm]?[jt]s$`).test(p));
