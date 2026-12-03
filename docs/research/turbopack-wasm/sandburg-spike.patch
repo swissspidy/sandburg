@@ -1,0 +1,50 @@
+diff --git a/src/adapters/node/browser.ts b/src/adapters/node/browser.ts
+index bbdea50..e1ca2b4 100644
+--- a/src/adapters/node/browser.ts
++++ b/src/adapters/node/browser.ts
+@@ -82,7 +82,9 @@ const NEXT_DEV = `// Sandburg: \`next dev\` (webpack) via Next.js' programmatic
+ const http = require('node:http');
+ const next = require('next');
+ const port = 3000;
+-const app = next({ dev: true, dir: process.cwd(), hostname: 'localhost', port, webpack: true });
++// SPIKE: Turbopack when its wasm32-wasip1-threads bindings are given (turbopackWasiEnv).
++const turbopack = !!process.env.__INTERNAL_CUSTOM_TURBOPACK_BINDINGS;
++const app = next({ dev: true, dir: process.cwd(), hostname: 'localhost', port, webpack: !turbopack, turbopack });
+ app
+   .prepare()
+   .then(() => {
+@@ -347,7 +349,7 @@ export function createAdapter(): RuntimeAdapter {
+         // SANDBURG_WEBPACK_CACHE: whether webpack stores its cache (it reads it in any case): a run that
+         // keeps the cache does (a seed run waits for its files), an app with a cache to start from does
+         // if that cache is not for its cache version (keep), others do not; see SOURCE_PATCHES in install-rules.ts.
+-        env: { ...DEV_ENV, ...RUNTIME_ENV, ...(host.start && 'shell' in host.start ? {} : { PORT: '3000', ...host.start?.env }), ...frameworkInfo(ctx.framework)?.node?.env, SANDBURG_WEBPACK_CACHE: devCache?.waitFor ? 'store' : devCache?.keep ? 'own' : 'read', ...(devCache?.keep ? { SANDBURG_WEBPACK_CACHE_DIR: devCache.keep.dirs[0] } : {}) },
++        env: { ...DEV_ENV, ...RUNTIME_ENV, ...(host.start && 'shell' in host.start ? {} : { PORT: '3000', ...host.start?.env }), ...frameworkInfo(ctx.framework)?.node?.env, ...turbopackWasiEnv(ctx.framework, ctx.packageJson), SANDBURG_WEBPACK_CACHE: devCache?.waitFor ? 'store' : devCache?.keep ? 'own' : 'read', ...(devCache?.keep ? { SANDBURG_WEBPACK_CACHE_DIR: devCache.keep.dirs[0] } : {}) },
+         installKey: host.key,
+         preload: host.preload ?? null,
+         filesBundle: host.filesBundle ?? null,
+@@ -485,3 +487,12 @@ export function createAdapter(): RuntimeAdapter {
+     },
+   };
+ }
++
++/**
++ * SPIKE: a Next.js app that depends on next-turbopack-wasi (Turbopack's wasm32-wasip1-threads
++ * build) runs Turbopack on it, instead of webpack on SWC's WebAssembly build (NEXT_TEST_WASM).
++ */
++function turbopackWasiEnv(framework: string | undefined, pkg: { dependencies?: Record<string, string> } | null | undefined): Record<string, string> {
++  if (framework !== 'next' || !pkg?.dependencies?.['next-turbopack-wasi']) return {};
++  return { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: 'next-turbopack-wasi', TURBO_TASKS_AVAILABLE_PARALLELISM: '4' };
++}
+diff --git a/src/project.ts b/src/project.ts
+index 4d178ed..dca7969 100644
+--- a/src/project.ts
++++ b/src/project.ts
+@@ -26,7 +26,7 @@ const ignoredDir = (name: string, depth: number) => IGNORED_DIRS.has(name) || (d
+ const IGNORED_FILES = /\.(spec|test)\.[cm]?[jt]sx?$/;
+ /** The OS's folder metadata (Finder's, Explorer's), at any depth. */
+ const JUNK_FILES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
+-const MAX_FILE_BYTES = 5 * 1024 * 1024;
++const MAX_FILE_BYTES = 128 * 1024 * 1024; // SPIKE: Turbopack wasm (98 MB) as a project file
+ 
+ /** Loads a project from a directory, a .zip, a JSON file tree or "snapshot:<id>" (from `store`). */
+ export async function loadProject(path: string, store?: SnapshotStore): Promise<Project> {
