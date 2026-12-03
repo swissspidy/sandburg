@@ -76,18 +76,18 @@ function svelteKitTsconfigStubs(files: FileTree): Record<string, string> {
  * A Next.js handler written in Go (Next.js 16.5's `route.go` in the app directory, `proxy.go` beside
  * it): Turbopack compiles it with the Go toolchain into a program that listens on 127.0.0.1, and Next.js
  * proxies to it. The runtime has no Go toolchain, runs Next.js with webpack, which refuses route.go,
- * and starts no native programs (docs/research/turbopack-wasm/README.md, "Go routes").
+ * and starts no native programs (docs/research/turbopack-wasm/README.md, "Go routes"). Only the app
+ * directory Next.js uses counts (app/, else src/app/), and not its private folders (_name).
  */
 function nextGoHandler(files: FileTree, app: string | undefined): string | null {
   const root = app ? `${app.replace(/\/+$/, '')}/` : '';
-  for (const path of Object.keys(files)) {
-    if (!path.startsWith(root)) continue;
-    const rel = path.slice(root.length);
-    if (/^(?:src\/)?app\/(?:[^/]+\/)*route\.go$/.test(rel) || /^(?:src\/)?proxy\.go$/.test(rel)) {
-      return `${path}: Next.js handlers written in Go (route.go, proxy.go) need Turbopack and the Go toolchain, which the node runtime does not have`;
-    }
-  }
-  return null;
+  const rels = Object.keys(files).filter((p) => p.startsWith(root)).map((p) => p.slice(root.length));
+  // Next.js reads app/ and pages/ at the root, else in src/, and proxy.go beside them.
+  const has = (dir: string) => rels.some((p) => p.startsWith(dir));
+  const level = !has('app/') && !has('pages/') && (has('src/app/') || has('src/pages/')) ? 'src/' : '';
+  const route = new RegExp(`^${level}app/(?:[^_/][^/]*/)*route\\.go$`);
+  const found = rels.find((p) => route.test(p) || p === `${level}proxy.go`);
+  return found === undefined ? null : `${root}${found}: Next.js handlers written in Go (route.go, proxy.go) need Turbopack and the Go toolchain, which the node runtime does not have`;
 }
 
 const configFile = (name: string) => (paths: string[]) => paths.some((p) => new RegExp(`^${name}\\.config\\.[cm]?[jt]s$`).test(p));

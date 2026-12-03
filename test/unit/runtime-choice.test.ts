@@ -37,6 +37,13 @@ test('a Next.js app with a Go handler is unsupported, before anything is install
   // Go elsewhere is not a handler: a helper package, another workspace package, a proxy.go not at the convention level.
   assert.equal(reason(next({ 'app/page.tsx': '', 'lib/route.go': 'package lib', 'tools/proxy.go': 'package main', 'app/x/proxy.go': '' })), null);
   assert.equal(reason(next({ 'apps/api/app/route.go': 'package main' }, 'apps/web')), null);
+  // Only the app directory Next.js uses: app/ before src/app/, and proxy.go at its level.
+  assert.equal(reason(next({ 'app/page.tsx': '', 'src/app/api/route.go': 'package main', 'src/proxy.go': 'package main' })), null);
+  assert.match(reason(next({ 'src/app/page.tsx': '', 'src/proxy.go': 'package main' }))!, /^src\/proxy\.go:/);
+  assert.equal(reason(next({ 'src/app/page.tsx': '', 'proxy.go': 'package main' })), null);
+  // Private folders (_name) are not routes.
+  assert.equal(reason(next({ 'app/_examples/route.go': 'package main', 'app/api/_lib/x/route.go': '' })), null);
+  assert.match(reason(next({ 'app/(group)/api/route.go': 'package main' }))!, /^app\/\(group\)\/api\/route\.go:/);
 });
 
 test('a Go handler outside a Next.js app is not the Next.js check', () => {
