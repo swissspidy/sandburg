@@ -1387,19 +1387,21 @@ test('crypto: ripemd160, ECDH, Diffie-Hellman, RSA sign and encrypt, as in Node'
 // ECDSA and ECDH are @noble/curves' (builtins/curves.ts). They were elliptic's, whose RFC 6979 nonce
 // was not RFC 6979's when it had a leading zero byte (GHSA-848j-6mx2-7j84): on P-521, about one
 // signature in 250 (valid, but signed with another nonce than the same message's elsewhere, which
-// can give the key away). Every signature here is @noble/curves' deterministic one, and Node verifies it.
-// (noble's nonce, like elliptic's, takes its HMAC from the curve's hash: it is RFC 6979's when the
-// message's hash is that one, as in RFC 6979's own P-521 vector below, and Node's nonces are random.)
-test('crypto: ECDSA signatures are deterministic, RFC 6979\'s on the curve\'s hash, and Node verifies each; ECDH on each curve, its formats and errors, and Ed25519\'s equation without the cofactor, as in Node', { timeout: 120_000 }, async () => {
+// can give the key away). Every signature here is RFC 6979's, its HMAC on the digest's hash whatever the
+// curve's (as RFC 6979's own P-521 vectors below), and Node verifies it; Node's nonces are random.
+test('crypto: ECDSA signatures are RFC 6979\'s on any digest and Node verifies each; ECDH on each curve, its formats and errors, and Ed25519\'s equation without the cofactor, as in Node', { timeout: 120_000 }, async () => {
   const nodeCrypto = await import('node:crypto');
   const { p256, p384, p521 } = await import('@noble/curves/nist.js');
   const { secp256k1 } = await import('@noble/curves/secp256k1.js');
-  const reference = { prime256v1: p256, secp256k1, secp384r1: p384, secp521r1: p521 };
+  const { ecdsa } = await import('@noble/curves/abstract/weierstrass.js');
+  const { sha256, sha512 } = await import('@noble/hashes/sha2.js');
+  // RFC 6979 on each curve with each digest's hash (noble's own p256 … p521 take the curve's).
+  const reference = Object.fromEntries(Object.entries({ prime256v1: p256, secp256k1, secp384r1: p384, secp521r1: p521 }).map(([c, curve]) => [c, { sha256: ecdsa(curve.Point, sha256), sha512: ecdsa(curve.Point, sha512) }]));
   const signing = (['prime256v1', 'secp256k1', 'secp384r1', 'secp521r1'] as const).map((namedCurve) => {
     const { publicKey, privateKey } = nodeCrypto.generateKeyPairSync('ec', { namedCurve, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
     return { namedCurve, publicKey, privateKey, count: namedCurve === 'secp521r1' ? 1000 : 300 };
   });
-  // RFC 6979's own vector (A.2.7: P-521, SHA-512, "sample"), independent of noble: its key, as a JWK, and r || s.
+  // RFC 6979's own vectors (A.2.7: P-521, "sample", SHA-1 to SHA-512), independent of noble: the key, as a JWK, and each r || s.
   const rfcBytes = (h: string) => Buffer.from(h.padStart(132, '0'), 'hex');
   const rfcJwk = {
     kty: 'EC', crv: 'P-521',
@@ -1407,10 +1409,13 @@ test('crypto: ECDSA signatures are deterministic, RFC 6979\'s on the curve\'s ha
     x: rfcBytes('1894550d0785932e00eaa23b694f213f8c3121f86dc97a04e5a7167db4e5bcd371123d46e45db6b5d5370a7f20fb633155d38ffa16d2bd761dcac474b9a2f5023a4').toString('base64url'),
     y: rfcBytes('0493101c962cd4d2fddf782285e64584139c2f91b47f87ff82354d6630f746a28a0db25741b5b34a828008b22acc23f924faafbd4d33f81ea66956dfeaa2bfdfcf5').toString('base64url'),
   };
-  const rfcSignature = Buffer.concat([
-    rfcBytes('0c328fafcbd79dd77850370c46325d987cb525569fb63c5d3bc53950e6d4c5f174e25a1ee9017b5d450606add152b534931d7d4e8455cc91f9b15bf05ec36e377fa'),
-    rfcBytes('0617cce7cf5064806c467f678d3b4080d6f1cc50af26ca209417308281b68af282623eaa63e5b5c0723d8b8c37ff0777b1a20f8ccb1dccc43997f1ee0e44da4a67a'),
-  ]).toString('hex');
+  const rfcSignatures = {
+    sha1: Buffer.concat([rfcBytes('0343b6ec45728975ea5cba6659bbb6062a5ff89eea58be3c80b619f322c87910fe092f7d45bb0f8eee01ed3f20babec079d202ae677b243ab40b5431d497c55d75d'), rfcBytes('0e7b0e675a9b24413d448b8cc119d2bf7b2d2df032741c096634d6d65d0dbe3d5694625fb9e8104d3b842c1b0e2d0b98bea19341e8676aef66ae4eba3d5475d5d16')]).toString('hex'),
+    sha224: Buffer.concat([rfcBytes('1776331cfcdf927d666e032e00cf776187bc9fdd8e69d0dabb4109ffe1b5e2a30715f4cc923a4a5e94d2503e9acfed92857b7f31d7152e0f8c00c15ff3d87e2ed2e'), rfcBytes('050cb5265417fe2320bbb5a122b8e1a32bd699089851128e360e620a30c7e17ba41a666af126ce100e5799b153b60528d5300d08489ca9178fb610a2006c254b41f')]).toString('hex'),
+    sha256: Buffer.concat([rfcBytes('1511bb4d675114fe266fc4372b87682baecc01d3cc62cf2303c92b3526012659d16876e25c7c1e57648f23b73564d67f61c6f14d527d54972810421e7d87589e1a7'), rfcBytes('04a171143a83163d6df460aaf61522695f207a58b95c0644d87e52aa1a347916e4f7a72930b1bc06dbe22ce3f58264afd23704cbb63b29b931f7de6c9d949a7ecfc')]).toString('hex'),
+    sha384: Buffer.concat([rfcBytes('1ea842a0e17d2de4f92c15315c63ddf72685c18195c2bb95e572b9c5136ca4b4b576ad712a52be9730627d16054ba40cc0b8d3ff035b12ae75168397f5d50c67451'), rfcBytes('1f21a3cee066e1961025fb048bd5fe2b7924d0cd797babe0a83b66f1e35eeaf5fde143fa85dc394a7dee766523393784484bdf3e00114a1c857cde1aa203db65d61')]).toString('hex'),
+    sha512: Buffer.concat([rfcBytes('0c328fafcbd79dd77850370c46325d987cb525569fb63c5d3bc53950e6d4c5f174e25a1ee9017b5d450606add152b534931d7d4e8455cc91f9b15bf05ec36e377fa'), rfcBytes('0617cce7cf5064806c467f678d3b4080d6f1cc50af26ca209417308281b68af282623eaa63e5b5c0723d8b8c37ff0777b1a20f8ccb1dccc43997f1ee0e44da4a67a')]).toString('hex'),
+  };
   // An Ed25519 signature whose R is off by the point of order 2 (A = B, R = B + T, S = 1 + k): it holds
   // with the cofactor cleared (noble's verify), not without it (OpenSSL's), so Node refuses it.
   const { ed25519 } = await import('@noble/curves/ed25519.js');
@@ -1474,27 +1479,27 @@ test('crypto: ECDSA signatures are deterministic, RFC 6979\'s on the curve\'s ha
     };
     const ed25519Small = crypto.verify(null, Buffer.alloc(0), crypto.createPublicKey({ key: ${JSON.stringify(edJwk)}, format: 'jwk' }), Buffer.from(${JSON.stringify(edSig)}, 'hex'));
     const rfcKey = crypto.createPrivateKey({ key: ${JSON.stringify(rfcJwk)}, format: 'jwk' });
-    const rfc6979 = [
-      crypto.sign('sha512', Buffer.from('sample'), { key: rfcKey, dsaEncoding: 'ieee-p1363' }).toString('hex'),
-      crypto.verify('sha512', Buffer.from('sample'), crypto.createPublicKey(rfcKey), crypto.sign('sha512', Buffer.from('sample'), rfcKey)),
-    ];
+    const rfc6979 = Object.fromEntries(${JSON.stringify(Object.keys(rfcSignatures))}.map((h) => [h, [
+      crypto.sign(h, Buffer.from('sample'), { key: rfcKey, dsaEncoding: 'ieee-p1363' }).toString('hex'),
+      crypto.verify(h, Buffer.from('sample'), crypto.createPublicKey(rfcKey), crypto.sign(h, Buffer.from('sample'), rfcKey)),
+    ]]));
     console.log(JSON.stringify({ signatures, verified, ecdh, errors, ecdhApi, ed25519Small, rfc6979 }));`;
   const r = await h.run({ 'main.js': program }, '/app/main.js');
   assert.equal(r.fatal, null, r.fatal ?? '');
-  const got = JSON.parse(r.stdout) as { signatures: [string, string][][]; verified: boolean[]; ecdh: Record<string, string>[]; errors: Record<string, unknown>; ecdhApi: unknown; ed25519Small: boolean; rfc6979: [string, boolean] };
-  assert.deepEqual(got.rfc6979, [rfcSignature, true], "RFC 6979's A.2.7 signature");
+  const got = JSON.parse(r.stdout) as { signatures: [string, string][][]; verified: boolean[]; ecdh: Record<string, string>[]; errors: Record<string, unknown>; ecdhApi: unknown; ed25519Small: boolean; rfc6979: Record<string, [string, boolean]> };
+  assert.deepEqual(got.rfc6979, Object.fromEntries(Object.entries(rfcSignatures).map(([h, sig]) => [h, [sig, true]])), "RFC 6979's A.2.7 signatures");
   assert.equal(nodeCrypto.verify(null, Buffer.alloc(0), nodeCrypto.createPublicKey({ key: edJwk, format: 'jwk' }), Buffer.from(edSig, 'hex')), false, 'Node refuses the signature');
   assert.equal(got.ed25519Small, false);
   assert.deepEqual(got.ecdhApi, { restored: true, callable: true, subclass: 'm65', copied: 4, noFormat: true });
   signing.forEach(({ namedCurve, publicKey, privateKey }, c) => {
     const d = Buffer.from(nodeCrypto.createPrivateKey(privateKey).export({ format: 'jwk' }).d!, 'base64url');
-    const noble = (alg: string, i: number, format: 'der' | 'compact') =>
-      Buffer.from(reference[namedCurve].sign(nodeCrypto.createHash(alg).update(`message ${i}`).digest(), d, { prehash: false, lowS: false, format })).toString('base64');
+    const rfc6979 = (alg: 'sha256' | 'sha512', i: number, format: 'der' | 'compact') =>
+      Buffer.from(reference[namedCurve][alg].sign(nodeCrypto.createHash(alg).update(`message ${i}`).digest(), d, { prehash: false, lowS: false, format })).toString('base64');
     const bad = got.signatures[c].flatMap(([der, p1363], i) => [
-      ...(der === noble('sha256', i, 'der') && nodeCrypto.verify('sha256', Buffer.from(`message ${i}`), publicKey, Buffer.from(der, 'base64')) ? [] : [`${i} (DER)`]),
-      ...(p1363 === noble('sha512', i, 'compact') && nodeCrypto.verify('sha512', Buffer.from(`message ${i}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(p1363, 'base64')) ? [] : [`${i} (P1363)`]),
+      ...(der === rfc6979('sha256', i, 'der') && nodeCrypto.verify('sha256', Buffer.from(`message ${i}`), publicKey, Buffer.from(der, 'base64')) ? [] : [`${i} (DER)`]),
+      ...(p1363 === rfc6979('sha512', i, 'compact') && nodeCrypto.verify('sha512', Buffer.from(`message ${i}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(p1363, 'base64')) ? [] : [`${i} (P1363)`]),
     ]);
-    assert.deepEqual(bad, [], `${namedCurve}: signatures that are not noble's, or Node does not verify`);
+    assert.deepEqual(bad, [], `${namedCurve}: signatures that are not RFC 6979's, or Node does not verify`);
   });
   assert.deepEqual(got.verified, [true, true, true, true]);
   assert.deepEqual(got.ecdh, curves.map((c, i) => {

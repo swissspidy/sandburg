@@ -1,6 +1,8 @@
-import { ecdh, weierstrass, type ECDH as NobleEcdh } from '@noble/curves/abstract/weierstrass.js';
+import { ecdh, ecdsa, weierstrass, type ECDH as NobleEcdh, type ECDSA as NobleEcdsa } from '@noble/curves/abstract/weierstrass.js';
 import { p256, p384, p521 } from '@noble/curves/nist.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { md5, ripemd160, sha1 } from '@noble/hashes/legacy.js';
+import { sha224, sha256, sha384, sha512 } from '@noble/hashes/sha2.js';
 
 /**
  * The elliptic curves node:crypto's library takes from @noble/curves (audited, maintained): KeyObject,
@@ -32,6 +34,22 @@ const p224 = nist(
 
 /** The ECDSA curves (KeyObject, sign and verify), by OpenSSL's names. */
 export const ECDSA = { prime256v1: p256, secp384r1: p384, secp521r1: p521, secp256k1 } as const;
+
+/** The hashes node:crypto signs with (crypto-keys.ts' HASH_OIDS), by createHash's names. */
+const HASHES = { md5, sha1, sha224, sha256, sha384, sha512, ripemd160 } as const;
+const signers = new Map<NobleEcdsa, Map<string, NobleEcdsa>>();
+/**
+ * curve's ECDSA whose nonce is RFC 6979's for a digest of hash: its HMAC-DRBG on that hash. Each
+ * curve's own ECDSA (ECDSA's) takes the curve's hash (SHA-512 on P-521), whatever the digest's.
+ */
+export function ecdsaFor(curve: NobleEcdsa, hash: string): NobleEcdsa {
+  if (!Object.hasOwn(HASHES, hash)) return curve;
+  let byHash = signers.get(curve);
+  if (!byHash) signers.set(curve, (byHash = new Map()));
+  let signer = byHash.get(hash);
+  if (!signer) byHash.set(hash, (signer = ecdsa(curve.Point, HASHES[hash as keyof typeof HASHES])));
+  return signer;
+}
 
 /** createECDH's curves, by OpenSSL's names and the aliases create-ecdh took, and their field size in bytes. */
 export const ECDH_CURVES: Record<string, { impl: Impl; size: number }> = {};
