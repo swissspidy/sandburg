@@ -97,10 +97,11 @@ function nextGoHandler(files: FileTree, app: string | undefined): string | null 
 
 /**
  * A config's code, with its comments and string contents removed: strings are matched first, so a
- * `//` inside one (a URL) is not a comment, and a comment's text (`// goRoutes: true`) is not code.
+ * `//` inside one (a URL) is not a comment, and a comment's text (`// goRoutes: true`) is not code. A
+ * quoted `"goRoutes"` (a key) is kept, unquoted.
  */
 function codeOnly(source: string): string {
-  return source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (_m, string?: string) => (string ? '""' : ' '));
+  return source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (_m, string?: string) => (string ? (/^(["'`])goRoutes\1$/.test(string) ? 'goRoutes' : '""') : ' '));
 }
 
 const configFile = (name: string) => (paths: string[]) => paths.some((p) => new RegExp(`^${name}\\.config\\.[cm]?[jt]s$`).test(p));

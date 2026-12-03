@@ -43,6 +43,9 @@ test('a Next.js app with a Go handler is unsupported, before anything is install
   // A comment right after a colon is a comment; a `//` inside a string is not one.
   assert.equal(reason(next({ 'next.config.mjs': 'export default { experimental:// goRoutes: true\n { goRoutes: false } };', 'proxy.go': '' })), null);
   assert.match(reason(next({ 'next.config.mjs': 'export default { images: { remotePatterns: [new URL("https://x.test/a//b")] }, experimental: { goRoutes: true } };', 'proxy.go': '' }))!, /^proxy\.go:/);
+  // A quoted key is still the setting.
+  assert.match(reason(next({ 'next.config.js': 'module.exports = { experimental: { "goRoutes": true } };', 'proxy.go': '' }))!, /^proxy\.go:/);
+  assert.match(reason(next({ 'next.config.js': "module.exports = { experimental: { 'goRoutes' : true } };", 'proxy.go': '' }))!, /^proxy\.go:/);
   // Nor is the setting's text inside a string.
   assert.equal(reason(next({ 'next.config.mjs': 'export default { env: { NOTE: "goRoutes: true" } };', 'proxy.go': '' })), null);
   assert.match(reason(next({ 'apps/web/next.config.mjs': 'export default { experimental: { goRoutes: true } }', 'apps/web/proxy.go': '' }, 'apps/web'))!, /^apps\/web\/proxy\.go:/);
