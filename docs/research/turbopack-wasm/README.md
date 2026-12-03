@@ -1,7 +1,7 @@
 # Spike: Turbopack on WebAssembly (wasm32-wasip1-threads)
 
-Status: spike, 2026-12-03. Nothing here changes Sandburg; the patches and loader in this folder
-reproduce it.
+Status: spike, 2026-12-03. Nothing here changes Sandburg. The loader, the Next.js patch and the build
+are now the package [`sandburg-next-turbopack-wasi`](../../../packages/next-turbopack-wasi/README.md).
 
 ## Question
 
@@ -33,12 +33,12 @@ bindings to load instead of the native ones, so no Next.js JS had to change.
 
 ## What it took
 
-The build took 9 min 20 s on 4 cores and produced a 102 MB module ([`build.sh`](build.sh)). These
+The build took 9 min 20 s on 4 cores and produced a 102 MB module ([`build.sh`](../../../packages/next-turbopack-wasi/build.sh)). These
 are the problems found on the way, in order:
 
 | # | Symptom | Cause | Fix |
 |---|---|---|---|
-| 1 | The module hangs at load, in `napi_register_module_v1` | Rust std's lazy thread-local keys treat key 0 as "unset". wasi-libc hands out 0 first, so std deletes it, and `__pthread_key_delete` never returns in this reactor module. | A constructor claims key 0 first ([patch](next.js-v16.5.0.patch), `lib.rs`) |
+| 1 | The module hangs at load, in `napi_register_module_v1` | Rust std's lazy thread-local keys treat key 0 as "unset". wasi-libc hands out 0 first, so std deletes it, and `__pthread_key_delete` never returns in this reactor module. | A constructor claims key 0 first ([patch](../../../packages/next-turbopack-wasi/patches/v16.5.0.patch), `lib.rs`) |
 | 2 | Panic: `not supported by WASI yet` | `std::env::temp_dir()` panics on WASI, here while logging an internal error | `TMPDIR` or `/tmp` on WASI (`turbopack_ctx.rs`) |
 | 3 | `unknown variant childProcesses` | The WASM build only has the worker-thread plugin runtime, and Next.js falls back to child processes on Node ≥ 24.13.1 | `experimental.turbopackPluginRuntimeStrategy: 'forceWorkerThreads'` ([`next.config.ts`](next.config.ts)) |
 | 4 | Panic: `there is no reactor running` | The module init that builds Turbopack's Tokio runtime, and enters it, was `cfg`'d out for wasm32 | Run it on WASI too (`lib.rs`) |
@@ -47,7 +47,7 @@ are the problems found on the way, in order:
 | 7 | No HMR | On WASI, notify's watcher is `PollWatcher`, which defaults to a 30 s interval | `watchOptions.pollIntervalMs: 300` |
 | 8 | `EBADF` in persistence and the file-I/O benchmark | Each thread has its own WASI instance, and so its own file-descriptor table. Tokio's `fs` and turbo-persistence open a file on one thread and use it on another. | Not fixed: the cache is off (5) |
 
-The [loader](loader/) is napi-rs's WASI template, plus three things:
+The [loader](../../../packages/next-turbopack-wasi/index.cjs) is napi-rs's WASI template, plus three things:
 
 - the `env.read_custom_section` import that turbo-tasks' link-time registries need, the same contract
   as Vercel's `scripts/wasi-test-host`;
@@ -115,18 +115,10 @@ Turbopack runs in Sandburg for real. Separately: without `experimental.goRoutes`
 
 ## Reproduce
 
-1. Run `build.sh <vercel/next.js checkout at v16.5.0>`. It needs pnpm and a Rust toolchain; the
-   checkout pins `nightly-2026-11-13`.
-2. Put `next_napi_bindings.wasm` as `next-swc.wasm` beside the files in [`loader/`](loader/).
-   Install `@napi-rs/wasm-runtime@1.2.7`, `@emnapi/core@2.0.0-beta.3` and
-   `@emnapi/runtime@2.0.0-beta.3`.
-3. Under Node, run this in an app with [`next.config.ts`](next.config.ts):
-
-   ```sh
-   __INTERNAL_CUSTOM_TURBOPACK_BINDINGS=<loader>/next-swc.wasi.cjs TURBO_TASKS_AVAILABLE_PARALLELISM=4 next dev --turbopack
-   ```
-
-   `NEXT_SWC_WASI_DEBUG=1` logs the loader's steps and thread spawns.
-4. In Sandburg, apply [`sandburg-spike.patch`](sandburg-spike.patch). Then give the app the loader
-   as a local package `next-turbopack-wasi` (`"main": "next-swc.wasi.cjs"`, with the `.wasm`
-   beside it), plus the three packages from step 2.
+1. Build the package with [`build.sh`](../../../packages/next-turbopack-wasi/build.sh) `16.5.0 <output directory>`. It needs pnpm and
+   rustup. It clones vercel/next.js at v16.5.0, or uses a checkout passed as its third argument.
+   The build now also turns panics into unwinding (gap 4).
+2. Under Node, follow the package's [README](../../../packages/next-turbopack-wasi/README.md#use), or run
+   [`smoke.mjs`](../../../packages/next-turbopack-wasi/smoke.mjs) `<output directory>`.
+3. In Sandburg, apply [`sandburg-spike.patch`](sandburg-spike.patch), and give the app the package
+   as a local dependency named `next-turbopack-wasi`.

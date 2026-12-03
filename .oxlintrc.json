@@ -123,7 +123,8 @@
         "src/source-check.ts",
         "scripts/**",
         "test/**",
-        "integrations/harbor/fence.mjs"
+        "integrations/harbor/fence.mjs",
+        "packages/next-turbopack-wasi/smoke.mjs"
       ],
       "rules": {
         "eslint/no-restricted-imports": [
