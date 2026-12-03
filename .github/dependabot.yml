@@ -25,9 +25,10 @@ updates:
     ignore:
       # minimatch is path.matchesGlob in the Node runtime (src/node-runtime/builtins/glob.ts), pinned to
       # the version Node bundles: 10.2.6 in Node 24 and 26. minimatch 11 no longer matches an empty path
-      # with extglobs such as *(abc), ?(a|b) and !(a), which Node's matchesGlob does (#225).
+      # with extglobs such as *(abc), ?(a|b) and !(a), which Node's matchesGlob does (#225). Only version
+      # updates: a security update still opens, and must pass glob.test.ts's parity cases before merging.
       - dependency-name: minimatch
-        versions: [">= 11"]
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directories: ["/fixtures/*", "/fixtures/react-express-split/*"]
@@ -66,6 +67,17 @@ updates:
       # defined, also in Node with npm): nuxt-app stays on 5.5.1. Later versions come as usual.
       - dependency-name: vue-router
         versions: ["5.5.2"]
+
+  # The fidelity corpus is scripts/corpus/generate.ts's output, versions pinned, and corpus.test.ts
+  # checks it byte for byte against the generator: no version or security updates, which would fail it
+  # (a version moves in the generator, with the corpus generated again).
+  - package-ecosystem: npm
+    directories: ["/corpus/*"]
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
 
   - package-ecosystem: github-actions
     # / is the workflows and the repository's own action (action.yml); the local composite actions pin
