@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { detectFramework, FRAMEWORKS } from '../../src/framework.ts';
+import { detectFramework, FRAMEWORKS, NEXT_TURBOPACK_WASI } from '../../src/framework.ts';
 import type { Framework } from '../../src/types.ts';
 
 // The framework table (src/framework.ts) is the one place a framework is added; these keep the
@@ -89,4 +89,13 @@ test("SvelteKit: an empty .svelte-kit/tsconfig.json beside a config that extends
   assert.deepEqual(stubs({ 'tsconfig.json': extending, '.svelte-kit/tsconfig.json': '{ "compilerOptions": {} }' }), {});
   assert.deepEqual(stubs({ 'tsconfig.json': '{ "compilerOptions": { "strict": true } }' }), {});
   assert.deepEqual(stubs({ 'node_modules/x/tsconfig.json': extending }), {});
+});
+
+test("Next.js: webpack on SWC's WebAssembly build, or Turbopack's WebAssembly build when the app depends on it", () => {
+  const env = FRAMEWORKS.next.node!.env!;
+  assert.deepEqual(env({ dependencies: { next: '16.5.0' } }), { NEXT_TEST_WASM: '1', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' });
+  assert.deepEqual(env(null), { NEXT_TEST_WASM: '1', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' });
+  const turbopack = { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' };
+  assert.deepEqual(env({ dependencies: { next: '16.5.0', [NEXT_TURBOPACK_WASI]: '16.5.0-sandburg.1' } }), turbopack);
+  assert.deepEqual(env({ dependencies: { next: '16.5.0' }, devDependencies: { [NEXT_TURBOPACK_WASI]: '16.5.0-sandburg.1' } }), turbopack);
 });

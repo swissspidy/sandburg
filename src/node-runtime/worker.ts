@@ -229,7 +229,8 @@ let asyncModules = false;
 let moduleSystem: ReturnType<typeof createModuleSystem>;
 
 /**
- * Whether this runtime is one of a napi-rs WebAssembly build's threads (its `wasi-worker.mjs`).
+ * Whether this runtime is one of a napi-rs WebAssembly build's threads (its `wasi-worker.mjs`): a
+ * <name>-wasm32-wasi package's, or Turbopack's (@swissspidy/next-turbopack-wasi, framework.ts).
  * Such a thread starts no threads itself: emnapi asks the thread that loaded the build to spawn
  * them (a `spawn-thread` message), so it needs no spare runtimes. Rolldown's four threads each
  * booted four spares that no one took: 16 runtimes compiling the runtime's script during a Vite
@@ -238,7 +239,9 @@ let moduleSystem: ReturnType<typeof createModuleSystem>;
 export function wasiChildThread(): boolean {
   return !!thread && !thread.process && WASI_WORKER.test(thread.main);
 }
-const WASI_WORKER = /\/node_modules\/(?:@[^/]+\/)?[^/]+-wasm32-wasi\/wasi-worker\.mjs$/;
+const WASI_PACKAGE = String.raw`(?:@[^/]+\/)?[^/]+-wasm32-wasi|@swissspidy\/next-turbopack-wasi`;
+const WASI_WORKER = new RegExp(String.raw`\/node_modules\/(?:${WASI_PACKAGE})\/wasi-worker\.mjs$`);
+const WASI_PACKAGE_JSON = new RegExp(String.raw`(?:^|\/)(?:${WASI_PACKAGE})\/package\.json$`);
 /** Runtime workers booted ahead of time for threads (see threads.ts). */
 export const WARM_RUNTIMES = Math.min(8, Math.max(2, navigator.hardwareConcurrency || 4));
 
@@ -341,8 +344,8 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
     asyncModules = xhr.status === 200 && (JSON.parse(xhr.responseText) as { topLevelAwait: boolean }).topLevelAwait;
   }
   if (!thread) vfs.mkdir('/tmp', true);
-  // WebAssembly threads (napi-rs wasm32-wasi builds) may be spawned while this thread is blocked: have runtimes ready.
-  if (!wasiChildThread() && Object.keys(msg.nodeModules ?? {}).some((rel) => /-wasm32-wasi\/package\.json$/.test(rel))) warmRuntimes(msg.base, WARM_RUNTIMES);
+  // WebAssembly threads (napi-rs WebAssembly builds) may be spawned while this thread is blocked: have runtimes ready.
+  if (!wasiChildThread() && Object.keys(msg.nodeModules ?? {}).some((rel) => WASI_PACKAGE_JSON.test(rel))) warmRuntimes(msg.base, WARM_RUNTIMES);
 
   const child = thread?.process;
   proc = createProcess({ cwd: msg.cwd, env: { NODE_ENV: 'development', HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin', TMPDIR: '/tmp', ...msg.env }, argv: ['/usr/local/bin/node'], write, send: msg.ipc || child?.ipc ? (data) => post({ type: 'message', data }) : undefined, stdin: child?.stdin });
