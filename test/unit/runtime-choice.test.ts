@@ -32,15 +32,20 @@ test('a Next.js app with a Go handler is unsupported, before anything is install
   };
   assert.match(reason(next({ 'app/api/hello/route.go': 'package main' }))!, /^app\/api\/hello\/route\.go: Next\.js handlers written in Go/);
   assert.match(reason(next({ 'src/app/route.go': 'package main' }))!, /^src\/app\/route\.go:/);
-  assert.match(reason(next({ 'proxy.go': 'package main' }))!, /^proxy\.go:/);
+  // proxy.go only with experimental.goRoutes: without it, Next.js does not look for one.
+  const goRoutes = { 'next.config.ts': 'export default { experimental: { goRoutes: true } };' };
+  assert.match(reason(next({ ...goRoutes, 'proxy.go': 'package main' }))!, /^proxy\.go:/);
+  assert.equal(reason(next({ 'proxy.go': 'package main' })), null);
+  assert.equal(reason(next({ 'next.config.ts': 'export default { experimental: { goRoutes: false } };', 'proxy.go': 'package main' })), null);
+  assert.match(reason(next({ 'apps/web/next.config.mjs': 'export default { experimental: { goRoutes: true } }', 'apps/web/proxy.go': '' }, 'apps/web'))!, /^apps\/web\/proxy\.go:/);
   assert.match(reason(next({ 'apps/web/app/x/route.go': 'package main' }, 'apps/web'))!, /^apps\/web\/app\/x\/route\.go:/);
   // Go elsewhere is not a handler: a helper package, another workspace package, a proxy.go not at the convention level.
   assert.equal(reason(next({ 'app/page.tsx': '', 'lib/route.go': 'package lib', 'tools/proxy.go': 'package main', 'app/x/proxy.go': '' })), null);
   assert.equal(reason(next({ 'apps/api/app/route.go': 'package main' }, 'apps/web')), null);
   // Only the app directory Next.js uses: app/ before src/app/, and proxy.go at its level.
-  assert.equal(reason(next({ 'app/page.tsx': '', 'src/app/api/route.go': 'package main', 'src/proxy.go': 'package main' })), null);
-  assert.match(reason(next({ 'src/app/page.tsx': '', 'src/proxy.go': 'package main' }))!, /^src\/proxy\.go:/);
-  assert.equal(reason(next({ 'src/app/page.tsx': '', 'proxy.go': 'package main' })), null);
+  assert.equal(reason(next({ ...goRoutes, 'app/page.tsx': '', 'src/app/api/route.go': 'package main', 'src/proxy.go': 'package main' })), null);
+  assert.match(reason(next({ ...goRoutes, 'src/app/page.tsx': '', 'src/proxy.go': 'package main' }))!, /^src\/proxy\.go:/);
+  assert.equal(reason(next({ ...goRoutes, 'src/app/page.tsx': '', 'proxy.go': 'package main' })), null);
   // Private folders (_name) are not routes.
   assert.equal(reason(next({ 'app/_examples/route.go': 'package main', 'app/api/_lib/x/route.go': '' })), null);
   assert.match(reason(next({ 'app/(group)/api/route.go': 'package main' }))!, /^app\/\(group\)\/api\/route\.go:/);
