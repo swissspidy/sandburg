@@ -119,7 +119,8 @@ export function compileWhenWritten(path: string): void {
   }
   toSend.add(path);
   const at = sentAt.get(path);
-  if (at !== undefined && performance.now() - at < STREAMING_MS) {
+  // A file still being written (its quiet period not over) waits for it, however long it is written.
+  if (quiet.has(path) || (at !== undefined && performance.now() - at < STREAMING_MS)) {
     nativeClearTimeout(quiet.get(path));
     quiet.set(path, nativeSetTimeout(() => send(path), QUIET_MS));
   } else if (!batched) {

@@ -165,3 +165,20 @@ test('a file still being written in pieces when it is required is sent at once, 
   assert.equal(compiledAhead(file), 'out:exports.a = async () => 1;\nexports.b = async () => 2;\n');
   assert.equal(sent.filter((m) => m.path === file).length, 2);
 });
+
+test('a file written in pieces for longer than the streaming window is still sent once its writes stop', async () => {
+  start();
+  answer = (m) => `out:${new TextDecoder().decode(m.bytes)}`;
+  const file = `${DIR}/slow.js`;
+  const pieces = Array.from({ length: 20 }, (_, i) => `exports.f${i} = async () => ${i};\n`);
+  vfs.write(file, new TextEncoder().encode(pieces[0]));
+  // A piece every 20 ms: 400 ms of writes, past the 250 ms after the first send.
+  for (const piece of pieces.slice(1)) {
+    await new Promise((r) => setTimeout(r, 20));
+    vfs.writeAt(file, new TextEncoder().encode(piece), 'end');
+  }
+  await new Promise((r) => setTimeout(r, 120));
+  const sends = sent.filter((m) => m.path === file);
+  assert.equal(sends.length, 2);
+  assert.equal(new TextDecoder().decode(sends[1].bytes), pieces.join(''));
+});
