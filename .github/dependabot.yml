@@ -68,19 +68,6 @@ updates:
       - dependency-name: vue-router
         versions: ["5.5.2"]
 
-  # The fidelity corpus is scripts/corpus/generate.ts's output, versions pinned, and corpus.test.ts
-  # checks it byte for byte against the generator: no version or security updates, which would fail it
-  # (a version moves in the generator, with the corpus generated again).
-  - package-ecosystem: npm
-    directories: ["/corpus/*"]
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 0
-    ignore:
-      - dependency-name: "*"
-
   - package-ecosystem: github-actions
     # / is the workflows and the repository's own action (action.yml); the local composite actions pin
     # actions of their own.
