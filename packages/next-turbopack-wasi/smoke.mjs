@@ -21,7 +21,7 @@ const started = performance.now();
 const elapsed = () => `${((performance.now() - started) / 1000).toFixed(1)} s`;
 const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--turbopack', '-p', String(port)], {
   cwd: app,
-  env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: 'sandburg-next-turbopack-wasi' },
+  env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: '@swissspidy/next-turbopack-wasi' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let log = '';

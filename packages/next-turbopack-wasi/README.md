@@ -1,4 +1,4 @@
-# sandburg-next-turbopack-wasi
+# @swissspidy/next-turbopack-wasi
 
 Next.js's napi bindings, Turbopack and SWC in one module, built for WebAssembly
 (`wasm32-wasip1-threads`). `next dev` can then run Turbopack where its native bindings cannot load:
@@ -6,13 +6,15 @@ in [Sandburg](https://github.com/swissspidy/sandburg)'s in-browser Node.js runti
 
 Each version is built from one Next.js release and only works with that release. Version
 `16.5.0-sandburg.1` is Next.js 16.5.0's first build. The `sandburg` field of `package.json` names the
-release and the vercel/next.js commit it was built from.
+release and the vercel/next.js commit it was built from. The dist-tag `next-<major>.<minor>` (for
+example `next-16.5`) points at the newest build for that Next.js line, and `latest` at the newest
+line's.
 
 ## Use
 
 ```sh
-npm install next@16.5.0 sandburg-next-turbopack-wasi@16.5.0-sandburg.1
-__INTERNAL_CUSTOM_TURBOPACK_BINDINGS=sandburg-next-turbopack-wasi NEXT_TEST_WASM= npm exec -- next dev --turbopack
+npm install next@16.5.0 @swissspidy/next-turbopack-wasi@16.5.0-sandburg.1
+__INTERNAL_CUSTOM_TURBOPACK_BINDINGS=@swissspidy/next-turbopack-wasi NEXT_TEST_WASM= npm exec -- next dev --turbopack
 ```
 
 Until the package is on npm, build it and pack the output directory
@@ -21,7 +23,7 @@ from the repository root
 `next-turbopack-wasi` artifact of a [workflow run](../../.github/workflows/next-turbopack-wasi.yml) on
 `main`, including one started by hand on `main`: a run on any other ref, such as a pull request's,
 builds code that may not be reviewed. Then, in your app's directory, install the tarball by its path in
-place of the version above: `npm install /path/to/sandburg-next-turbopack-wasi-16.5.0-sandburg.1.tgz`.
+place of the version above: `npm install /path/to/swissspidy-next-turbopack-wasi-16.5.0-sandburg.1.tgz`.
 
 `next.config` needs no changes. The build changes three defaults:
 
