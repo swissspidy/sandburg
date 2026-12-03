@@ -129,8 +129,9 @@ interface EcdhConstructor {
   convertKey: typeof EcdhKeys.convertKey;
   prototype: EcdhKeys;
 }
-export const ECDH = function ECDH(curve: string) {
-  return new EcdhKeys(curve);
+export const ECDH = function ECDH(this: unknown, curve: string) {
+  // new.target: a subclass's instances are its own, with the keys' private fields.
+  return Reflect.construct(EcdhKeys, [curve], new.target ?? EcdhKeys) as EcdhKeys;
 } as unknown as EcdhConstructor;
 ECDH.prototype = EcdhKeys.prototype;
 Object.defineProperty(EcdhKeys.prototype, 'constructor', { value: ECDH, writable: true, configurable: true });

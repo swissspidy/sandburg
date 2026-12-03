@@ -1454,6 +1454,7 @@ test('crypto: ECDSA signatures are RFC 6979\'s and Node verifies each; ECDH on e
     const ecdhApi = {
       restored: f.computeSecret(g.getPublicKey()).equals(g.computeSecret(f.getPublicKey())),
       callable: crypto.ECDH('prime256v1') instanceof crypto.ECDH && crypto.createECDH('secp256k1') instanceof crypto.ECDH,
+      subclass: (() => { class Session extends crypto.ECDH { marker() { return 'm'; } } const s = new Session('prime256v1'); return s instanceof Session && s.marker() + s.generateKeys().length; })(),
       copied: (() => { const k = g.getPublicKey(); k.fill(0); return g.getPublicKey()[0]; })(),
       noFormat: [g.getPublicKey('hex', ''), g.getPublicKey('hex', null)].every((k) => k === g.getPublicKey('hex')),
     };
@@ -1464,7 +1465,7 @@ test('crypto: ECDSA signatures are RFC 6979\'s and Node verifies each; ECDH on e
   const got = JSON.parse(r.stdout) as { signatures: [string, string][][]; verified: boolean[]; ecdh: Record<string, string>[]; errors: Record<string, unknown>; ecdhApi: unknown; ed25519Small: boolean };
   assert.equal(nodeCrypto.verify(null, Buffer.alloc(0), nodeCrypto.createPublicKey({ key: edJwk, format: 'jwk' }), Buffer.from(edSig, 'hex')), false, 'Node refuses the signature');
   assert.equal(got.ed25519Small, false);
-  assert.deepEqual(got.ecdhApi, { restored: true, callable: true, copied: 4, noFormat: true });
+  assert.deepEqual(got.ecdhApi, { restored: true, callable: true, subclass: 'm65', copied: 4, noFormat: true });
   signing.forEach(({ namedCurve, publicKey, privateKey }, c) => {
     const d = Buffer.from(nodeCrypto.createPrivateKey(privateKey).export({ format: 'jwk' }).d!, 'base64url');
     const rfc6979 = (alg: string, i: number, format: 'der' | 'compact') =>
