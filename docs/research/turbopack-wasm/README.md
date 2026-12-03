@@ -1,7 +1,10 @@
 # Spike: Turbopack on WebAssembly (wasm32-wasip1-threads)
 
-Status: spike, 2026-12-03. Nothing here changes Sandburg. The loader, the Next.js patch and the build
-are now the package [`@swissspidy/next-turbopack-wasi`](../../../packages/next-turbopack-wasi/README.md).
+Status: spike, 2026-12-03. The loader, the Next.js patch and the build are now the package
+[`@swissspidy/next-turbopack-wasi`](../../../packages/next-turbopack-wasi/README.md). Since then, a Next.js
+app that depends on it runs Turbopack in Sandburg (opt-in, `src/framework.ts`). With the package
+installed from the registry, a warm run of the fixture below took 11–12 s with 116 requests,
+where the spike took 26 s with 1,071 requests.
 
 ## Question
 

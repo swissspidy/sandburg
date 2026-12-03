@@ -746,3 +746,29 @@ for (const [parent, server] of Object.entries(crashCases)) {
     assert.ok(Date.now() - started < 30_000, `the run took ${Date.now() - started} ms`);
   });
 }
+
+test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next dev with Turbopack, HMR included", async () => {
+  const dir = fixture('next-app-router');
+  const plain = await loadProject(dir);
+  const pkg = JSON.parse(String(plain.files['package.json'])) as { dependencies: Record<string, string> };
+  assert.equal(pkg.dependencies.next, '16.5.0', 'the package below is built for this release');
+  pkg.dependencies['@swissspidy/next-turbopack-wasi'] = '16.5.0-sandburg.1';
+  const project = projectFromFiles({ ...plain.files, 'package.json': JSON.stringify(pkg, null, 2) }, { name: 'next-turbopack-wasi', path: 'next-turbopack-wasi' });
+  const own = ((await import(`${dir}/checks.spec.ts`)) as { default: Checks }).default;
+  const hmr = ((await import(`${dir}/hmr.spec.ts`)) as { default: Checks }).default;
+  let scripts: string[] = [];
+  const result = await session.run(project, {
+    outDir,
+    checks: {
+      ...own,
+      ...hmr,
+      'the page is built by Turbopack': async ({ app }) => {
+        scripts = await app.locator('script[src]').evaluateAll((els) => els.map((e) => e.getAttribute('src') ?? ''));
+      },
+    },
+  });
+  assert.equal(result.status, 'passed', JSON.stringify(result.failure ?? result.checks.filter((c) => c.status !== 'passed'), null, 2));
+  // Turbopack's chunks and its HMR client; webpack's runtime chunk is webpack.js.
+  assert.ok(scripts.some((src) => /\/_next\/static\/chunks\/turbopack-/.test(src)), scripts.join('\n'));
+  assert.ok(!scripts.some((src) => /\/_next\/static\/chunks\/webpack\.js/.test(src)), scripts.join('\n'));
+});
