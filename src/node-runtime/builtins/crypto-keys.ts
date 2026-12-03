@@ -907,8 +907,15 @@ export function makeSigning(deps: KeyDeps) {
         if (algorithm != null) throw err(new Error('error:1C80007A:Provider routines::invalid digest'), 'ERR_OSSL_INVALID_DIGEST');
         if (sig.length !== 64) return false;
         try {
-          // RFC 8032's checks, as OpenSSL's (not ZIP 215's looser ones).
-          return ed25519.verify(sig, bytes, k.pub, { zip215: false });
+          // RFC 8032's checks, as OpenSSL's (not ZIP 215's looser ones), and OpenSSL's equation
+          // [S]B = R + [k]A without the cofactor, which noble's verify clears: a signature whose R
+          // differs by a point of small order is refused, as in Node.
+          if (!ed25519.verify(sig, bytes, k.pub, { zip215: false })) return false;
+          const { Point } = ed25519;
+          const r = sig.subarray(0, 32);
+          const s = BigInt(`0x${Buffer.from(sig.subarray(32)).reverse().toString('hex')}`);
+          const h = BigInt(`0x${Buffer.from(hash('sha512', r, k.pub, bytes)).reverse().toString('hex')}`) % Point.Fn.ORDER;
+          return Point.BASE.multiplyUnsafe(s).equals(Point.fromBytes(r, false).add(Point.fromBytes(k.pub, false).multiplyUnsafe(h)));
         } catch {
           return false;
         }

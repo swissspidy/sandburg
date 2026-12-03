@@ -1388,7 +1388,7 @@ test('crypto: ripemd160, ECDH, Diffie-Hellman, RSA sign and encrypt, as in Node'
 // was not RFC 6979's when it had a leading zero byte (GHSA-848j-6mx2-7j84): on P-521, about one
 // signature in 250 (valid, but signed with another nonce than the same message's elsewhere, which
 // can give the key away). Every signature here is RFC 6979's, and Node verifies it.
-test('crypto: ECDSA signatures are RFC 6979\'s and Node verifies each; ECDH on each curve, its formats and errors, as in Node', { timeout: 120_000 }, async () => {
+test('crypto: ECDSA signatures are RFC 6979\'s and Node verifies each; ECDH on each curve, its formats and errors, and Ed25519\'s equation without the cofactor, as in Node', { timeout: 120_000 }, async () => {
   const nodeCrypto = await import('node:crypto');
   const { p256, p384, p521 } = await import('@noble/curves/nist.js');
   const { secp256k1 } = await import('@noble/curves/secp256k1.js');
@@ -1397,6 +1397,16 @@ test('crypto: ECDSA signatures are RFC 6979\'s and Node verifies each; ECDH on e
     const { publicKey, privateKey } = nodeCrypto.generateKeyPairSync('ec', { namedCurve, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
     return { namedCurve, publicKey, privateKey, count: namedCurve === 'secp521r1' ? 1000 : 300 };
   });
+  // An Ed25519 signature whose R is off by the point of order 2 (A = B, R = B + T, S = 1 + k): it holds
+  // with the cofactor cleared (noble's verify), not without it (OpenSSL's), so Node refuses it.
+  const { ed25519 } = await import('@noble/curves/ed25519.js');
+  const { Point } = ed25519;
+  const le = (b: Uint8Array) => BigInt(`0x${Buffer.from(b).reverse().toString('hex') || '0'}`);
+  const edA = Point.BASE.toBytes();
+  const edR = Point.BASE.add(Point.fromAffine({ x: 0n, y: Point.Fp.ORDER - 1n })).toBytes();
+  const edS = (1n + (le(nodeCrypto.createHash('sha512').update(edR).update(edA).digest()) % Point.Fn.ORDER)) % Point.Fn.ORDER;
+  const edSig = Buffer.concat([edR, Buffer.from(edS.toString(16).padStart(64, '0'), 'hex').reverse()]).toString('hex');
+  const edJwk = { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(edA).toString('base64url') };
   const curves = ['prime192v1', 'secp224r1', 'prime256v1', 'secp256k1', 'secp384r1', 'secp521r1'];
   const peers = curves.map((c) => {
     const e = nodeCrypto.createECDH(c);
@@ -1430,11 +1440,31 @@ test('crypto: ECDSA signatures are RFC 6979\'s and Node verifies each; ECDH on e
       badPrivate: error(() => e.setPrivateKey(Buffer.alloc(32))),
       offCurve: error(() => e.generateKeys() && e.computeSecret(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]))),
       format: error(() => e.getPublicKey(null, 'odd')),
+      notAPoint: error(() => e.setPublicKey(Buffer.from([4]))),
+      convertNotAPoint: error(() => crypto.ECDH.convertKey(Buffer.from([4]), 'prime256v1')),
+      inherited: error(() => crypto.createECDH('toString')),
+      noPair: error(() => crypto.createECDH('prime256v1').computeSecret(Buffer.from([4]))),
     };
-    console.log(JSON.stringify({ signatures, verified, ecdh, errors }));`;
+    // A public key that is not the private key's is refused until a private key is set again.
+    const f = crypto.createECDH('prime256v1'); f.generateKeys();
+    const g = crypto.createECDH('prime256v1'); g.generateKeys();
+    f.setPublicKey(g.getPublicKey());
+    errors.mismatched = error(() => f.computeSecret(g.getPublicKey()));
+    f.setPrivateKey(f.getPrivateKey());
+    const ecdhApi = {
+      restored: f.computeSecret(g.getPublicKey()).equals(g.computeSecret(f.getPublicKey())),
+      callable: crypto.ECDH('prime256v1') instanceof crypto.ECDH && crypto.createECDH('secp256k1') instanceof crypto.ECDH,
+      copied: (() => { const k = g.getPublicKey(); k.fill(0); return g.getPublicKey()[0]; })(),
+      noFormat: [g.getPublicKey('hex', ''), g.getPublicKey('hex', null)].every((k) => k === g.getPublicKey('hex')),
+    };
+    const ed25519Small = crypto.verify(null, Buffer.alloc(0), crypto.createPublicKey({ key: ${JSON.stringify(edJwk)}, format: 'jwk' }), Buffer.from(${JSON.stringify(edSig)}, 'hex'));
+    console.log(JSON.stringify({ signatures, verified, ecdh, errors, ecdhApi, ed25519Small }));`;
   const r = await h.run({ 'main.js': program }, '/app/main.js');
   assert.equal(r.fatal, null, r.fatal ?? '');
-  const got = JSON.parse(r.stdout) as { signatures: [string, string][][]; verified: boolean[]; ecdh: Record<string, string>[]; errors: Record<string, unknown> };
+  const got = JSON.parse(r.stdout) as { signatures: [string, string][][]; verified: boolean[]; ecdh: Record<string, string>[]; errors: Record<string, unknown>; ecdhApi: unknown; ed25519Small: boolean };
+  assert.equal(nodeCrypto.verify(null, Buffer.alloc(0), nodeCrypto.createPublicKey({ key: edJwk, format: 'jwk' }), Buffer.from(edSig, 'hex')), false, 'Node refuses the signature');
+  assert.equal(got.ed25519Small, false);
+  assert.deepEqual(got.ecdhApi, { restored: true, callable: true, copied: 4, noFormat: true });
   signing.forEach(({ namedCurve, publicKey, privateKey }, c) => {
     const d = Buffer.from(nodeCrypto.createPrivateKey(privateKey).export({ format: 'jwk' }).d!, 'base64url');
     const rfc6979 = (alg: string, i: number, format: 'der' | 'compact') =>
@@ -1458,6 +1488,11 @@ test('crypto: ECDSA signatures are RFC 6979\'s and Node verifies each; ECDH on e
     badPrivate: ['ERR_CRYPTO_INVALID_KEYTYPE', 'Private key is not valid for specified curve.'],
     offCurve: ['ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY', 'Public key is not valid for specified curve'],
     format: ['ERR_CRYPTO_ECDH_INVALID_FORMAT', 'Invalid ECDH format: odd'],
+    notAPoint: ['ERR_CRYPTO_OPERATION_FAILED', 'Failed to convert Buffer to EC_POINT'],
+    convertNotAPoint: ['ERR_CRYPTO_OPERATION_FAILED', 'Failed to convert Buffer to EC_POINT'],
+    inherited: ['ERR_CRYPTO_INVALID_CURVE', 'Invalid EC curve name'],
+    noPair: ['ERR_CRYPTO_INVALID_KEYPAIR', 'Invalid key pair'],
+    mismatched: ['ERR_CRYPTO_INVALID_KEYPAIR', 'Invalid key pair'],
   });
 });
 

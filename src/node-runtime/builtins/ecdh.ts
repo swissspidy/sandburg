@@ -16,27 +16,31 @@ function bytesOf(v: unknown, enc: unknown, name: string): Uint8Array {
   throw err(new TypeError(`The "${name}" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received ${received(v)}`), 'ERR_INVALID_ARG_TYPE');
 }
 const out = (b: Uint8Array, enc: unknown) => {
-  const buf = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+  const buf = Buffer.from(b); // a copy: what a caller changes is not the key
   return typeof enc === 'string' && enc !== 'buffer' ? buf.toString(enc as BufferEncoding) : buf;
 };
 function curveOf(name: unknown) {
   if (typeof name !== 'string') throw err(new TypeError(`The "curve" argument must be of type string. Received ${received(name)}`), 'ERR_INVALID_ARG_TYPE');
-  const c = ECDH_CURVES[name];
+  const c = Object.hasOwn(ECDH_CURVES, name) ? ECDH_CURVES[name] : undefined;
   if (!c) throw err(new TypeError('Invalid EC curve name'), 'ERR_CRYPTO_INVALID_CURVE');
   return c;
 }
+/** As Node's: computeSecret's peer key is invalid; setPublicKey's and convertKey's is not a point. */
 const invalidPublic = () => err(new Error('Public key is not valid for specified curve'), 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY');
-function publicPoint(impl: Impl, size: number, bytes: Uint8Array): Uint8Array {
-  if (!pointShape(bytes, size)) throw invalidPublic();
+const notAPoint = () => err(new Error('Failed to convert Buffer to EC_POINT'), 'ERR_CRYPTO_OPERATION_FAILED');
+function publicPoint(impl: Impl, size: number, bytes: Uint8Array, invalid: () => Error): Uint8Array {
+  if (!pointShape(bytes, size)) throw invalid();
   try {
     return uncompressed(impl, bytes);
   } catch {
-    throw invalidPublic();
+    throw invalid();
   }
 }
+const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 /** An uncompressed point in format: uncompressed (the default), compressed or hybrid. */
 function formatted(impl: Impl, pub: Uint8Array, format: unknown): Uint8Array {
-  if (format === undefined || format === 'uncompressed') return pub;
+  // As Node's: no format (undefined, null, '') is uncompressed.
+  if (!format || format === 'uncompressed') return pub;
   if (format === 'compressed') return impl.Point.fromBytes(pub).toBytes(true);
   if (format === 'hybrid') {
     const h = Uint8Array.from(pub);
@@ -46,7 +50,7 @@ function formatted(impl: Impl, pub: Uint8Array, format: unknown): Uint8Array {
   throw err(new TypeError(`Invalid ECDH format: ${String(format)}`), 'ERR_CRYPTO_ECDH_INVALID_FORMAT');
 }
 
-export class ECDH {
+class EcdhKeys {
   #impl: Impl;
   #size: number;
   #d: Uint8Array | undefined;
@@ -61,7 +65,7 @@ export class ECDH {
   /** A public key (key, in inputEncoding) in another format (and outputEncoding). */
   static convertKey(key: unknown, curve: string, inputEncoding?: string, outputEncoding?: string, format?: string): Buffer | string {
     const c = curveOf(curve);
-    const pub = publicPoint(c.impl, c.size, bytesOf(key, inputEncoding, 'key'));
+    const pub = publicPoint(c.impl, c.size, bytesOf(key, inputEncoding, 'key'), notAPoint);
     return out(formatted(c.impl, pub, format), outputEncoding);
   }
 
@@ -71,8 +75,10 @@ export class ECDH {
   }
 
   computeSecret(otherPublicKey: unknown, inputEncoding?: string, outputEncoding?: string): Buffer | string {
-    const pub = publicPoint(this.#impl, this.#size, bytesOf(otherPublicKey, inputEncoding, 'otherPublicKey'));
-    if (!this.#d) throw err(new Error('Failed to compute ECDH key'), 'ERR_CRYPTO_OPERATION_FAILED');
+    const peer = bytesOf(otherPublicKey, inputEncoding, 'otherPublicKey');
+    // As Node's, before the peer's key: no keys, or a public key (setPublicKey's) that is not the private key's.
+    if (!this.#d || !this.#pub || !same(this.#pub, this.#impl.getPublicKey(this.#d, false))) throw err(new Error('Invalid key pair'), 'ERR_CRYPTO_INVALID_KEYPAIR');
+    const pub = publicPoint(this.#impl, this.#size, peer, invalidPublic);
     // The shared point's x coordinate, as OpenSSL's ECDH derives it.
     return out(this.#impl.getSharedSecret(this.#d, pub, true).subarray(1), outputEncoding);
   }
@@ -106,7 +112,7 @@ export class ECDH {
 
   /** Deprecated in Node (DEP0031), as there: the public key alone, which computeSecret does not use. */
   setPublicKey(publicKey: unknown, encoding?: string): this {
-    this.#pub = publicPoint(this.#impl, this.#size, bytesOf(publicKey, encoding, 'publicKey'));
+    this.#pub = publicPoint(this.#impl, this.#size, bytesOf(publicKey, encoding, 'publicKey'), notAPoint);
     return this;
   }
 
@@ -116,4 +122,18 @@ export class ECDH {
   }
 }
 
-export const createECDH = (curve: string) => new ECDH(curve);
+/** As Node's ECDH: a constructor that can also be called without new. */
+interface EcdhConstructor {
+  new (curve: string): EcdhKeys;
+  (curve: string): EcdhKeys;
+  convertKey: typeof EcdhKeys.convertKey;
+  prototype: EcdhKeys;
+}
+export const ECDH = function ECDH(curve: string) {
+  return new EcdhKeys(curve);
+} as unknown as EcdhConstructor;
+ECDH.prototype = EcdhKeys.prototype;
+Object.defineProperty(EcdhKeys.prototype, 'constructor', { value: ECDH, writable: true, configurable: true });
+ECDH.convertKey = EcdhKeys.convertKey.bind(EcdhKeys);
+
+export const createECDH = (curve: string) => new EcdhKeys(curve);
