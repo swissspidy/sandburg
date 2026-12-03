@@ -93,13 +93,16 @@ What stands between this and Turbopack as Sandburg's Next.js engine:
    pointers are into the shared memory anyway. With that, the persistent cache can come back,
    which removes most of `ready` from a warm run, as webpack's cache does today.
 2. **Install.** The bindings would be an npm package, cached in the package store like any other,
-   rather than a 98 MB project file that is installed again on every run.
+   rather than a 98 MB project file that is installed again on every run. *Since then:* they are the
+   package [`sandburg-next-turbopack-wasi`](../../../packages/next-turbopack-wasi/README.md), built and staged on npm by a workflow.
 3. **Requests.** A Sandburg run makes 1,071 requests; the page alone makes 21 under native
    Turbopack. The rest is probably Turbopack reading `node_modules` through the runtime, which
    webpack's caches avoid. Not investigated.
 4. **Robustness.** wasm is `panic = abort`, so a task that panics takes the whole dev server down,
    where native turbo-tasks catches it. Contended `parking_lot` locks panic according to Vercel's
-   notes. Neither came up in this fixture.
+   notes. Neither came up in this fixture. *Since then:* the package is built with panics that unwind:
+   WebAssembly exception handling plus a standard library rebuilt with it (`-Zbuild-std`). This
+   took the module from 102 MB to 146 MB (26 MB packed). The build still takes about 9 minutes.
 5. **Shipping.** The bindings are version-locked to `next`. Each Next.js release needs a build of
    the patched bindings, until the fixes land upstream. Fixes 1, 2 and 4 belong in vercel/next.js.
 
