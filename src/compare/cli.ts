@@ -7,6 +7,7 @@ import { dockerReference, type DockerReferenceFactory } from '../reference/docke
 import { compare, type CompareReport } from './compare.ts';
 import { renderReport } from './report.ts';
 import { STOP_SIGNALS, Stopped, untilStopped, type StopSignal } from '../stop-signals.ts';
+import { say, warn } from '../terminal.ts';
 
 /**
  * `sandburg compare`: runs `items` in the browser and in the Docker reference and writes the report
@@ -29,7 +30,7 @@ export async function compareCommand(
   // and closes the browser, then exits 130 (149, 143: see STOP_SIGNALS). Runs it cut short are not
   // reported. One while the browser launches closes it once it has.
   const stop = (signal: StopSignal) => {
-    console.error(`${signal}: removing the reference's containers`);
+    warn(`${signal}: removing the reference's containers`);
     return reference
       .disposeAll()
       .then(() => opening?.catch(() => {}))
@@ -41,16 +42,16 @@ export async function compareCommand(
       await opening;
       opened = true;
       if (stopping()) throw new Stopped();
-      if (!session.browserSandbox) console.error(`warning: ${NO_SANDBOX}`);
+      if (!session.browserSandbox) warn(`warning: ${NO_SANDBOX}`);
       const report = await compare(session, items, {
         ...runOptions,
         reference: { name: 'docker', factory: reference },
         parallel: values.parallel,
         prewarm: values.prewarm,
-        log: (line: string) => console.error(line),
+        log: (line: string) => warn(line),
         referenceParallel: Math.min(values.parallel, 3),
         onResult: (side, r, item) => {
-          if (!stopping()) console.error(`${side.padEnd(9)} ${r.status.padEnd(6)} ${(r.timings.totalMs / 1000).toFixed(1).padStart(6)}s  ${item.label}${r.failure ? `  [${r.failure.class}: ${r.failure.rule}]` : ''}`);
+          if (!stopping()) warn(`${side.padEnd(9)} ${r.status.padEnd(6)} ${(r.timings.totalMs / 1000).toFixed(1).padStart(6)}s  ${item.label}${r.failure ? `  [${r.failure.class}: ${r.failure.rule}]` : ''}`);
         },
       });
       if (stopping()) return 0;
@@ -58,10 +59,10 @@ export async function compareCommand(
       await mkdir(dirname(base), { recursive: true });
       await writeFile(`${base}.json`, JSON.stringify(report, null, 2) + '\n');
       await writeFile(`${base}.md`, renderReport(report));
-      console.log(values.json ? JSON.stringify(report, null, 2) : renderReport(report));
-      console.error(`report: ${base}.md, ${base}.json`);
+      say(values.json ? JSON.stringify(report, null, 2) : renderReport(report));
+      warn(`report: ${base}.md, ${base}.json`);
       const code = compareExitCode(report);
-      if (code) console.error('error: nothing to compare (the reference judged no app, or every run of one side ended in error: before its checks, or with checks that did not finish in time)');
+      if (code) warn('error: nothing to compare (the reference judged no app, or every run of one side ended in error: before its checks, or with checks that did not finish in time)');
       return code;
     });
   } finally {

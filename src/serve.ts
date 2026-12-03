@@ -19,6 +19,7 @@ import { parseArgs } from 'node:util';
 import { loadProject } from './project.ts';
 import { SnapshotStore } from './store.ts';
 import type { Project } from './types.ts';
+import { say, warn } from './terminal.ts';
 
 /** The package's prebuilt browser runtime: <package>/dist/browser-runtime, from src/ (a checkout, after `npm run build`) and from dist/. */
 export const DEFAULT_RUNTIME_DIR = fileURLToPath(new URL('../dist/browser-runtime/', import.meta.url));
@@ -134,25 +135,25 @@ export async function serveMain(argv: string[]): Promise<number> {
   try {
     parsed = parseArgs({ args: argv, allowPositionals: true, options: { host: { type: 'string' }, port: { type: 'string' }, store: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
   } catch (err) {
-    console.error(`${(err as Error).message}\n\n${USAGE}`);
+    warn(`${(err as Error).message}\n\n${USAGE}`);
     return 64;
   }
   const { values, positionals } = parsed;
   if (values.help) {
-    console.log(USAGE);
+    say(USAGE);
     return 0;
   }
   // Digits only: Number takes "" for 0 and "0x50" for 80.
   const port = values.port === undefined ? 8787 : /^\d+$/.test(values.port) ? Number(values.port) : NaN;
   if (positionals.length !== 1 || !Number.isInteger(port) || port < 0 || port > 65535) {
-    console.error(USAGE);
+    warn(USAGE);
     return 64;
   }
   let project: Project;
   try {
     project = await loadProject(positionals[0], new SnapshotStore(values.store ?? '.sandburg/store'));
   } catch (err) {
-    console.error(`error: ${(err as Error).message}`);
+    warn(`error: ${(err as Error).message}`);
     return 2;
   }
   const host = values.host ?? '127.0.0.1';
@@ -160,16 +161,16 @@ export async function serveMain(argv: string[]): Promise<number> {
   try {
     served = await serve({ project, host, port });
   } catch (err) {
-    console.error(`error: ${(err as Error).message}`);
+    warn(`error: ${(err as Error).message}`);
     return 2;
   }
-  console.log(`Serving ${project.name} (${project.framework}) at ${served.url}`);
-  console.log("The app runs in your browser: its packages install from the npm registry, and its requests are your browser's, with no egress allowlist (unlike sandburg run). No checks run.");
+  say(`Serving ${project.name} (${project.framework}) at ${served.url}`);
+  say("The app runs in your browser: its packages install from the npm registry, and its requests are your browser's, with no egress allowlist (unlike sandburg run). No checks run.");
   if (!isLoopback(host)) {
     const at = new URL(served.url).port;
-    console.warn(`warning: listening on ${host}, not on 127.0.0.1: whoever reaches it gets the project's source and runs its app. Browsers need HTTPS or localhost for the runtime; forwarding the port over SSH instead (ssh -N -L ${at}:localhost:${at} user@this-machine, from your own) keeps it on localhost.`);
+    warn(`warning: listening on ${host}, not on 127.0.0.1: whoever reaches it gets the project's source and runs its app. Browsers need HTTPS or localhost for the runtime; forwarding the port over SSH instead (ssh -N -L ${at}:localhost:${at} user@this-machine, from your own) keeps it on localhost.`);
   }
-  console.log('Press Ctrl-C to stop.');
+  say('Press Ctrl-C to stop.');
   await new Promise<void>((done) => {
     const stop = () => done();
     process.once('SIGINT', stop);
