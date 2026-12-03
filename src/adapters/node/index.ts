@@ -19,7 +19,7 @@ import { UnsupportedDependencyError, unsupportedDependency } from './spec-guard.
 import { withGitPackages } from './git-packages.ts';
 import { NODE_VERSION } from '../../node-runtime/version.ts';
 import type { AdapterDescriptor, HostInstallOptions, HostRequest, HostResponse, Project } from '../../types.ts';
-import { parsePackageJson } from '../../framework.ts';
+import { frameworkInfo, parsePackageJson } from '../../framework.ts';
 import { offlineInstall } from './npm-cli.ts';
 import { compiled, compileForRuntime, projectHasTopLevelAwait, storeCompiles, warmCompiler, type CompileKind } from './compile.ts';
 import { TRANSFORM_VERSION, tmpSuffix, type InstallInfo } from './install.ts';
@@ -414,6 +414,8 @@ export const node: AdapterDescriptor = {
         if (e instanceof UnsupportedDependencyError) return { verdict: 'unsupported', reason: e.message };
       }
     }
+    const unsupported = frameworkInfo(project.framework)?.node?.unsupported?.(project.files, project.app);
+    if (unsupported) return { verdict: 'unsupported', reason: unsupported };
     if (project.framework === 'next' || project.framework === 'static') return { verdict: 'supported' };
     if (startCommand(project) || devScript(project)) return { verdict: 'supported' };
     const scripts = project.packageJson?.scripts ?? {};

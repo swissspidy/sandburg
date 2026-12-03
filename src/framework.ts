@@ -43,6 +43,11 @@ export interface FrameworkInfo {
      * the project's own.
      */
     mountFiles?(files: FileTree): Record<string, string>;
+    /**
+     * What of the project the runtime cannot run, said before anything is installed (the node
+     * runtime's probe): a reason, or null. `app` is the workspace package that runs, if not the root.
+     */
+    unsupported?(files: FileTree, app: string | undefined): string | null;
   };
   /** How the Docker reference (reference/docker.ts) starts its dev server: the script and the arguments for where it listens. */
   reference?: { script(pkg: PackageJson | null): string; listen(host: string, port: number): string[] };
@@ -67,6 +72,24 @@ function svelteKitTsconfigStubs(files: FileTree): Record<string, string> {
   return stubs;
 }
 
+/**
+ * A Next.js handler written in Go (Next.js 16.5's `route.go` in the app directory, `proxy.go` beside
+ * it): Turbopack compiles it with the Go toolchain into a program that listens on 127.0.0.1, and Next.js
+ * proxies to it. The runtime has no Go toolchain, runs Next.js with webpack, which refuses route.go,
+ * and starts no native programs (docs/research/turbopack-wasm/README.md, "Go routes").
+ */
+function nextGoHandler(files: FileTree, app: string | undefined): string | null {
+  const root = app ? `${app.replace(/\/+$/, '')}/` : '';
+  for (const path of Object.keys(files)) {
+    if (!path.startsWith(root)) continue;
+    const rel = path.slice(root.length);
+    if (/^(?:src\/)?app\/(?:[^/]+\/)*route\.go$/.test(rel) || /^(?:src\/)?proxy\.go$/.test(rel)) {
+      return `${path}: Next.js handlers written in Go (route.go, proxy.go) need Turbopack and the Go toolchain, which the node runtime does not have`;
+    }
+  }
+  return null;
+}
+
 const configFile = (name: string) => (paths: string[]) => paths.some((p) => new RegExp(`^${name}\\.config\\.[cm]?[jt]s$`).test(p));
 
 /** The frameworks, in the order detection tries them: the ones built on Vite before Vite. */
@@ -86,6 +109,7 @@ export const FRAMEWORKS: Record<Exclude<Framework, 'unknown'>, FrameworkInfo> = 
       env: { NEXT_TEST_WASM: '1', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' },
       /** next dev's server chunks (.next/server before Next.js 16). */
       compileAhead: ['.next/dev/server', '.next/server'],
+      unsupported: nextGoHandler,
     },
     reference: { script: () => 'dev', listen: (host, port) => ['-H', host, '-p', String(port)] },
   },

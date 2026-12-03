@@ -22,3 +22,24 @@ test('a project with nothing to start is unsupported', () => {
   const probe = getAdapter('node').probe(project);
   assert.equal(probe.verdict, 'unsupported');
 });
+
+test('a Next.js app with a Go handler is unsupported, before anything is installed', () => {
+  const next = (files: Record<string, string>, app?: string) =>
+    ({ name: 'web', path: '/x', files: { 'package.json': '{"dependencies":{"next":"16.5.0"}}', ...files }, packageJson: { dependencies: { next: '16.5.0' } }, framework: 'next', app }) as unknown as Project;
+  const reason = (p: Project) => {
+    const probe = getAdapter('node').probe(p);
+    return probe.verdict === 'unsupported' ? probe.reason : null;
+  };
+  assert.match(reason(next({ 'app/api/hello/route.go': 'package main' }))!, /^app\/api\/hello\/route\.go: Next\.js handlers written in Go/);
+  assert.match(reason(next({ 'src/app/route.go': 'package main' }))!, /^src\/app\/route\.go:/);
+  assert.match(reason(next({ 'proxy.go': 'package main' }))!, /^proxy\.go:/);
+  assert.match(reason(next({ 'apps/web/app/x/route.go': 'package main' }, 'apps/web'))!, /^apps\/web\/app\/x\/route\.go:/);
+  // Go elsewhere is not a handler: a helper package, another workspace package, a proxy.go not at the convention level.
+  assert.equal(reason(next({ 'app/page.tsx': '', 'lib/route.go': 'package lib', 'tools/proxy.go': 'package main', 'app/x/proxy.go': '' })), null);
+  assert.equal(reason(next({ 'apps/api/app/route.go': 'package main' }, 'apps/web')), null);
+});
+
+test('a Go handler outside a Next.js app is not the Next.js check', () => {
+  const project = { name: 'v', path: '/x', files: { 'package.json': '{"scripts":{"dev":"vite"}}', 'app/route.go': '' }, packageJson: { scripts: { dev: 'vite' } }, framework: 'vite' } as unknown as Project;
+  assert.deepEqual(getAdapter('node').probe(project), { verdict: 'supported' });
+});
