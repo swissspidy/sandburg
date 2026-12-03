@@ -22,6 +22,12 @@ updates:
       dev-dependencies:
         dependency-type: development
         update-types: [minor, patch]
+    ignore:
+      # minimatch is path.matchesGlob in the Node runtime (src/node-runtime/builtins/glob.ts), pinned to
+      # the major Node bundles. minimatch 11 no longer matches an empty path with extglobs such as
+      # *(abc), ?(a|b) and !(a), which Node's matchesGlob does (#225). Take 11 when Node bundles it.
+      - dependency-name: minimatch
+        versions: [">= 11"]
 
   - package-ecosystem: npm
     directories: ["/fixtures/*", "/fixtures/react-express-split/*"]
