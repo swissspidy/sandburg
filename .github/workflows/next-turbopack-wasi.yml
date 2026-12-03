@@ -9,9 +9,8 @@
 #   this workflow and the npm-next-turbopack-wasi environment. A staged version goes public once a
 #   maintainer approves it on npmjs.com.
 #
-# Versions are <next>-sandburg.<n>. Each Next.js line has a dist-tag, next-<major>.<minor>, for its
-# newest patched release, and latest is the newest patched release, so a rebuild of an older release
-# moves neither.
+# Versions are <next>-sandburg.<n>. latest is the newest build of the newest patched release; a build
+# of an older release gets next-<version>, so latest never moves back.
 name: Next.js Turbopack WASI
 
 on:
@@ -49,7 +48,6 @@ jobs:
       contents: read
     outputs:
       tag: ${{ steps.build.outputs.tag }}
-      line-tag: ${{ steps.build.outputs.line-tag }}
     env:
       NEXT_VERSION: ${{ inputs.next || 'unset' }}
       PACKAGE_VERSION: ${{ inputs.package-version }}
@@ -74,19 +72,11 @@ jobs:
             echo "::error::package version $PACKAGE_VERSION is not $NEXT_VERSION-sandburg.<n>"; exit 1
           fi
           export PACKAGE_VERSION
-          # The stage takes one dist-tag. latest: the newest release with a patch here. Else
-          # next-<major>.<minor>: the newest patched release of its line. Else (an older release of a
-          # line, rebuilt) next-<version>, so that neither latest nor the line's tag moves back.
-          line="$(echo "$NEXT_VERSION" | cut -d. -f1-2)"
-          line_tag="next-$line"
-          patched="$(ls packages/next-turbopack-wasi/patches/ | sed -n 's/^v\(.*\)\.patch$/\1/p' | sort -V)"
-          newest="$(echo "$patched" | tail -n1)"
-          newest_in_line="$(echo "$patched" | awk -v p="$line." 'index($0, p) == 1' | tail -n1)"
-          if [ "$NEXT_VERSION" = "$newest" ]; then tag=latest
-          elif [ "$NEXT_VERSION" = "$newest_in_line" ]; then tag="$line_tag"
-          else tag="next-$NEXT_VERSION"; line_tag="$tag"; fi
+          # The stage takes one dist-tag: latest for the newest release with a patch here, else
+          # next-<version>, so that latest never moves back.
+          newest="$(ls packages/next-turbopack-wasi/patches/ | sed -n 's/^v\(.*\)\.patch$/\1/p' | sort -V | tail -n1)"
+          if [ "$NEXT_VERSION" = "$newest" ]; then tag=latest; else tag="next-$NEXT_VERSION"; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "line-tag=$line_tag" >> "$GITHUB_OUTPUT"
           packages/next-turbopack-wasi/build.sh "$NEXT_VERSION" "$RUNNER_TEMP/package"
           mkdir "$RUNNER_TEMP/dist"
           npm pack "$RUNNER_TEMP/package" --pack-destination "$RUNNER_TEMP/dist"
@@ -124,13 +114,9 @@ jobs:
       - name: Stage
         env:
           TAG: ${{ needs.build.outputs.tag }}
-          LINE_TAG: ${{ needs.build.outputs.line-tag }}
         run: |
           npm stage publish ./release/*.tgz --access public --tag "$TAG" > stage.log
           cat stage.log
           stage_id="$(sed -n 's/.*(staged with id \(.*\))$/\1/p' stage.log)"
           spec="$(tar -xOzf ./release/*.tgz package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0)); p.name + "@" + p.version')"
-          {
-            echo "Staged $spec with dist-tag $TAG: approve it under Staged Packages on npmjs.com, or with \`npm stage approve ${stage_id:-<stage-id>}\`."
-            if [ "$TAG" != "$LINE_TAG" ]; then echo "Then tag its line too: \`npm dist-tag add $spec $LINE_TAG\`."; fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Staged $spec with dist-tag $TAG: approve it under Staged Packages on npmjs.com, or with \`npm stage approve ${stage_id:-<stage-id>}\`." >> "$GITHUB_STEP_SUMMARY"
