@@ -6,10 +6,9 @@ in [Sandburg](https://github.com/swissspidy/sandburg)'s in-browser Node.js runti
 
 Each version is built from one Next.js release and only works with that release. Version
 `16.5.0-sandburg.1` is Next.js 16.5.0's first build. The `sandburg` field of `package.json` names the
-release and the vercel/next.js commit it was built from. The dist-tag `next-<major>.<minor>` (for
-example `next-16.5`) points at the newest build of that line's newest patched release, and `latest`
-at the newest patched release's. A rebuild of an older release gets `next-<version>` instead, so it
-moves neither.
+release and the vercel/next.js commit it was built from. The dist-tag `latest` points at the newest build
+of the newest patched release. A build of an older release gets `next-<version>` (for example
+`next-16.4.2`) instead, so `latest` never moves back.
 
 ## Use
 
@@ -49,11 +48,7 @@ so a Turbopack task that panics reports an error instead of ending the dev serve
 package. The [Next.js Turbopack WASI workflow](../../.github/workflows/next-turbopack-wasi.yml) runs the
 build and tests the package with `smoke.mjs`. A run started by hand with `publish` set also stages it
 on npm; a maintainer then approves the stage (under Staged Packages on npmjs.com, or with
-`npm stage approve <id>`) before the version is public. A stage takes one dist-tag, so a version
-staged as `latest` does not yet move its line's tag: once it is approved, run the
-`npm dist-tag add @swissspidy/next-turbopack-wasi@<version> next-<major>.<minor>` command that the
-run's summary prints, unless `npm dist-tag ls @swissspidy/next-turbopack-wasi` shows that the line's
-tag already points at a newer build.
+`npm stage approve <id>`) before the version is public.
 
 The patch fixes three things the WebAssembly build needs, and sets the defaults above:
 
