@@ -16,10 +16,11 @@ __INTERNAL_CUSTOM_TURBOPACK_BINDINGS=sandburg-next-turbopack-wasi NEXT_TEST_WASM
 ```
 
 Until the package is on npm, build it and pack the output directory
-(`build.sh 16.5.0 out && npm pack ./out`, see [How it is built](#how-it-is-built)). Or download the
+from the repository root
+(`packages/next-turbopack-wasi/build.sh 16.5.0 out && npm pack ./out`, see [How it is built](#how-it-is-built)). Or download the
 `next-turbopack-wasi` artifact of a [workflow run](../../.github/workflows/next-turbopack-wasi.yml) on
-`main` or started by hand: a pull request's run builds that pull request's code, which may not be
-reviewed. Then install the tarball in place of the version above:
+`main`, including one started by hand on `main`: a run on any other ref, such as a pull request's,
+builds code that may not be reviewed. Then install the tarball in place of the version above:
 `npm install ./sandburg-next-turbopack-wasi-16.5.0-sandburg.1.tgz`.
 
 `next.config` needs no changes. The build changes three defaults:
