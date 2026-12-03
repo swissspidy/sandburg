@@ -9,7 +9,7 @@
  * share the packages: source patches and WebAssembly builds (adapters/node/install-rules.ts),
  * deferred imports (adapters/node/deferred-imports.ts). docs/architecture.md lists the rest.
  */
-import type { FileTree, Framework, PackageJson } from './types.ts';
+import type { FileContent, FileTree, Framework, PackageJson } from './types.ts';
 
 export interface FrameworkInfo {
   /** Its name, as people write it. */
@@ -79,10 +79,13 @@ function svelteKitTsconfigStubs(files: FileTree): Record<string, string> {
  * answers 500 ("route.go requires Turbopack"), with experimental.goRoutes on or off
  * (docs/research/turbopack-wasm/README.md, "Go routes"). proxy.go is a handler only with goRoutes on:
  * without it, Next.js does not look for one. Only the app directory Next.js uses counts (app/, else
- * src/app/), and not its private folders (_name).
+ * src/app/), and not its private folders (_name). A goRoutes set to anything but `false` (a variable,
+ * an expression) counts as on. An app whose `next` dependency is older than 16.5 has none: route.go is
+ * not one of its page extensions.
  */
 function nextGoHandler(files: FileTree, app: string | undefined): string | null {
   const root = app ? `${app.replace(/\/+$/, '')}/` : '';
+  if (nextBefore('16.5', files[`${root}package.json`])) return null;
   const rels = Object.keys(files).filter((p) => p.startsWith(root)).map((p) => p.slice(root.length));
   // Next.js reads app/ and pages/ at the root, else in src/, and proxy.go beside them.
   const has = (dir: string) => rels.some((p) => p.startsWith(dir));
@@ -90,9 +93,28 @@ function nextGoHandler(files: FileTree, app: string | undefined): string | null 
   const route = new RegExp(`^${level}app/(?:[^_/][^/]*/)*route\\.go$`);
   // Comments left out (a line comment does not start after a colon: not a URL's //).
   const config = (p: string) => codeOnly(String(files[`${root}${p}`]));
-  const goRoutes = rels.some((p) => /^next\.config\.[cm]?[jt]s$/.test(p) && /\bgoRoutes\s*:\s*true\b/.test(config(p)));
+  const goRoutes = rels.some((p) => /^next\.config\.[cm]?[jt]s$/.test(p) && /\bgoRoutes\s*:\s*(?!false\b)[^\s,}]/.test(config(p)));
   const found = rels.find((p) => route.test(p) || (goRoutes && p === `${level}proxy.go`));
   return found === undefined ? null : `${root}${found}: Next.js handlers written in Go (route.go, proxy.go) need Turbopack and the Go toolchain, which the node runtime does not have`;
+}
+
+/**
+ * Whether a package.json's `next` dependency is older than `version` (major.minor), from the first
+ * version its range names. False when that cannot be told (no package.json, a tag such as `canary`).
+ */
+function nextBefore(version: string, packageJson: FileContent | undefined): boolean {
+  let spec: unknown;
+  if (typeof packageJson !== 'string') return false;
+  try {
+    const pkg = parsePackageJson<PackageJson>(packageJson);
+    spec = pkg.dependencies?.next ?? pkg.devDependencies?.next;
+  } catch {
+    return false;
+  }
+  const m = typeof spec === 'string' ? /(\d+)\.(\d+)/.exec(spec) : null;
+  if (!m) return false;
+  const [major, minor] = version.split('.').map(Number);
+  return Number(m[1]) < major || (Number(m[1]) === major && Number(m[2]) < minor);
 }
 
 /**
