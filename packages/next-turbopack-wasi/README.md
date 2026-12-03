@@ -1,0 +1,62 @@
+# sandburg-next-turbopack-wasi
+
+Next.js's napi bindings, Turbopack and SWC in one module, built for WebAssembly
+(`wasm32-wasip1-threads`). `next dev` can then run Turbopack where its native bindings cannot load:
+in [Sandburg](https://github.com/swissspidy/sandburg)'s in-browser Node.js runtime, or in any Node.js 24.
+
+Each version is built from one Next.js release and only works with that release. Version
+`16.5.0-sandburg.1` is Next.js 16.5.0's first build. The `sandburg` field of `package.json` names the
+release and the vercel/next.js commit it was built from.
+
+## Use
+
+```sh
+npm install next@16.5.0 sandburg-next-turbopack-wasi@16.5.0-sandburg.1
+__INTERNAL_CUSTOM_TURBOPACK_BINDINGS=sandburg-next-turbopack-wasi NEXT_TEST_WASM= npm exec -- next dev --turbopack
+```
+
+Until the package is on npm, build it and pack the output directory
+from the repository root
+(`packages/next-turbopack-wasi/build.sh 16.5.0 out && npm pack ./out`, see [How it is built](#how-it-is-built)). Or download the
+`next-turbopack-wasi` artifact of a [workflow run](../../.github/workflows/next-turbopack-wasi.yml) on
+`main`, including one started by hand on `main`: a run on any other ref, such as a pull request's,
+builds code that may not be reviewed. Then, in your app's directory, install the tarball by its path in
+place of the version above: `npm install /path/to/sandburg-next-turbopack-wasi-16.5.0-sandburg.1.tgz`.
+
+`next.config` needs no changes. The build changes three defaults:
+
+- **Webpack loaders run in worker threads.** `childProcesses`, Next.js's default plugin runtime, means
+  worker threads here, because a WebAssembly build cannot start processes.
+- **File changes are polled every 300 ms.** WASI has no file system events, and notify's default
+  polling interval is 30 s. A `watchOptions.pollIntervalMs` in `next.config` overrides this.
+- **The persistent cache is off.** Each thread has its own file descriptors, and the cache opens a
+  file on one thread and writes to it on another.
+
+The loader sets `TURBO_TASKS_AVAILABLE_PARALLELISM` to the number of cores, between 2 and 8, unless
+it is already set. WASI cannot report the number of cores, so without it Turbopack would use one thread.
+
+`NEXT_TURBOPACK_WASI_DEBUG=1` logs the module's compile time, its startup, and each new thread.
+
+## How it is built
+
+`build.sh <next.js version> <output directory>` builds the module from vercel/next.js at that release,
+with `patches/v<version>.patch`, and stops unless the release's tag names the commit in
+`patches/v<version>.commit`. The build uses the checkout's nightly Rust with panics set to unwind,
+so a Turbopack task that panics reports an error instead of ending the dev server. It then writes the
+package. The [Next.js Turbopack WASI workflow](../../.github/workflows/next-turbopack-wasi.yml) runs the
+build and tests the package with `smoke.mjs`. A run started by hand with `publish` set also stages it
+on npm; a maintainer then approves the stage (under Staged Packages on npmjs.com, or with
+`npm stage approve <id>`) before the version is public.
+
+The patch fixes three things the WebAssembly build needs, and sets the defaults above:
+
+- It claims pthread key 0 at startup. Otherwise loading the module hangs.
+- `temp_dir()` falls back to `TMPDIR` or `/tmp` on WASI, where Rust's version panics.
+- It starts Turbopack's Tokio runtime on WASI too.
+
+The research note
+[`docs/research/turbopack-wasm`](../../docs/research/turbopack-wasm/README.md) explains each one.
+
+## License
+
+MIT, as Next.js is. `LICENSE` is Next.js's license.

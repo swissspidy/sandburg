@@ -1,0 +1,103 @@
+# Builds sandburg-next-turbopack-wasi (packages/next-turbopack-wasi): Next.js's Turbopack and SWC
+# for wasm32-wasip1-threads, for one Next.js release. It tests the package under Node.js
+# (smoke.mjs: next dev --turbopack serves a page and a route handler, and an edit).
+#
+# - On a pull request that changes the package or this workflow: build and test at the newest
+#   release with a patch (BUILD_NEXT below).
+# - workflow_dispatch: build and test the given release. With publish, then stage the package on npm
+#   (npm's trusted publishing, as release.yml stages sandburg). The package's trusted publisher names
+#   this workflow and the npm-next-turbopack-wasi environment. A staged version goes public once a
+#   maintainer approves it on npmjs.com.
+name: Next.js Turbopack WASI
+
+on:
+  pull_request:
+    paths: ["packages/next-turbopack-wasi/**", ".github/workflows/next-turbopack-wasi.yml"]
+  workflow_dispatch:
+    inputs:
+      next:
+        description: Next.js version (packages/next-turbopack-wasi/patches/v<version>.patch must exist)
+        required: true
+      package-version:
+        description: The package's version (default <next>-sandburg.1)
+        required: false
+      publish:
+        description: Stage the package on npm after it passes
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: next-turbopack-wasi-${{ github.ref }}-${{ inputs.next }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BUILD_NEXT: "16.5.0"
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    # A cold build takes 15-25 minutes on a 4-core runner, the standard library included.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      NEXT_VERSION: ${{ inputs.next || 'unset' }}
+      PACKAGE_VERSION: ${{ inputs.package-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # vercel/next.js's scripts/setup-wasi-env.sh installs emnapi with pnpm, at the version its
+      # package.json pins (through corepack).
+      - run: corepack enable
+      - name: Build
+        run: |
+          if [ "$NEXT_VERSION" = unset ]; then NEXT_VERSION="$BUILD_NEXT"; fi
+          if [ -z "$PACKAGE_VERSION" ]; then PACKAGE_VERSION="$NEXT_VERSION-sandburg.1"; fi
+          export PACKAGE_VERSION
+          packages/next-turbopack-wasi/build.sh "$NEXT_VERSION" "$RUNNER_TEMP/package"
+          mkdir "$RUNNER_TEMP/dist"
+          npm pack "$RUNNER_TEMP/package" --pack-destination "$RUNNER_TEMP/dist"
+      - name: Test
+        run: node packages/next-turbopack-wasi/smoke.mjs "$RUNNER_TEMP"/dist/*.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next-turbopack-wasi
+          path: ${{ runner.temp }}/dist/*.tgz
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Stage on npm
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-next-turbopack-wasi
+    permissions:
+      id-token: write # npm trusted publishing and provenance
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: next-turbopack-wasi
+          path: release
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # A tarball (./: npm would read release/x as a GitHub repository): no install, no lifecycle
+      # scripts. Every version is a prerelease (<next>-sandburg.<n>), which npm publishes only with a tag.
+      - name: Stage
+        run: |
+          npm stage publish ./release/*.tgz --tag latest > stage.log
+          cat stage.log
+          stage_id="$(sed -n 's/.*(staged with id \(.*\))$/\1/p' stage.log)"
+          echo "Staged $(basename ./release/*.tgz): approve it under Staged Packages on npmjs.com, or with \`npm stage approve ${stage_id:-<stage-id>}\`." >> "$GITHUB_STEP_SUMMARY"

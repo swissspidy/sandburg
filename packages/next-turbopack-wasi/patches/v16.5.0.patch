@@ -1,3 +1,18 @@
+diff --git a/crates/next-core/src/next_config.rs b/crates/next-core/src/next_config.rs
+index 62271738..97c8a433 100644
+--- a/crates/next-core/src/next_config.rs
++++ b/crates/next-core/src/next_config.rs
+@@ -731,7 +731,10 @@ pub enum ModuleIds {
+ #[derive(Copy, Clone, Debug, Deserialize)]
+ #[serde(rename_all = "camelCase")]
+ pub enum TurbopackPluginRuntimeStrategy {
++    // A WebAssembly build has no child processes: Next.js's default, childProcesses, means worker
++    // threads there.
+     #[cfg(feature = "worker_pool")]
++    #[cfg_attr(target_family = "wasm", serde(alias = "childProcesses"))]
+     WorkerThreads,
+     #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
+     ChildProcesses,
 diff --git a/crates/next-napi-bindings/src/lib.rs b/crates/next-napi-bindings/src/lib.rs
 index 41a90aef..a2c1e6a8 100644
 --- a/crates/next-napi-bindings/src/lib.rs
@@ -37,6 +52,36 @@ index 41a90aef..a2c1e6a8 100644
 +    #[unsafe(link_section = ".init_array.00099")]
 +    static RESERVE: extern "C" fn() = reserve;
 +}
+diff --git a/crates/next-napi-bindings/src/next_api/project.rs b/crates/next-napi-bindings/src/next_api/project.rs
+index f1a64982..c384d801 100644
+--- a/crates/next-napi-bindings/src/next_api/project.rs
++++ b/crates/next-napi-bindings/src/next_api/project.rs
+@@ -295,7 +295,13 @@ impl From<NapiWatchOptions> for WatchOptions {
+             poll_interval: val
+                 .poll_interval_ms
+                 .filter(|interval| !interval.is_nan() && interval.is_finite() && *interval > 0.0)
+-                .map(|interval| Duration::from_secs_f64(interval / 1000.0)),
++                .map(|interval| Duration::from_secs_f64(interval / 1000.0))
++                // WASI has no file system events: notify polls, every 30 s by default.
++                .or(if cfg!(target_os = "wasi") {
++                    Some(Duration::from_millis(300))
++                } else {
++                    None
++                }),
+         }
+     }
+ }
+@@ -622,7 +628,9 @@ pub fn project_new<'env>(
+             let turbo_tasks = create_turbo_tasks(
+                 PathBuf::from(&options.dist_dir),
+                 &options.next_version,
+-                options.is_persistent_caching_enabled,
++                // On WASI each thread has its own file descriptors, and the persistent cache uses a
++                // file on another thread than the one that opened it.
++                options.is_persistent_caching_enabled && !cfg!(target_os = "wasi"),
+                 dependency_tracking,
+                 BackingStorageOptions {
+                     is_ci: turbo_engine_options.is_ci.unwrap_or(false),
 diff --git a/crates/next-napi-bindings/src/next_api/turbopack_ctx.rs b/crates/next-napi-bindings/src/next_api/turbopack_ctx.rs
 index f3ee9317..f7c00350 100644
 --- a/crates/next-napi-bindings/src/next_api/turbopack_ctx.rs
