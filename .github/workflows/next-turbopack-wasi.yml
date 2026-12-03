@@ -103,10 +103,11 @@ jobs:
         with:
           name: next-turbopack-wasi
           path: release
+      # No registry-url: setup-node would write an .npmrc with a token (a placeholder unless
+      # NODE_AUTH_TOKEN is set), and npm sends a configured token instead of trusted publishing's (E401).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
       # A tarball (./: npm would read release/x as a GitHub repository): no install, no lifecycle
       # scripts. Every version is a prerelease (<next>-sandburg.<n>), which npm publishes only with a
