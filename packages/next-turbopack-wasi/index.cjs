@@ -10,6 +10,7 @@ const { WASI } = require('node:wasi');
 const { Worker } = require('node:worker_threads');
 const { getDefaultContext, instantiateNapiModuleSync, createOnMessage } = require('@napi-rs/wasm-runtime');
 const { INITIAL_PAGES, MAXIMUM_PAGES, debug, overwriteImports, wasiOptions } = require('./shared.cjs');
+const { createChannel } = require('./wasi-fs.cjs');
 
 // WASI cannot tell Turbopack how many cores there are (std::thread::available_parallelism), so it
 // would run on one thread: tell it, through the environment its threads read.
@@ -21,24 +22,35 @@ const module_ = new WebAssembly.Module(fs.readFileSync(wasmPath));
 debug(`compiled ${wasmPath} in ${(performance.now() - started).toFixed(0)} ms`);
 const memory = new WebAssembly.Memory({ initial: INITIAL_PAGES, maximum: MAXIMUM_PAGES, shared: true });
 
+/** Threads must not keep the process alive: Turbopack's live as long as it does. */
+function unref(worker) {
+  for (const s of Object.getOwnPropertySymbols(worker)) {
+    const name = String(s);
+    if (name.includes('kPublicPort') || name.includes('kHandle')) worker[s].ref = () => {};
+  }
+  worker.unref();
+  return worker;
+}
+
+// Every thread's file descriptors are one table, on the file server's thread (wasi-fs.cjs).
+const channel = createChannel();
+unref(new Worker(path.join(__dirname, 'wasi-fs-server.mjs'), { env: process.env, workerData: { memory, channel } }));
+
 const { napiModule } = instantiateNapiModuleSync(module_, {
   context: getDefaultContext(),
   asyncWorkPoolSize: Number(process.env.NAPI_RS_ASYNC_WORK_POOL_SIZE ?? process.env.UV_THREADPOOL_SIZE) || 4,
   // A reused worker never ran the next thread it was handed: a thread of Tokio's blocking pool then
   // never started, and a request waited ~300 s on it. A new worker per thread costs ~30-60 ms.
   reuseWorker: false,
+  // The main thread keeps its own: the server's file system calls are the main thread's in Sandburg's
+  // runtime (a thread's file system runs on its parent's), which it could not answer while it waited
+  // on the server. Turbopack's file work runs on its threads, which share the server's.
   wasi: new WASI(wasiOptions()),
   onCreateWorker() {
     debug('new thread');
-    const worker = new Worker(path.join(__dirname, 'wasi-worker.mjs'), { env: process.env });
+    const worker = new Worker(path.join(__dirname, 'wasi-worker.mjs'), { env: process.env, workerData: { channel } });
     worker.onmessage = ({ data }) => createOnMessage(fs)(data);
-    // Threads must not keep the process alive: Turbopack's live as long as it does.
-    for (const s of Object.getOwnPropertySymbols(worker)) {
-      const name = String(s);
-      if (name.includes('kPublicPort') || name.includes('kHandle')) worker[s].ref = () => {};
-    }
-    worker.unref();
-    return worker;
+    return unref(worker);
   },
   overwriteImports: overwriteImports(module_, memory),
   beforeInit({ instance }) {

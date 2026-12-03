@@ -71,17 +71,6 @@ index f1a64982..c384d801 100644
          }
      }
  }
-@@ -622,7 +628,9 @@ pub fn project_new<'env>(
-             let turbo_tasks = create_turbo_tasks(
-                 PathBuf::from(&options.dist_dir),
-                 &options.next_version,
--                options.is_persistent_caching_enabled,
-+                // On WASI each thread has its own file descriptors, and the persistent cache uses a
-+                // file on another thread than the one that opened it.
-+                options.is_persistent_caching_enabled && !cfg!(target_os = "wasi"),
-                 dependency_tracking,
-                 BackingStorageOptions {
-                     is_ci: turbo_engine_options.is_ci.unwrap_or(false),
 diff --git a/crates/next-napi-bindings/src/next_api/turbopack_ctx.rs b/crates/next-napi-bindings/src/next_api/turbopack_ctx.rs
 index f3ee9317..f7c00350 100644
 --- a/crates/next-napi-bindings/src/next_api/turbopack_ctx.rs

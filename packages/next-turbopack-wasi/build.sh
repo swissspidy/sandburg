@@ -52,7 +52,7 @@ cargo build -p next-napi-bindings --target wasm32-wasip1-threads --release -Zbui
   --config 'target.wasm32-wasip1-threads.rustflags = ["-Cpanic=unwind", "-Ctarget-feature=+exception-handling"]'
 
 cp "$CARGO_TARGET_DIR/wasm32-wasip1-threads/release/next_napi_bindings.wasm" "$out/next-napi-bindings.wasm"
-cp "$here/index.cjs" "$here/shared.cjs" "$here/wasi-worker.mjs" "$here/README.md" "$out/"
+cp "$here/index.cjs" "$here/shared.cjs" "$here/wasi-fs.cjs" "$here/wasi-fs-server.mjs" "$here/wasi-worker.mjs" "$here/README.md" "$out/"
 cp "$checkout/license.md" "$out/LICENSE"
 node "$here/package-json.mjs" "$version" "${PACKAGE_VERSION:-$version-sandburg.1}" "$commit" > "$out/package.json"
 echo "built $out ($(du -h "$out/next-napi-bindings.wasm" | cut -f1))"

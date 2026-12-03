@@ -25,14 +25,19 @@ from the repository root
 builds code that may not be reviewed. Then, in your app's directory, install the tarball by its path in
 place of the version above: `npm install /path/to/swissspidy-next-turbopack-wasi-16.5.0-sandburg.1.tgz`.
 
-`next.config` needs no changes. The build changes three defaults:
+`next.config` needs no changes. The build changes two defaults:
 
 - **Webpack loaders run in worker threads.** `childProcesses`, Next.js's default plugin runtime, means
   worker threads here, because a WebAssembly build cannot start processes.
 - **File changes are polled every 300 ms.** WASI has no file system events, and notify's default
   polling interval is 30 s. A `watchOptions.pollIntervalMs` in `next.config` overrides this.
-- **The persistent cache is off.** Each thread has its own file descriptors, and the cache opens a
-  file on one thread and writes to it on another.
+
+Each WebAssembly thread has a WASI instance of its own, and so its own file descriptors, but
+Turbopack (Tokio's file system, the persistent cache) opens a file on one thread and uses it on
+another. So the loader runs the threads' file descriptor calls on one WASI instance, in a thread of
+its own that the others call synchronously ([`wasi-fs.cjs`](wasi-fs.cjs)). The main thread keeps its
+own: in Sandburg's runtime, the file server's file system calls run on the main thread's, which
+could not answer them while it waited on the server.
 
 The loader sets `TURBO_TASKS_AVAILABLE_PARALLELISM` to the number of cores, between 2 and 8, unless
 it is already set. WASI cannot report the number of cores, so without it Turbopack would use one thread.

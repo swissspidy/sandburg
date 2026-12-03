@@ -17,17 +17,29 @@ cpSync(fixture, app, { recursive: true, filter: (src) => !/[/\\](node_modules|\.
 execFileSync('npm', ['install', '--install-links', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', pkg], { cwd: app, stdio: 'inherit' });
 
 const port = 3000 + Math.floor(Math.random() * 1000);
-const started = performance.now();
+let started = performance.now();
 const elapsed = () => `${((performance.now() - started) / 1000).toFixed(1)} s`;
-const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--turbopack', '-p', String(port)], {
-  cwd: app,
-  env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: '@swissspidy/next-turbopack-wasi' },
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
+let server;
+let exited;
 let log = '';
-server.stdout.on('data', (d) => (log += d));
-server.stderr.on('data', (d) => (log += d));
-const exited = new Promise((r) => server.on('exit', (code) => r(code)));
+function start() {
+  started = performance.now();
+  server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--turbopack', '-p', String(port)], {
+    cwd: app,
+    env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: '@swissspidy/next-turbopack-wasi' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  server.stdout.on('data', (d) => (log += d));
+  server.stderr.on('data', (d) => (log += d));
+  exited = new Promise((r) => server.on('exit', (code) => r(code)));
+}
+async function stop() {
+  server.kill();
+  await Promise.race([exited, sleep(5000)]);
+  server.kill('SIGKILL');
+  await Promise.race([exited, sleep(5000)]);
+}
+start();
 
 /** The body of the first answer to `path` that passes `ok`, before `deadline` (ms from now). */
 async function until(path, ok, deadline = 240_000) {
@@ -59,13 +71,16 @@ try {
   writeFileSync(page, readFileSync(page, 'utf8').replace('Habit tracker', 'Habit tracker (edited)'));
   await until('/', (b) => b.includes('Habit tracker (edited)'), 60_000);
   console.log(`after an edit: ${elapsed()}`);
+  // Again, from the persistent cache: the first start wrote it.
+  await stop();
+  start();
+  await until('/', (b) => b.includes('Habit tracker (edited)'));
+  console.log(`restarted, page: ${elapsed()}`);
   console.log('ok');
 } catch (e) {
   console.error(`${e.message}\n--- next dev\n${log}`);
   process.exitCode = 1;
 } finally {
-  server.kill();
-  await Promise.race([exited, sleep(5000)]);
-  server.kill('SIGKILL');
+  await stop();
   rmSync(app, { recursive: true, force: true });
 }
