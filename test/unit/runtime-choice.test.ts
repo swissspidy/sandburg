@@ -32,11 +32,41 @@ test('a Next.js app with a Go handler is unsupported, before anything is install
   };
   assert.match(reason(next({ 'app/api/hello/route.go': 'package main' }))!, /^app\/api\/hello\/route\.go: Next\.js handlers written in Go/);
   assert.match(reason(next({ 'src/app/route.go': 'package main' }))!, /^src\/app\/route\.go:/);
-  assert.match(reason(next({ 'proxy.go': 'package main' }))!, /^proxy\.go:/);
+  // proxy.go only with experimental.goRoutes: without it, Next.js does not look for one.
+  const goRoutes = { 'next.config.ts': 'export default { experimental: { goRoutes: true } };' };
+  assert.match(reason(next({ ...goRoutes, 'proxy.go': 'package main' }))!, /^proxy\.go:/);
+  assert.equal(reason(next({ 'proxy.go': 'package main' })), null);
+  assert.equal(reason(next({ 'next.config.ts': 'export default { experimental: { goRoutes: false } };', 'proxy.go': 'package main' })), null);
+  // A setting in a comment is not set.
+  assert.equal(reason(next({ 'next.config.ts': 'export default { experimental: { goRoutes: false } };\n// goRoutes: true\n/* goRoutes: true */', 'proxy.go': '' })), null);
+  assert.match(reason(next({ 'next.config.js': 'module.exports = { images: { remotePatterns: [new URL("https://x.test/a")] }, experimental: { goRoutes: true } };', 'proxy.go': '' }))!, /^proxy\.go:/);
+  // A comment right after a colon is a comment; a `//` inside a string is not one.
+  assert.equal(reason(next({ 'next.config.mjs': 'export default { experimental:// goRoutes: true\n { goRoutes: false } };', 'proxy.go': '' })), null);
+  assert.match(reason(next({ 'next.config.mjs': 'export default { images: { remotePatterns: [new URL("https://x.test/a//b")] }, experimental: { goRoutes: true } };', 'proxy.go': '' }))!, /^proxy\.go:/);
+  // A quoted key is still the setting.
+  assert.match(reason(next({ 'next.config.js': 'module.exports = { experimental: { "goRoutes": true } };', 'proxy.go': '' }))!, /^proxy\.go:/);
+  assert.match(reason(next({ 'next.config.js': "module.exports = { experimental: { 'goRoutes' : true } };", 'proxy.go': '' }))!, /^proxy\.go:/);
+  // A value that is not `false` (a variable) counts as on.
+  assert.match(reason(next({ 'next.config.mjs': 'const on = true;\nexport default { experimental: { goRoutes: on } };', 'proxy.go': '' }))!, /^proxy\.go:/);
+  // Nor is the setting's text inside a string.
+  assert.equal(reason(next({ 'next.config.mjs': 'export default { env: { NOTE: "goRoutes: true" } };', 'proxy.go': '' })), null);
+  assert.match(reason(next({ 'apps/web/next.config.mjs': 'export default { experimental: { goRoutes: true } }', 'apps/web/proxy.go': '' }, 'apps/web'))!, /^apps\/web\/proxy\.go:/);
   assert.match(reason(next({ 'apps/web/app/x/route.go': 'package main' }, 'apps/web'))!, /^apps\/web\/app\/x\/route\.go:/);
   // Go elsewhere is not a handler: a helper package, another workspace package, a proxy.go not at the convention level.
   assert.equal(reason(next({ 'app/page.tsx': '', 'lib/route.go': 'package lib', 'tools/proxy.go': 'package main', 'app/x/proxy.go': '' })), null);
   assert.equal(reason(next({ 'apps/api/app/route.go': 'package main' }, 'apps/web')), null);
+  // Only the app directory Next.js uses: app/ before src/app/, and proxy.go at its level.
+  assert.equal(reason(next({ ...goRoutes, 'app/page.tsx': '', 'src/app/api/route.go': 'package main', 'src/proxy.go': 'package main' })), null);
+  assert.match(reason(next({ ...goRoutes, 'src/app/page.tsx': '', 'src/proxy.go': 'package main' }))!, /^src\/proxy\.go:/);
+  assert.equal(reason(next({ ...goRoutes, 'src/app/page.tsx': '', 'proxy.go': 'package main' })), null);
+  // Before Next.js 16.5, route.go is no route (not a page extension); a version that cannot be told counts.
+  assert.equal(reason(next({ 'package.json': '{"dependencies":{"next":"^15.3.0"}}', 'app/api/route.go': 'package main' })), null);
+  assert.equal(reason(next({ 'package.json': '{"devDependencies":{"next":"16.4.2"}}', 'app/api/route.go': 'package main' })), null);
+  assert.match(reason(next({ 'package.json': '{"dependencies":{"next":"^16.5.1"}}', 'app/api/route.go': 'package main' }))!, /^app\/api\/route\.go:/);
+  assert.match(reason(next({ 'package.json': '{"dependencies":{"next":"canary"}}', 'app/api/route.go': 'package main' }))!, /^app\/api\/route\.go:/);
+  // Private folders (_name) are not routes.
+  assert.equal(reason(next({ 'app/_examples/route.go': 'package main', 'app/api/_lib/x/route.go': '' })), null);
+  assert.match(reason(next({ 'app/(group)/api/route.go': 'package main' }))!, /^app\/\(group\)\/api\/route\.go:/);
 });
 
 test('a Go handler outside a Next.js app is not the Next.js check', () => {

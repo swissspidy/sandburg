@@ -9,7 +9,7 @@
  * share the packages: source patches and WebAssembly builds (adapters/node/install-rules.ts),
  * deferred imports (adapters/node/deferred-imports.ts). docs/architecture.md lists the rest.
  */
-import type { FileTree, Framework, PackageJson } from './types.ts';
+import type { FileContent, FileTree, Framework, PackageJson } from './types.ts';
 
 export interface FrameworkInfo {
   /** Its name, as people write it. */
@@ -75,19 +75,55 @@ function svelteKitTsconfigStubs(files: FileTree): Record<string, string> {
 /**
  * A Next.js handler written in Go (Next.js 16.5's `route.go` in the app directory, `proxy.go` beside
  * it): Turbopack compiles it with the Go toolchain into a program that listens on 127.0.0.1, and Next.js
- * proxies to it. The runtime has no Go toolchain, runs Next.js with webpack, which refuses route.go,
- * and starts no native programs (docs/research/turbopack-wasm/README.md, "Go routes").
+ * proxies to it. The runtime has no Go toolchain and runs `next dev` with webpack, where a route.go
+ * answers 500 ("route.go requires Turbopack"), with experimental.goRoutes on or off
+ * (docs/research/turbopack-wasm/README.md, "Go routes"). proxy.go is a handler only with goRoutes on:
+ * without it, Next.js does not look for one. Only the app directory Next.js uses counts (app/, else
+ * src/app/), and not its private folders (_name). A goRoutes set to anything but `false` (a variable,
+ * an expression) counts as on. An app whose `next` dependency is older than 16.5 has none: route.go is
+ * not one of its page extensions.
  */
 function nextGoHandler(files: FileTree, app: string | undefined): string | null {
   const root = app ? `${app.replace(/\/+$/, '')}/` : '';
-  for (const path of Object.keys(files)) {
-    if (!path.startsWith(root)) continue;
-    const rel = path.slice(root.length);
-    if (/^(?:src\/)?app\/(?:[^/]+\/)*route\.go$/.test(rel) || /^(?:src\/)?proxy\.go$/.test(rel)) {
-      return `${path}: Next.js handlers written in Go (route.go, proxy.go) need Turbopack and the Go toolchain, which the node runtime does not have`;
-    }
+  if (nextBefore('16.5', files[`${root}package.json`])) return null;
+  const rels = Object.keys(files).filter((p) => p.startsWith(root)).map((p) => p.slice(root.length));
+  // Next.js reads app/ and pages/ at the root, else in src/, and proxy.go beside them.
+  const has = (dir: string) => rels.some((p) => p.startsWith(dir));
+  const level = !has('app/') && !has('pages/') && (has('src/app/') || has('src/pages/')) ? 'src/' : '';
+  const route = new RegExp(`^${level}app/(?:[^_/][^/]*/)*route\\.go$`);
+  // Comments left out (a line comment does not start after a colon: not a URL's //).
+  const config = (p: string) => codeOnly(String(files[`${root}${p}`]));
+  const goRoutes = rels.some((p) => /^next\.config\.[cm]?[jt]s$/.test(p) && /\bgoRoutes\s*:\s*(?!false\b)[^\s,}]/.test(config(p)));
+  const found = rels.find((p) => route.test(p) || (goRoutes && p === `${level}proxy.go`));
+  return found === undefined ? null : `${root}${found}: Next.js handlers written in Go (route.go, proxy.go) need Turbopack and the Go toolchain, which the node runtime does not have`;
+}
+
+/**
+ * Whether a package.json's `next` dependency is older than `version` (major.minor), from the first
+ * version its range names. False when that cannot be told (no package.json, a tag such as `canary`).
+ */
+function nextBefore(version: string, packageJson: FileContent | undefined): boolean {
+  let spec: unknown;
+  if (typeof packageJson !== 'string') return false;
+  try {
+    const pkg = parsePackageJson<PackageJson>(packageJson);
+    spec = pkg.dependencies?.next ?? pkg.devDependencies?.next;
+  } catch {
+    return false;
   }
-  return null;
+  const m = typeof spec === 'string' ? /(\d+)\.(\d+)/.exec(spec) : null;
+  if (!m) return false;
+  const [major, minor] = version.split('.').map(Number);
+  return Number(m[1]) < major || (Number(m[1]) === major && Number(m[2]) < minor);
+}
+
+/**
+ * A config's code, with its comments and string contents removed: strings are matched first, so a
+ * `//` inside one (a URL) is not a comment, and a comment's text (`// goRoutes: true`) is not code. A
+ * quoted `"goRoutes"` (a key) is kept, unquoted.
+ */
+function codeOnly(source: string): string {
+  return source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (_m, string?: string) => (string ? (/^(["'`])goRoutes\1$/.test(string) ? 'goRoutes' : '""') : ' '));
 }
 
 const configFile = (name: string) => (paths: string[]) => paths.some((p) => new RegExp(`^${name}\\.config\\.[cm]?[jt]s$`).test(p));
