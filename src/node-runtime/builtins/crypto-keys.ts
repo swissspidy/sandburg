@@ -4,7 +4,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import createHash from 'create-hash';
 import { createDecipheriv } from 'browserify-cipher';
 import { pbkdf2Sync } from 'pbkdf2';
-import { ECDSA, pointShape, uncompressed } from './curves.ts';
+import { ECDSA, ecdsaFor, pointShape, uncompressed } from './curves.ts';
 
 /**
  * node:crypto's KeyObject (createSecretKey, createPublicKey, createPrivateKey), sign and verify, and
@@ -792,11 +792,10 @@ export function makeSigning(deps: KeyDeps) {
       return Buffer.from(toBytes(rsaPrivateOp(k, toBig(em)), len));
     }
     if (k.kind === 'ec') {
-      // A deterministic nonce (RFC 6979's, with the curve's hash as its HMAC, as elliptic's was; Node's
-      // are random), bits2int of the digest as OpenSSL truncates it, and high S as OpenSSL signs: DER,
-      // or IEEE P1363's r || s (compact).
+      // RFC 6979's deterministic nonce, its HMAC on the digest's hash (Node's are random), bits2int of
+      // the digest as OpenSSL truncates it, and high S as OpenSSL signs: DER, or IEEE P1363's r || s (compact).
       const format = dsaEncoding(opts) === 'der' ? 'der' : 'compact';
-      return Buffer.from(k.curve.ecdsa.sign(digest, k.d!, { prehash: false, lowS: false, format }));
+      return Buffer.from(ecdsaFor(k.curve.ecdsa, name).sign(digest, k.d!, { prehash: false, lowS: false, format }));
     }
     throw err(new Error('error:1C80007A:Provider routines::invalid digest'), 'ERR_OSSL_INVALID_DIGEST');
   }
