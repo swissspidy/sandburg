@@ -1,0 +1,54 @@
+diff --git a/crates/next-napi-bindings/src/lib.rs b/crates/next-napi-bindings/src/lib.rs
+index 41a90aef..a2c1e6a8 100644
+--- a/crates/next-napi-bindings/src/lib.rs
++++ b/crates/next-napi-bindings/src/lib.rs
+@@ -63,7 +63,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
+ #[global_allocator]
+ static ALLOC: dhat::Alloc = dhat::Alloc;
+ 
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+ #[napi_derive::module_init]
+ fn init() {
+     use std::{
+@@ -163,3 +163,25 @@ fn get_compiler() -> Compiler {
+ 
+     Compiler::new(cm)
+ }
++
++/// wasm32-wasip1-threads: Rust std's lazily created thread-local keys treat key 0 as "not yet
++/// created", and wasi-libc hands out 0 first. std then creates a second key and deletes key 0, and
++/// in this reactor module `pthread_key_delete` never returns (it walks a thread list that was
++/// never linked up). Claiming key 0 before any thread-local is used keeps std off that path.
++#[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
++mod wasi_reserve_pthread_key_zero {
++    unsafe extern "C" {
++        fn pthread_key_create(
++            key: *mut u32,
++            dtor: Option<unsafe extern "C" fn(*mut core::ffi::c_void)>,
++        ) -> i32;
++    }
++    extern "C" fn reserve() {
++        let mut key = 0u32;
++        // SAFETY: plain libc call with a valid out-pointer and no destructor.
++        unsafe { pthread_key_create(&mut key, None) };
++    }
++    #[used]
++    #[unsafe(link_section = ".init_array.00099")]
++    static RESERVE: extern "C" fn() = reserve;
++}
+diff --git a/crates/next-napi-bindings/src/next_api/turbopack_ctx.rs b/crates/next-napi-bindings/src/next_api/turbopack_ctx.rs
+index f3ee9317..f7c00350 100644
+--- a/crates/next-napi-bindings/src/next_api/turbopack_ctx.rs
++++ b/crates/next-napi-bindings/src/next_api/turbopack_ctx.rs
+@@ -431,6 +431,10 @@ impl CompilationEvent for StartupCacheInvalidationEvent {
+ static LOG_THROTTLE: Mutex<Option<Instant>> = Mutex::new(None);
+ static LOG_DIVIDER: &str = "---------------------------";
+ static PANIC_LOG: LazyLock<PathBuf> = LazyLock::new(|| {
++    // std::env::temp_dir() panics on WASI ("not supported by WASI yet").
++    #[cfg(target_os = "wasi")]
++    let mut path = PathBuf::from(env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into()));
++    #[cfg(not(target_os = "wasi"))]
+     let mut path = env::temp_dir();
+     path.push(format!("next-panic-{:x}.log", rand::random::<u128>()));
+     path
