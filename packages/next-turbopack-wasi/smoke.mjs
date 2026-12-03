@@ -1,5 +1,6 @@
-// Tests a built package under Node.js: `next dev --turbopack` on fixtures/next-app-router with the
-// package's bindings serves its page and its route handler, and recompiles the page after an edit.
+// Tests a built package under Node.js: `next dev --turbopack` on fixtures/next-app-router, as it is
+// (no next.config.ts settings), with the package's bindings serves its page and its route handler, and
+// recompiles the page after an edit.
 // Usage: node smoke.mjs <package directory or tarball>
 import { spawn, execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,11 +13,6 @@ if (!process.argv[2]) throw new Error('usage: node smoke.mjs <package directory 
 const fixture = new URL('../../fixtures/next-app-router/', import.meta.url).pathname;
 const app = mkdtempSync(join(tmpdir(), 'next-turbopack-wasi-'));
 cpSync(fixture, app, { recursive: true, filter: (src) => !/[/\\](node_modules|\.next)$/.test(src) && !src.endsWith('.spec.ts') });
-writeFileSync(join(app, 'next.config.ts'), `export default {
-  experimental: { turbopackPluginRuntimeStrategy: 'forceWorkerThreads', turbopackFileSystemCacheForDev: false },
-  watchOptions: { pollIntervalMs: 300 },
-};
-`);
 execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', pkg], { cwd: app, stdio: 'inherit' });
 
 const port = 3000 + Math.floor(Math.random() * 1000);
@@ -24,7 +20,7 @@ const started = performance.now();
 const elapsed = () => `${((performance.now() - started) / 1000).toFixed(1)} s`;
 const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--turbopack', '-p', String(port)], {
   cwd: app,
-  env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: 'sandburg-next-turbopack-wasi', TURBO_TASKS_AVAILABLE_PARALLELISM: '4' },
+  env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: 'sandburg-next-turbopack-wasi' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let log = '';

@@ -12,26 +12,22 @@ release and the vercel/next.js commit it was built from.
 
 ```sh
 npm install next@16.5.0 sandburg-next-turbopack-wasi@16.5.0-sandburg.1
-__INTERNAL_CUSTOM_TURBOPACK_BINDINGS=sandburg-next-turbopack-wasi TURBO_TASKS_AVAILABLE_PARALLELISM=4 NEXT_TEST_WASM= next dev --turbopack
+__INTERNAL_CUSTOM_TURBOPACK_BINDINGS=sandburg-next-turbopack-wasi NEXT_TEST_WASM= next dev --turbopack
 ```
 
-`next.config.ts` needs these settings:
+`next.config` needs no changes. The build changes three defaults:
 
-```ts
-export default {
-  // Run Turbopack's webpack loaders in worker threads. The WebAssembly build cannot start child
-  // processes, and Next.js picks them on Node.js 24.13.1 and later.
-  experimental: { turbopackPluginRuntimeStrategy: 'forceWorkerThreads', turbopackFileSystemCacheForDev: false },
-  // Look for file changes every 300 ms. On WASI, file watching polls, every 30 s by default.
-  watchOptions: { pollIntervalMs: 300 },
-};
-```
+- **Webpack loaders run in worker threads.** `childProcesses`, Next.js's default plugin runtime, means
+  worker threads here, because a WebAssembly build cannot start processes.
+- **File changes are polled every 300 ms.** WASI has no file system events, and notify's default
+  polling interval is 30 s. A `watchOptions.pollIntervalMs` in `next.config` overrides this.
+- **The persistent cache is off.** Each thread has its own file descriptors, and the cache opens a
+  file on one thread and writes to it on another.
 
-- `TURBO_TASKS_AVAILABLE_PARALLELISM` sets how many threads Turbopack uses. WASI cannot report the
-  number of cores, so without it Turbopack uses one thread.
-- The persistent cache must stay off. Each thread has its own file descriptors, and the cache opens
-  a file on one thread and writes to it on another.
-- `NEXT_TURBOPACK_WASI_DEBUG=1` logs the module's compile time, its startup and each new thread.
+The loader sets `TURBO_TASKS_AVAILABLE_PARALLELISM` to the number of cores, between 2 and 8, unless
+it is already set. WASI cannot report the number of cores, so without it Turbopack would use one thread.
+
+`NEXT_TURBOPACK_WASI_DEBUG=1` logs the module's compile time, its startup, and each new thread.
 
 ## How it is built
 
@@ -41,7 +37,7 @@ so a Turbopack task that panics reports an error instead of ending the dev serve
 package. The [Next.js Turbopack WASI workflow](../../.github/workflows/next-turbopack-wasi.yml) runs the
 build, tests the package with `smoke.mjs`, and publishes it.
 
-The patch fixes three things the WebAssembly build needs:
+The patch fixes three things the WebAssembly build needs, and sets the defaults above:
 
 - It claims pthread key 0 at startup. Otherwise loading the module hangs.
 - `temp_dir()` falls back to `TMPDIR` or `/tmp` on WASI, where Rust's version panics.
