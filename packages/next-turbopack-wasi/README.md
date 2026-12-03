@@ -20,8 +20,8 @@ from the repository root
 (`packages/next-turbopack-wasi/build.sh 16.5.0 out && npm pack ./out`, see [How it is built](#how-it-is-built)). Or download the
 `next-turbopack-wasi` artifact of a [workflow run](../../.github/workflows/next-turbopack-wasi.yml) on
 `main`, including one started by hand on `main`: a run on any other ref, such as a pull request's,
-builds code that may not be reviewed. Then install the tarball in place of the version above:
-`npm install ./sandburg-next-turbopack-wasi-16.5.0-sandburg.1.tgz`.
+builds code that may not be reviewed. Then, in your app's directory, install the tarball by its path in
+place of the version above: `npm install /path/to/sandburg-next-turbopack-wasi-16.5.0-sandburg.1.tgz`.
 
 `next.config` needs no changes. The build changes three defaults:
 
