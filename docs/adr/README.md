@@ -79,3 +79,4 @@ Each decision, with its status, as its own header gives them (a new ADR adds its
 | [0073](0073-git-dependencies.md) | Git dependencies, fetched by the host and linked | Accepted |
 | [0074](0074-browser-runtime-export.md) | The browser runtime as a subpath export; Playwright an optional peer dependency | Accepted |
 | [0075](0075-serve.md) | `sandburg serve`: a project in your own browser, outside the sandbox | Accepted |
+| [0076](0076-corpus-generated-not-committed.md) | The fidelity corpus is generated where it is needed, not committed | Accepted |

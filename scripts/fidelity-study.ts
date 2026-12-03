@@ -28,6 +28,10 @@
  * - --report: no runs; the table and the JSON from the passes kept at --out, as they were run (their
  *   corpus, apps and the apps' meta.json, --parallel, --only and commit), over every round kept
  *   unless --rounds says how many.
+ * - The corpus is not committed: generate it first (`node scripts/corpus/generate.ts corpus 232 1`).
+ *   A corpus with a `_corpus.json` must be the generator's output for it, byte for byte (corpusDrift):
+ *   a study refuses one with an app's file edited, missing or added. The generator is in scripts/,
+ *   whose uncommitted changes a kept pass records.
  * - --only: the apps whose framework (meta.json) matches, e.g. 'vue|static|lit'.
  * - --per-framework n: the first n apps of each framework, in the corpus's order (a sample for a
  *   scheduled check, .github/workflows/canary.yml).
@@ -41,6 +45,7 @@
  * Set SANDBURG_CHROMIUM to use a Chromium other than Playwright's.
  */
 import { execFileSync, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
@@ -49,6 +54,7 @@ import { Session } from '../src/index.ts';
 import { discoverProjects, runBatch, type BatchItem } from '../src/orchestrator/batch.ts';
 import { readPass, writePass } from './study-pass.ts';
 import { treeDigest } from './study-tree.ts';
+import { corpusDrift } from './corpus/generate.ts';
 import type { RunResult } from '../src/types.ts';
 
 const { values: args, positionals } = parseArgs({
@@ -172,6 +178,9 @@ const perFramework = args['per-framework'] !== undefined ? count('per-framework'
 const items: (BatchItem & { project: string; label: string; meta: Meta })[] = [];
 if (ran) for (const label of ran.apps) items.push({ project: join(corpus, label), label, meta: ran.meta[label] });
 else {
+  if (!existsSync(corpus)) refuse(`no corpus at ${corpus}: generate one first (node scripts/corpus/generate.ts ${relative(process.cwd(), corpus) || '.'} 232 1)`);
+  const drift = existsSync(join(corpus, '_corpus.json')) ? await corpusDrift(corpus) : null;
+  if (drift) refuse(`${corpus} is not the generator's corpus for its _corpus.json (${drift}): generate it again`);
   for (const item of await discoverProjects(corpus)) {
     const { project } = item;
     if (typeof project !== 'string') continue; // discovered items are paths

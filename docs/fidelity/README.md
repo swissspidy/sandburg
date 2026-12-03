@@ -31,7 +31,7 @@ Caveats:
   corpus's labels were wrong for those three apps (054, 078, 084) until v7,
   which labels them `pass`.
 
-To reproduce, generate the corpus first:
+To reproduce, generate the corpus first (it is not committed, ADR 0076; a study refuses a corpus that is not the generator's output):
 
 ```sh
 node scripts/corpus/generate.ts corpus 232 1    # v1–v6 ran the first 100: count 100
