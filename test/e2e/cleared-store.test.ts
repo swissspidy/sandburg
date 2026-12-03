@@ -8,7 +8,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // Everything the installer keeps (installs, the package store, transforms, dev caches, …) is under
 // this .sandburg, set before the node adapter is loaded; the session's own directories are too.
@@ -18,7 +17,11 @@ process.env.SANDBURG_INSTALL_DIR = join(sandburg, 'installs');
 const { Session } = await import('../../src/orchestrator/session.ts');
 const { discoverProjects, runBatch } = await import('../../src/orchestrator/batch.ts');
 
-const corpus = fileURLToPath(new URL('../../corpus', import.meta.url));
+const { writeCorpus } = await import('../../scripts/corpus/generate.ts');
+
+// The corpus's first app (000-vite-react), generated: the corpus is not committed.
+const corpus = join(root, 'corpus');
+await writeCorpus(corpus, 1, 1);
 
 test('a batch passes again in a new session after .sandburg is removed in the same process', { timeout: 300_000 }, async (t) => {
   t.after(() => rmSync(root, { recursive: true, force: true }));

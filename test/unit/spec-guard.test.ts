@@ -89,7 +89,7 @@ test('assertRegistryLockfile allows every package-lock.json of the repository an
   const { join } = await import('node:path');
   const root = join(import.meta.dirname, '..', '..');
   const locks = [join(root, 'package-lock.json')];
-  for (const dir of ['fixtures', 'corpus']) {
+  for (const dir of ['fixtures']) {
     for (const app of existsSync(join(root, dir)) ? readdirSync(join(root, dir)) : []) {
       if (existsSync(join(root, dir, app, 'package-lock.json'))) locks.push(join(root, dir, app, 'package-lock.json'));
     }

@@ -1,7 +1,7 @@
 /**
  * Whether the host's native esbuild transforms code as another esbuild version does (ADR 0051): the
  * versions in NATIVE_VERSIONS (src/node-runtime/native-transform.ts) are the ones this found equal.
- * Transforms every TypeScript and JSX module of corpus/ and fixtures/ with the WebAssembly build of
+ * Transforms every TypeScript and JSX module of the corpus (generated, seed 1, 232 apps) and of fixtures/ with the WebAssembly build of
  * each version given and with the host's esbuild, with Vite's options and with others, and compares
  * code, source maps, warnings and errors. Run it again when the host's esbuild changes.
  *
@@ -13,11 +13,18 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { extname, join, resolve } from 'node:path';
 import * as esbuild from 'esbuild';
+import { corpusFiles } from './corpus/generate.ts';
 
 const root = resolve(import.meta.dirname, '..');
-const files = execFileSync('git', ['ls-files', 'corpus', 'fixtures'], { cwd: root, encoding: 'utf8' })
-  .split('\n')
-  .filter((f) => /\.(tsx?|jsx)$/.test(f) && !f.endsWith('.d.ts') && !f.endsWith('.spec.ts'));
+const module = (f: string) => /\.(tsx?|jsx)$/.test(f) && !f.endsWith('.d.ts') && !f.endsWith('.spec.ts');
+/** Each module's source, by its path in the checkout (the corpus's as `corpus/<app>/...`). */
+const sources = new Map<string, string>([
+  ...[...corpusFiles(232, 1)].filter(([f]) => module(f)).map(([f, source]) => [`corpus/${f}`, source] as const),
+  ...execFileSync('git', ['ls-files', 'fixtures'], { cwd: root, encoding: 'utf8' })
+    .split('\n')
+    .filter(module)
+    .map((f) => [f, readFileSync(join(root, f), 'utf8')] as const),
+]);
 
 const optionSets = (file: string, loader: string): esbuild.TransformOptions[] => [
   // Vite 5-7's (vite:esbuild, with @vitejs/plugin-react's JSX).
@@ -45,8 +52,7 @@ for (const dir of process.argv.slice(2)) {
   await wasm.initialize({ wasmModule: new WebAssembly.Module(readFileSync(join(dir, 'esbuild.wasm'))), worker: false });
   let same = 0;
   const differ: string[] = [];
-  for (const file of files) {
-    const source = readFileSync(join(root, file), 'utf8');
+  for (const [file, source] of sources) {
     for (const options of optionSets(`/app/${file}`, extname(file).slice(1))) {
       const [a, b] = [await outcome(() => wasm.transform(source, options)), await outcome(() => esbuild.transform(source, options))];
       if (a === b) same++;
