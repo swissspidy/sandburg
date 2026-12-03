@@ -51,7 +51,9 @@ build and tests the package with `smoke.mjs`. A run started by hand with `publis
 on npm; a maintainer then approves the stage (under Staged Packages on npmjs.com, or with
 `npm stage approve <id>`) before the version is public. A stage takes one dist-tag, so a version
 staged as `latest` does not yet move its line's tag: once it is approved, run the
-`npm dist-tag add <version> next-<major>.<minor>` command that the run's summary prints.
+`npm dist-tag add @swissspidy/next-turbopack-wasi@<version> next-<major>.<minor>` command that the
+run's summary prints, unless `npm dist-tag ls @swissspidy/next-turbopack-wasi` shows that the line's
+tag already points at a newer build.
 
 The patch fixes three things the WebAssembly build needs, and sets the defaults above:
 
