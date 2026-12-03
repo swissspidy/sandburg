@@ -1,17 +1,20 @@
 import { Buffer } from 'buffer';
 import { Writable } from 'readable-stream';
-import elliptic, { type ec as EC, type eddsa as EdDSA } from 'elliptic';
-import cryptoLib from 'crypto-browserify';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import createHash from 'create-hash';
+import { createDecipheriv } from 'browserify-cipher';
+import { pbkdf2Sync } from 'pbkdf2';
+import { ECDSA, pointShape, uncompressed } from './curves.ts';
 
 /**
  * node:crypto's KeyObject (createSecretKey, createPublicKey, createPrivateKey), sign and verify, and
  * createSign and createVerify over them: what JWT libraries (jsonwebtoken, jose's Node build) and
- * webhook signature checks use. Part of node:crypto's runtime library (bundle.ts), with crypto-browserify:
+ * webhook signature checks use. Part of node:crypto's runtime library (bundle.ts, crypto-lib.ts):
  * both load when a program first uses a member of node:crypto that is not the runtime's own (hashes, HMACs
  * and random bytes are; a program that uses only those loads neither).
  *
  * These are synchronous in Node, so they cannot be the browser's WebCrypto (whose every call is a
- * promise): RSA is BigInt arithmetic here, ECDSA and Ed25519 are elliptic's (crypto-browserify's).
+ * promise): RSA is BigInt arithmetic here, ECDSA and Ed25519 are @noble/curves' (curves.ts).
  * Keys: RSA, EC (P-256, P-384, P-521, secp256k1) and Ed25519, as PEM, DER (PKCS#1, PKCS#8, SPKI, SEC1
  * and an X.509 certificate's public key) or JWK. Signatures: PKCS#1 v1.5 and PSS, ECDSA (DER or IEEE
  * P1363) and Ed25519. Encrypted private keys read with their passphrase (PBES2 PKCS#8 and OpenSSL's
@@ -191,14 +194,14 @@ interface Curve {
   name: string;
   oid: string;
   jwk: string;
-  elliptic: string;
+  ecdsa: (typeof ECDSA)[keyof typeof ECDSA];
   size: number;
 }
 const CURVES: Curve[] = [
-  { name: 'prime256v1', oid: '1.2.840.10045.3.1.7', jwk: 'P-256', elliptic: 'p256', size: 32 },
-  { name: 'secp384r1', oid: '1.3.132.0.34', jwk: 'P-384', elliptic: 'p384', size: 48 },
-  { name: 'secp521r1', oid: '1.3.132.0.35', jwk: 'P-521', elliptic: 'p521', size: 66 },
-  { name: 'secp256k1', oid: '1.3.132.0.10', jwk: 'secp256k1', elliptic: 'secp256k1', size: 32 },
+  { name: 'prime256v1', oid: '1.2.840.10045.3.1.7', jwk: 'P-256', ecdsa: ECDSA.prime256v1, size: 32 },
+  { name: 'secp384r1', oid: '1.3.132.0.34', jwk: 'P-384', ecdsa: ECDSA.secp384r1, size: 48 },
+  { name: 'secp521r1', oid: '1.3.132.0.35', jwk: 'P-521', ecdsa: ECDSA.secp521r1, size: 66 },
+  { name: 'secp256k1', oid: '1.3.132.0.10', jwk: 'secp256k1', ecdsa: ECDSA.secp256k1, size: 32 },
 ];
 
 type Rsa = { kind: 'rsa'; n: bigint; e: bigint; priv?: { d: bigint; p: bigint; q: bigint; dp: bigint; dq: bigint; qi: bigint } };
@@ -206,14 +209,14 @@ type Ec = { kind: 'ec'; curve: Curve; pub: Uint8Array; d?: Uint8Array };
 type Ed = { kind: 'ed25519'; pub: Uint8Array; seed?: Uint8Array };
 type Asym = Rsa | Ec | Ed;
 
-const ecs = new Map<string, EC>();
-const ecOf = (c: Curve) => {
-  let e = ecs.get(c.elliptic);
-  if (!e) ecs.set(c.elliptic, (e = new elliptic.ec(c.elliptic)));
-  return e;
-};
-let ed: EdDSA | undefined;
-const eddsa = () => (ed ??= new elliptic.eddsa('ed25519'));
+/** The uncompressed public point of a private scalar d (c.size bytes), which must be in [1, n). */
+function ecPublic(c: Curve, d: Uint8Array): Uint8Array {
+  try {
+    return c.ecdsa.getPublicKey(d, false);
+  } catch {
+    throw unsupported();
+  }
+}
 
 function rsaPrivate(seqT: Tlv): Rsa {
   const f = children(seqT);
@@ -234,14 +237,12 @@ function curveOf(t: Tlv | undefined): Curve {
 }
 function ecPoint(c: Curve, pub: Uint8Array): Uint8Array {
   // As OpenSSL keeps it: uncompressed (a compressed point is decompressed).
-  let key: EC.KeyPair;
+  if (!pointShape(pub, c.size)) throw unsupported();
   try {
-    key = ecOf(c).keyFromPublic(Array.from(pub));
+    return uncompressed(c.ecdsa, pub);
   } catch {
     throw unsupported();
   }
-  if (!key.validate().result) throw err(new Error('error:1E08010C:DECODER routines::unsupported'), 'ERR_OSSL_UNSUPPORTED');
-  return Uint8Array.from(key.getPublic(false, 'array'));
 }
 /** SEC1's ECPrivateKey; its curve from its parameters or, in PKCS#8, from the algorithm. */
 function ecPrivate(seqT: Tlv, curve?: Curve): Ec {
@@ -251,13 +252,13 @@ function ecPrivate(seqT: Tlv, curve?: Curve): Ec {
   const c = curve ?? curveOf(params && readOne(params.v));
   const d = toBytes(toBig(f[1].v), c.size);
   const pubT = f.find((x) => x.tag === 0xa1);
-  const pub = pubT ? ecPoint(c, readBits(readOne(pubT.v))) : Uint8Array.from(ecOf(c).keyFromPrivate(Array.from(d)).getPublic(false, 'array'));
+  const pub = pubT ? ecPoint(c, readBits(readOne(pubT.v))) : ecPublic(c, d);
   return { kind: 'ec', curve: c, pub, d };
 }
 function edFromSeed(seed: Uint8Array): Ed {
   if (seed.length !== 32) throw unsupported();
   seed = Uint8Array.from(seed); // not a view of the caller's DER, which they may change
-  return { kind: 'ed25519', seed, pub: Uint8Array.from(eddsa().keyFromSecret(Array.from(seed)).getPublic()) };
+  return { kind: 'ed25519', seed, pub: ed25519.getPublicKey(seed) };
 }
 
 function fromSpki(der: Uint8Array): Asym {
@@ -348,8 +349,8 @@ function fromJwk(jwk: Record<string, unknown>, wantPrivate: boolean): Asym {
     if (d.length !== c.size) throw invalidJwk('EC');
     // As OpenSSL's check: d in [1, n) and its point the given one.
     const dn = toBig(d);
-    if (dn === 0n || dn >= BigInt(`0x${ecOf(c).n.toString(16)}`)) throw invalidJwk('EC');
-    if (Buffer.compare(Uint8Array.from(ecOf(c).keyFromPrivate(Array.from(d)).getPublic(false, 'array')), pub) !== 0) throw invalidJwk('EC');
+    if (dn === 0n || dn >= c.ecdsa.Point.Fn.ORDER) throw invalidJwk('EC');
+    if (Buffer.compare(c.ecdsa.getPublicKey(d, false), pub) !== 0) throw invalidJwk('EC');
     return { kind: 'ec', curve: c, pub, d };
   }
   if (kty === 'OKP') {
@@ -445,7 +446,7 @@ function passphraseOf(p: unknown): Buffer {
 }
 function decipher(alg: string, key: Uint8Array, iv: Uint8Array, data: Uint8Array): Uint8Array {
   try {
-    const d = cryptoLib.createDecipheriv(alg, key, iv);
+    const d = createDecipheriv(alg, key, iv);
     return new Uint8Array(Buffer.concat([d.update(data), d.final()]));
   } catch {
     throw badDecrypt();
@@ -473,7 +474,7 @@ function decryptPkcs8(der: Uint8Array, passphrase: unknown): Uint8Array {
   const [cipherId, ivT] = children(encT);
   const cipher = PBE_CIPHERS[readOid(cipherId)];
   if (!prf || !cipher || saltT.tag !== 0x04 || ivT?.tag !== 0x04) throw unsupported();
-  const key = cryptoLib.pbkdf2Sync(passphraseOf(passphrase), saltT.v, Number(readInt(iterT)), cipher[1], prf);
+  const key = pbkdf2Sync(passphraseOf(passphrase), saltT.v, Number(readInt(iterT)), cipher[1], prf);
   return decipher(cipher[0], key, ivT.v, dataT.v);
 }
 /** OpenSSL's legacy PEM encryption (Proc-Type and DEK-Info headers): EVP_BytesToKey with MD5, once. */
@@ -485,7 +486,7 @@ function decryptLegacy(headers: string, body: Uint8Array, passphrase: unknown): 
   const pass = passphraseOf(passphrase);
   const key: Buffer[] = [];
   for (let prev = Buffer.alloc(0), got = 0; got < cipher[1]; got += prev.length) {
-    prev = cryptoLib.createHash('md5').update(Buffer.concat([prev, pass, iv.subarray(0, 8)])).digest();
+    prev = createHash('md5').update(Buffer.concat([prev, pass, iv.subarray(0, 8)])).digest();
     key.push(prev);
   }
   return decipher(cipher[0], Buffer.concat(key).subarray(0, cipher[1]), iv, body);
@@ -791,9 +792,10 @@ export function makeSigning(deps: KeyDeps) {
       return Buffer.from(toBytes(rsaPrivateOp(k, toBig(em)), len));
     }
     if (k.kind === 'ec') {
-      const sig = ecOf(k.curve).keyFromPrivate(Array.from(k.d!)).sign(Array.from(digest));
-      if (dsaEncoding(opts) === 'der') return Buffer.from(sig.toDER());
-      return Buffer.concat([Buffer.from(sig.r.toArray('be', k.curve.size)), Buffer.from(sig.s.toArray('be', k.curve.size))]);
+      // RFC 6979's deterministic nonce (bits2int of the digest, as OpenSSL truncates it), and high S
+      // as OpenSSL signs: DER, or IEEE P1363's r || s (compact).
+      const format = dsaEncoding(opts) === 'der' ? 'der' : 'compact';
+      return Buffer.from(k.curve.ecdsa.sign(digest, k.d!, { prehash: false, lowS: false, format }));
     }
     throw err(new Error('error:1C80007A:Provider routines::invalid digest'), 'ERR_OSSL_INVALID_DIGEST');
   }
@@ -844,9 +846,21 @@ export function makeSigning(deps: KeyDeps) {
         if (sig.length !== 2 * k.curve.size) return false;
         [r, s] = [sig.subarray(0, k.curve.size), sig.subarray(k.curve.size)];
       }
-      const hex = (b: Uint8Array) => Buffer.from(b).toString('hex') || '0';
+      // As r || s, each without its leading zeros and padded to the curve's size (larger: not below n).
+      const fixed = (b: Uint8Array) => {
+        let i = 0;
+        while (i < b.length && b[i] === 0) i++;
+        const v = b.subarray(i);
+        if (v.length > k.curve.size) return undefined;
+        const f = new Uint8Array(k.curve.size);
+        f.set(v, k.curve.size - v.length);
+        return f;
+      };
+      const fr = fixed(r);
+      const fs = fixed(s);
+      if (!fr || !fs) return false;
       try {
-        return ecOf(k.curve).verify(Array.from(digest), { r: hex(r), s: hex(s) }, ecOf(k.curve).keyFromPublic(Array.from(k.pub)));
+        return k.curve.ecdsa.verify(Uint8Array.from([...fr, ...fs]), digest, k.pub, { prehash: false, lowS: false, format: 'compact' });
       } catch {
         return false;
       }
@@ -878,7 +892,7 @@ export function makeSigning(deps: KeyDeps) {
       const { k, opts } = signingKey(key, true);
       if (k.kind === 'ed25519') {
         if (algorithm != null) throw err(new Error('error:1C80007A:Provider routines::invalid digest'), 'ERR_OSSL_INVALID_DIGEST');
-        return Buffer.from(eddsa().sign(Array.from(bytes), Array.from(k.seed!)).toBytes());
+        return Buffer.from(ed25519.sign(bytes, k.seed!));
       }
       const name = algorithm == null ? 'sha256' : digestName(algorithm);
       return signDigest(k, name, hash(name, bytes), opts);
@@ -893,7 +907,8 @@ export function makeSigning(deps: KeyDeps) {
         if (algorithm != null) throw err(new Error('error:1C80007A:Provider routines::invalid digest'), 'ERR_OSSL_INVALID_DIGEST');
         if (sig.length !== 64) return false;
         try {
-          return eddsa().verify(Array.from(bytes), Array.from(sig), Array.from(k.pub));
+          // RFC 8032's checks, as OpenSSL's (not ZIP 215's looser ones).
+          return ed25519.verify(sig, bytes, k.pub, { zip215: false });
         } catch {
           return false;
         }
@@ -967,7 +982,7 @@ export function makeSigning(deps: KeyDeps) {
 }
 
 /**
- * crypto-browserify's publicEncrypt and its kin read PEM (or { key, padding, passphrase }): a KeyObject
+ * public-encrypt's publicEncrypt and its kin read PEM (or { key, padding, passphrase }): a KeyObject
  * becomes its PEM for them. They have OAEP with SHA-1 only and no label: other OAEP options are refused,
  * not ignored.
  */

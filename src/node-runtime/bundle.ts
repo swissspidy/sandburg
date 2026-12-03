@@ -65,7 +65,7 @@ const aliases: esbuild.Plugin = {
     // The url polyfill's query strings are node:querystring's, as in Node (url-querystring.cjs).
     build.onResolve({ filter: /^qs$/ }, (args) => (args.importer.includes(`${sep}node_modules${sep}url${sep}`) ? { path: here('url-querystring.cjs') } : undefined));
     // Polyfills require Node built-ins among themselves; map them to their polyfills.
-    const map: Record<string, string> = { stream: 'readable-stream', path: 'path-browserify', crypto: 'crypto-browserify', zlib: 'browserify-zlib', querystring: 'querystring-es3' };
+    const map: Record<string, string> = { stream: 'readable-stream', path: 'path-browserify', crypto: here('crypto-lib.ts'), zlib: 'browserify-zlib', querystring: 'querystring-es3' };
     build.onResolve({ filter: /^(stream|path|crypto|zlib|querystring|buffer|events|util|assert|string_decoder|url)\/?$/ }, (args) => {
       if (args.pluginData === 'sandburg-inner') return undefined; // our own re-resolve below
       const name = args.path.replace(/\/$/, '');
@@ -152,7 +152,7 @@ const libs = new Map<RuntimeLib, Promise<string>>();
 
 /** Each library's script: what the runtime takes from the package. */
 const LIB_ENTRY: Record<RuntimeLib, (libs: string) => string> = {
-  // With KeyObject, sign and verify (builtins/crypto-keys.ts), which build on its elliptic.
+  // With KeyObject, sign and verify (builtins/crypto-keys.ts).
   crypto: (libs) =>
     `(${libs} ??= {}).crypto = require(${JSON.stringify(RUNTIME_LIBS.crypto)});\n${libs}.crypto[Symbol.for(${JSON.stringify(CRYPTO_KEYS_KEY)})] = require('./builtins/crypto-keys.ts');`,
   zlib: (libs) => `(${libs} ??= {}).zlib = require(${JSON.stringify(RUNTIME_LIBS.zlib)});`,

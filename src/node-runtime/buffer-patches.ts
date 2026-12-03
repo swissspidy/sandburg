@@ -148,7 +148,7 @@ export function patchUtf8(): void {
 }
 
 /**
- * crypto's SHA hashes (sha.js, under crypto-browserify) copy the input into each 64-byte block one
+ * crypto's SHA hashes (sha.js, under create-hash) copy the input into each 64-byte block one
  * byte at a time: 38 ms of a warm Vite run, which hashes the lockfile (sha256) and every response
  * (an etag, sha1). The same copy with Uint8Array.prototype.set.
  */

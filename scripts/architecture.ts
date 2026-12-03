@@ -118,7 +118,7 @@ export const ENVIRONMENTS: Record<Environment, { what: string; entries: string[]
   page: { what: 'the host page in a sandbox tab (one per run): the adapter\'s browser half', entries: ['src/host/host.ts', 'src/adapters/node/browser.ts'] },
   runtime: {
     what: "a Node.js runtime's Web Worker (and its threads and child processes)",
-    entries: ['src/node-runtime/worker.ts', 'src/node-runtime/globals-shim.ts', 'src/node-runtime/lib-globals.js', 'src/node-runtime/process-alias.cjs', 'src/node-runtime/url-querystring.cjs'],
+    entries: ['src/node-runtime/worker.ts', 'src/node-runtime/globals-shim.ts', 'src/node-runtime/lib-globals.js', 'src/node-runtime/process-alias.cjs', 'src/node-runtime/url-querystring.cjs', 'src/node-runtime/crypto-lib.ts', 'src/node-runtime/builtins/crypto-keys.ts'],
   },
   'compile-worker': { what: "the page's compiler on esbuild-wasm", entries: ['src/adapters/node/compile-worker.ts'], stubs: ['node:crypto', 'esbuild'] },
   'install-worker': { what: "the page's npm install (resolution, untarring, packing node_modules)", entries: ['src/adapters/node/install-worker.ts'] },

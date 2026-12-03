@@ -1,6 +1,6 @@
 /**
  * Packages npm installed more than once at one version, bundled once (bundle.ts). npm nests a copy
- * of a package wherever the one above does not satisfy the range: crypto-browserify's dependencies
+ * of a package wherever the one above does not satisfy the range: node:crypto's library's dependencies (crypto-lib.ts)
  * have bn.js 4.12.5 six times (the top-level one is 5.2.5) and readable-stream 2.3.8 twice, and
  * esbuild bundled each copy, ~0.5 MB of node:crypto's 1.24 MB script.
  *

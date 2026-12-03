@@ -258,12 +258,12 @@ export function buildBuiltins() {
     urlToHttpOptions: (u: URL) => ({ protocol: u.protocol, hostname: u.hostname, hash: u.hash, search: u.search, pathname: u.pathname, path: u.pathname + u.search, href: u.href, port: u.port ? Number(u.port) : undefined }),
   };
 
-  // node:crypto: hashes, HMACs and random bytes here (builtins/hash.ts); the rest is crypto-browserify,
-  // a runtime library loaded the first time a program uses one of its members.
+  // node:crypto: hashes, HMACs and random bytes here (builtins/hash.ts); the rest is a runtime library
+  // (crypto-lib.ts), loaded the first time a program uses one of its members.
   const CRYPTO_KEYS_MEMBERS = ['KeyObject', 'createSecretKey', 'createPublicKey', 'createPrivateKey', 'sign', 'verify', 'createSign', 'Sign', 'createVerify', 'Verify', 'publicEncrypt', 'privateDecrypt', 'privateEncrypt', 'publicDecrypt'];
   const makeCrypto = () => {
     const lib = () => runtimeLib<Record<string, unknown>>('crypto');
-    // crypto-browserify predates the base64url encoding (digests are hashed ids in many tools).
+    // create-hash predates the base64url encoding (digests are hashed ids in many tools).
     const withBase64Url = <A extends unknown[]>(make: (...a: A) => { digest(enc?: string): Buffer | string }) => (...args: A) => {
       const h = make(...args);
       const digest = h.digest.bind(h);
@@ -376,8 +376,7 @@ export function buildBuiltins() {
         publicDecrypt: withKeyObject('publicDecrypt'),
       };
     };
-    // crypto-browserify's other members, from the library when first used (its keys, in its order:
-    // a test checks them against the library).
+    // The library's other members, from it when first used (its keys: a test checks them against the library).
     const crypto = Object.create(null) as Record<string, unknown>;
     for (const key of CRYPTO_LIB_KEYS) lazyMember(crypto, key, lib);
     for (const key of CRYPTO_KEYS_MEMBERS) lazyMember(crypto, key, keys);

@@ -1280,7 +1280,7 @@ test('zlib: its library loads when a member it has is first used, not as zlib is
 
 test('crypto, zlib and wasi load as their own scripts, with the runtime’s Buffer and streams', async () => {
   const runtime = await bundleNodeRuntime();
-  assert.ok(!/node_modules\/(crypto-browserify|browserify-zlib|@napi-rs\/wasm-runtime)\//.test(runtime), 'the runtime script leaves them out');
+  assert.ok(!/node_modules\/(@noble\/curves|browserify-cipher|public-encrypt|browserify-zlib|@napi-rs\/wasm-runtime)\//.test(runtime), 'the runtime script leaves them out');
   const out = await h.run(
     {
       'main.js': `
@@ -1291,7 +1291,7 @@ test('crypto, zlib and wasi load as their own scripts, with the runtime’s Buff
         const digest = hash.update('abc').digest();
         const hmac = crypto.createHmac('sha256', 'k').update('m').digest('base64url');
         const bytes = crypto.randomBytes(8);
-        // Hashes, HMACs and random bytes are the runtime's own: crypto-browserify loads with its other members.
+        // Hashes, HMACs and random bytes are the runtime's own: node:crypto's library loads with its other members.
         const hashed = Object.keys(globalThis[Symbol.for('sandburg.libs')] ?? {}).includes('crypto');
         const pbkdf2 = crypto.pbkdf2Sync('p', 's', 1, 8, 'sha256').toString('hex');
         const wasi = new WASI({ version: 'preview1' });
@@ -1328,7 +1328,7 @@ test('stream: Readable.fromWeb of a stream that errors ends in an error event, w
   assert.equal(out.stdout, 'error broken\ndone\n');
 });
 
-// crypto-browserify's public-key parts share one copy of bn.js and readable-stream 2 in the
+// node:crypto's library's public-key parts share one copy of bn.js and readable-stream 2 in the
 // library's script (bundle-dedupe.ts): their results are Node's.
 test('crypto: ripemd160, ECDH, Diffie-Hellman, RSA sign and encrypt, as in Node', async () => {
   const nodeCrypto = await import('node:crypto');
@@ -1382,6 +1382,83 @@ test('crypto: ripemd160, ECDH, Diffie-Hellman, RSA sign and encrypt, as in Node'
       encrypted: 'secret',
     },
   );
+});
+
+// ECDSA and ECDH are @noble/curves' (builtins/curves.ts). They were elliptic's, whose RFC 6979 nonce
+// was not RFC 6979's when it had a leading zero byte (GHSA-848j-6mx2-7j84): on P-521, about one
+// signature in 250 (valid, but signed with another nonce than the same message's elsewhere, which
+// can give the key away). Every signature here is RFC 6979's, and Node verifies it.
+test('crypto: ECDSA signatures are RFC 6979\'s and Node verifies each; ECDH on each curve, its formats and errors, as in Node', { timeout: 120_000 }, async () => {
+  const nodeCrypto = await import('node:crypto');
+  const { p256, p384, p521 } = await import('@noble/curves/nist.js');
+  const { secp256k1 } = await import('@noble/curves/secp256k1.js');
+  const reference = { prime256v1: p256, secp256k1, secp384r1: p384, secp521r1: p521 };
+  const signing = (['prime256v1', 'secp256k1', 'secp384r1', 'secp521r1'] as const).map((namedCurve) => {
+    const { publicKey, privateKey } = nodeCrypto.generateKeyPairSync('ec', { namedCurve, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    return { namedCurve, publicKey, privateKey, count: namedCurve === 'secp521r1' ? 1000 : 300 };
+  });
+  const curves = ['prime192v1', 'secp224r1', 'prime256v1', 'secp256k1', 'secp384r1', 'secp521r1'];
+  const peers = curves.map((c) => {
+    const e = nodeCrypto.createECDH(c);
+    e.generateKeys();
+    return e;
+  });
+  const program = `
+    const crypto = require('crypto');
+    const signing = ${JSON.stringify(signing)};
+    const signatures = signing.map(({ privateKey, count }) => Array.from({ length: count }, (_, i) => [
+      crypto.sign('sha256', Buffer.from('message ' + i), privateKey).toString('base64'),
+      crypto.sign('sha512', Buffer.from('message ' + i), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64'),
+    ]));
+    const verified = signing.map(({ publicKey, privateKey }) => crypto.verify('sha256', Buffer.from('m'), publicKey, crypto.sign('sha256', Buffer.from('m'), privateKey)));
+    const ecdh = ${JSON.stringify(curves)}.map((c, i) => {
+      const e = crypto.createECDH(c);
+      e.setPrivateKey(Buffer.alloc(1, 7));
+      const peer = Buffer.from(${JSON.stringify(peers.map((p) => p.getPublicKey('hex')))}[i], 'hex');
+      return {
+        secret: e.computeSecret(peer, null, 'hex'),
+        fromCompressed: e.computeSecret(crypto.ECDH.convertKey(peer, c, null, null, 'compressed')).toString('hex'),
+        fromHybrid: e.computeSecret(crypto.ECDH.convertKey(peer, c, null, 'hex', 'hybrid'), 'hex', 'hex'),
+        public: e.getPublicKey('hex'), compressed: e.getPublicKey('hex', 'compressed'), hybrid: e.getPublicKey('hex', 'hybrid'), private: e.getPrivateKey('hex'),
+      };
+    });
+    const error = (f) => { try { f(); return null; } catch (e) { return [e.code, e.message]; } };
+    const e = crypto.createECDH('prime256v1');
+    const errors = {
+      curve: error(() => crypto.createECDH('nope')),
+      noKeys: error(() => e.getPublicKey()),
+      badPrivate: error(() => e.setPrivateKey(Buffer.alloc(32))),
+      offCurve: error(() => e.generateKeys() && e.computeSecret(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]))),
+      format: error(() => e.getPublicKey(null, 'odd')),
+    };
+    console.log(JSON.stringify({ signatures, verified, ecdh, errors }));`;
+  const r = await h.run({ 'main.js': program }, '/app/main.js');
+  assert.equal(r.fatal, null, r.fatal ?? '');
+  const got = JSON.parse(r.stdout) as { signatures: [string, string][][]; verified: boolean[]; ecdh: Record<string, string>[]; errors: Record<string, unknown> };
+  signing.forEach(({ namedCurve, publicKey, privateKey }, c) => {
+    const d = Buffer.from(nodeCrypto.createPrivateKey(privateKey).export({ format: 'jwk' }).d!, 'base64url');
+    const rfc6979 = (alg: string, i: number, format: 'der' | 'compact') =>
+      Buffer.from(reference[namedCurve].sign(nodeCrypto.createHash(alg).update(`message ${i}`).digest(), d, { prehash: false, lowS: false, format })).toString('base64');
+    const bad = got.signatures[c].flatMap(([der, p1363], i) => [
+      ...(der === rfc6979('sha256', i, 'der') && nodeCrypto.verify('sha256', Buffer.from(`message ${i}`), publicKey, Buffer.from(der, 'base64')) ? [] : [`${i} (DER)`]),
+      ...(p1363 === rfc6979('sha512', i, 'compact') && nodeCrypto.verify('sha512', Buffer.from(`message ${i}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(p1363, 'base64')) ? [] : [`${i} (P1363)`]),
+    ]);
+    assert.deepEqual(bad, [], `${namedCurve}: signatures that are not RFC 6979's, or Node does not verify`);
+  });
+  assert.deepEqual(got.verified, [true, true, true, true]);
+  assert.deepEqual(got.ecdh, curves.map((c, i) => {
+    const e = nodeCrypto.createECDH(c);
+    e.setPrivateKey(Buffer.alloc(1, 7));
+    const secret = e.computeSecret(peers[i].getPublicKey(), null, 'hex');
+    return { secret, fromCompressed: secret, fromHybrid: secret, public: e.getPublicKey('hex'), compressed: e.getPublicKey('hex', 'compressed'), hybrid: e.getPublicKey('hex', 'hybrid'), private: e.getPrivateKey('hex') };
+  }));
+  assert.deepEqual(got.errors, {
+    curve: ['ERR_CRYPTO_INVALID_CURVE', 'Invalid EC curve name'],
+    noKeys: ['ERR_CRYPTO_OPERATION_FAILED', 'Failed to get ECDH public key'],
+    badPrivate: ['ERR_CRYPTO_INVALID_KEYTYPE', 'Private key is not valid for specified curve.'],
+    offCurve: ['ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY', 'Public key is not valid for specified curve'],
+    format: ['ERR_CRYPTO_ECDH_INVALID_FORMAT', 'Invalid ECDH format: odd'],
+  });
 });
 
 // url.parse(…, true) and url.format use node:querystring's rules, not qs's (url-querystring.cjs).
