@@ -9,6 +9,8 @@ set -euo pipefail
 
 version=${1:?usage: build.sh <next.js version> <output directory> [<checkout>]}
 out=${2:?usage: build.sh <next.js version> <output directory> [<checkout>]}
+# Relative to where it was run from, not to the checkout it changes into.
+mkdir -p "$out" && out=$(cd "$out" && pwd)
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 patch="$here/patches/v$version.patch"
 [[ -f $patch ]] || { echo "no patch for Next.js $version in $here/patches: copy the closest one and fix it" >&2; exit 1; }

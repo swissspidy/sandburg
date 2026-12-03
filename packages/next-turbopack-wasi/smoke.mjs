@@ -13,7 +13,7 @@ if (!process.argv[2]) throw new Error('usage: node smoke.mjs <package directory 
 const fixture = new URL('../../fixtures/next-app-router/', import.meta.url).pathname;
 const app = mkdtempSync(join(tmpdir(), 'next-turbopack-wasi-'));
 cpSync(fixture, app, { recursive: true, filter: (src) => !/[/\\](node_modules|\.next)$/.test(src) && !src.endsWith('.spec.ts') });
-execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', pkg], { cwd: app, stdio: 'inherit' });
+execFileSync('npm', ['install', '--install-links', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', pkg], { cwd: app, stdio: 'inherit' });
 
 const port = 3000 + Math.floor(Math.random() * 1000);
 const started = performance.now();
@@ -35,7 +35,8 @@ async function until(path, ok, deadline = 240_000) {
   while (Date.now() < end) {
     if (server.exitCode !== null) throw new Error(`next dev exited with ${server.exitCode}`);
     try {
-      const res = await fetch(`http://127.0.0.1:${port}${path}`);
+      // Bounded by the deadline, the body's read included.
+      const res = await fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(Math.max(1, end - Date.now())) });
       const body = await res.text();
       if (res.ok && ok(body)) return body;
       last = `HTTP ${res.status}: ${body.slice(0, 200)}`;

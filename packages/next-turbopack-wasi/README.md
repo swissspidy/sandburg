@@ -12,8 +12,12 @@ release and the vercel/next.js commit it was built from.
 
 ```sh
 npm install next@16.5.0 sandburg-next-turbopack-wasi@16.5.0-sandburg.1
-__INTERNAL_CUSTOM_TURBOPACK_BINDINGS=sandburg-next-turbopack-wasi NEXT_TEST_WASM= next dev --turbopack
+__INTERNAL_CUSTOM_TURBOPACK_BINDINGS=sandburg-next-turbopack-wasi NEXT_TEST_WASM= npm exec -- next dev --turbopack
 ```
+
+Until the package is on npm, build it (see [How it is built](#how-it-is-built)), or download the `next-turbopack-wasi`
+artifact of a [workflow run](../../.github/workflows/next-turbopack-wasi.yml). Then install its
+tarball in place of the version above: `npm install ./sandburg-next-turbopack-wasi-16.5.0-sandburg.1.tgz`.
 
 `next.config` needs no changes. The build changes three defaults:
 
