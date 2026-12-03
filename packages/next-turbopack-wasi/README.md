@@ -7,8 +7,9 @@ in [Sandburg](https://github.com/swissspidy/sandburg)'s in-browser Node.js runti
 Each version is built from one Next.js release and only works with that release. Version
 `16.5.0-sandburg.1` is Next.js 16.5.0's first build. The `sandburg` field of `package.json` names the
 release and the vercel/next.js commit it was built from. The dist-tag `next-<major>.<minor>` (for
-example `next-16.5`) points at the newest build for that Next.js line, and `latest` at the newest
-line's.
+example `next-16.5`) points at the newest build of that line's newest patched release, and `latest`
+at the newest patched release's. A rebuild of an older release gets `next-<version>` instead, so it
+moves neither.
 
 ## Use
 

@@ -9,8 +9,9 @@
 #   this workflow and the npm-next-turbopack-wasi environment. A staged version goes public once a
 #   maintainer approves it on npmjs.com.
 #
-# Versions are <next>-sandburg.<n>. Each Next.js line has a dist-tag, next-<major>.<minor>, and
-# latest is the newest line with a patch here, so rebuilding an older line never moves latest.
+# Versions are <next>-sandburg.<n>. Each Next.js line has a dist-tag, next-<major>.<minor>, for its
+# newest patched release, and latest is the newest patched release, so a rebuild of an older release
+# moves neither.
 name: Next.js Turbopack WASI
 
 on:
@@ -68,15 +69,22 @@ jobs:
         run: |
           if [ "$NEXT_VERSION" = unset ]; then NEXT_VERSION="$BUILD_NEXT"; fi
           if [ -z "$PACKAGE_VERSION" ]; then PACKAGE_VERSION="$NEXT_VERSION-sandburg.1"; fi
-          case "$PACKAGE_VERSION" in
-            "$NEXT_VERSION"-sandburg.[0-9]*) ;;
-            *) echo "::error::package version $PACKAGE_VERSION is not $NEXT_VERSION-sandburg.<n>"; exit 1 ;;
-          esac
+          build="${PACKAGE_VERSION#"$NEXT_VERSION"-sandburg.}"
+          if [ "$build" = "$PACKAGE_VERSION" ] || ! [[ "$build" =~ ^[0-9]+$ ]]; then
+            echo "::error::package version $PACKAGE_VERSION is not $NEXT_VERSION-sandburg.<n>"; exit 1
+          fi
           export PACKAGE_VERSION
-          # The stage takes one dist-tag: latest for the newest line with a patch, else the line's own.
-          line_tag="next-$(echo "$NEXT_VERSION" | cut -d. -f1-2)"
-          newest="$(ls packages/next-turbopack-wasi/patches/ | sed -n 's/^v\(.*\)\.patch$/\1/p' | sort -V | tail -n1)"
-          if [ "$NEXT_VERSION" = "$newest" ]; then tag=latest; else tag="$line_tag"; fi
+          # The stage takes one dist-tag. latest: the newest release with a patch here. Else
+          # next-<major>.<minor>: the newest patched release of its line. Else (an older release of a
+          # line, rebuilt) next-<version>, so that neither latest nor the line's tag moves back.
+          line="$(echo "$NEXT_VERSION" | cut -d. -f1-2)"
+          line_tag="next-$line"
+          patched="$(ls packages/next-turbopack-wasi/patches/ | sed -n 's/^v\(.*\)\.patch$/\1/p' | sort -V)"
+          newest="$(echo "$patched" | tail -n1)"
+          newest_in_line="$(echo "$patched" | awk -v p="$line." 'index($0, p) == 1' | tail -n1)"
+          if [ "$NEXT_VERSION" = "$newest" ]; then tag=latest
+          elif [ "$NEXT_VERSION" = "$newest_in_line" ]; then tag="$line_tag"
+          else tag="next-$NEXT_VERSION"; line_tag="$tag"; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "line-tag=$line_tag" >> "$GITHUB_OUTPUT"
           packages/next-turbopack-wasi/build.sh "$NEXT_VERSION" "$RUNNER_TEMP/package"
