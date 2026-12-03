@@ -61,6 +61,15 @@ const WAIT_MS = 5_000;
 const NativeWorker = globalThis.Worker;
 const workerHref = globalThis.location?.href;
 
+/**
+ * A file written again within this long of being sent is being written in pieces: a WASI program's
+ * buffered writes (Turbopack's chunks, 8 KB each) reach the runtime as a message each, so a task
+ * apart. It is then sent once its writes stop for QUIET_MS, not once per piece (143 compiles of one
+ * chunk in a run, a request each).
+ */
+const STREAMING_MS = 250;
+const QUIET_MS = 50;
+
 let dirs: string[] = [];
 /** What the runtime gave it (worker.ts' init): its files, the host's base URL, the run's compile capability. */
 let vfs: Vfs;
@@ -76,7 +85,13 @@ let helper: Worker | null | undefined;
 const alive = new Int32Array(new SharedArrayBuffer(4));
 const pending = new Map<string, { data: Uint8Array; shared: SharedArrayBuffer }>();
 const toSend = new Set<string>();
+/** When each file was last sent (performance.now()), and the timers of files being written in pieces. */
+const sentAt = new Map<string, number>();
+const quiet = new Map<string, ReturnType<typeof setTimeout>>();
+let batched = false;
 const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
+// The browser's: the runtime's own clearTimeout (Node's) takes its Timeout objects, not these ids.
+const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis);
 
 /** Compiles ahead the CommonJS files written under `under` (absolute directories). */
 export function compileAhead(under: string[], runtime: { vfs: Vfs; base: string; compileCache: { key: string; token?: string } | null; waitMs?: number }): void {
@@ -85,6 +100,9 @@ export function compileAhead(under: string[], runtime: { vfs: Vfs; base: string;
   dirs = under.map((d) => (d.endsWith('/') ? d : `${d}/`));
   pending.clear();
   toSend.clear();
+  sentAt.clear();
+  for (const timer of quiet.values()) nativeClearTimeout(timer);
+  quiet.clear();
   // Started now, to be running by the program's first write.
   startHelper();
 }
@@ -95,10 +113,22 @@ export function compileWhenWritten(path: string): void {
   if (!vfs.exists(path)) {
     pending.delete(path);
     toSend.delete(path);
+    nativeClearTimeout(quiet.get(path));
+    quiet.delete(path);
     return;
   }
-  if (!toSend.size) nativeSetTimeout(send);
   toSend.add(path);
+  const at = sentAt.get(path);
+  if (at !== undefined && performance.now() - at < STREAMING_MS) {
+    nativeClearTimeout(quiet.get(path));
+    quiet.set(path, nativeSetTimeout(() => send(path), QUIET_MS));
+  } else if (!batched) {
+    batched = true;
+    nativeSetTimeout(() => {
+      batched = false;
+      send();
+    });
+  }
 }
 
 function startHelper(): Worker | null {
@@ -116,9 +146,14 @@ function startHelper(): Worker | null {
   return helper;
 }
 
-function send(): void {
-  const paths = [...toSend];
-  toSend.clear();
+/** Sends `only`, or every file waiting but those still being written in pieces. */
+function send(only?: string): void {
+  const paths = only !== undefined ? [only] : [...toSend].filter((p) => !quiet.has(p));
+  for (const path of paths) {
+    toSend.delete(path);
+    nativeClearTimeout(quiet.get(path));
+    quiet.delete(path);
+  }
   // Never the program's error: a file that is not sent is compiled when the program asks for it.
   try {
     for (const path of paths) sendOne(path);
@@ -148,6 +183,9 @@ function sendOne(path: string): void {
   pending.delete(path);
   pending.set(path, { data, shared });
   if (pending.size > MAX_PENDING) pending.delete(pending.keys().next().value!);
+  sentAt.delete(path);
+  sentAt.set(path, performance.now());
+  if (sentAt.size > MAX_PENDING) sentAt.delete(sentAt.keys().next().value!);
 }
 
 /**
@@ -155,7 +193,7 @@ function sendOne(path: string): void {
  * as it was written (unchanged since); waits for a compile still going. Null otherwise.
  */
 export function compiledAhead(path: string): string | null {
-  if (toSend.has(path)) send();
+  if (toSend.has(path)) send(path);
   const entry = pending.get(path);
   if (!entry) return null;
   pending.delete(path);
