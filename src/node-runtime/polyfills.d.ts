@@ -11,9 +11,30 @@ declare module 'querystring-es3' {
   import qs = require('node:querystring');
   export = qs;
 }
-declare module 'crypto-browserify' {
-  import crypto = require('node:crypto');
-  export = crypto;
+// node:crypto's runtime library (crypto-lib.ts) is made of these: they implement Node's members.
+declare module 'create-hash' {
+  const createHash: typeof import('node:crypto').createHash;
+  export = createHash;
+}
+declare module 'create-hmac' {
+  const createHmac: typeof import('node:crypto').createHmac;
+  export = createHmac;
+}
+declare module 'browserify-cipher' {
+  const cipher: Pick<typeof import('node:crypto'), 'createCipheriv' | 'createDecipheriv' | 'getCiphers'>;
+  export = cipher;
+}
+declare module 'diffie-hellman' {
+  const dh: Pick<typeof import('node:crypto'), 'DiffieHellmanGroup' | 'createDiffieHellmanGroup' | 'getDiffieHellman' | 'createDiffieHellman' | 'DiffieHellman'>;
+  export = dh;
+}
+declare module 'pbkdf2' {
+  const pbkdf2: Pick<typeof import('node:crypto'), 'pbkdf2' | 'pbkdf2Sync'>;
+  export = pbkdf2;
+}
+declare module 'public-encrypt' {
+  const rsa: Pick<typeof import('node:crypto'), 'publicEncrypt' | 'privateEncrypt' | 'publicDecrypt' | 'privateDecrypt'>;
+  export = rsa;
 }
 declare module 'browserify-zlib' {
   import zlib = require('node:zlib');
@@ -28,44 +49,3 @@ declare module 'sha.js/hash.js' {
 
 /** The host's esbuild version (bundle.ts defines it). */
 declare const __SANDBURG_ESBUILD__: string;
-
-/** elliptic, as node:crypto's key module (builtins/crypto-keys.ts) uses it. */
-declare module 'elliptic' {
-  interface BN {
-    toArray(endian: 'be', length?: number): number[];
-    toString(base: 16): string;
-  }
-  interface Signature {
-    r: BN;
-    s: BN;
-    toDER(): number[];
-  }
-  export namespace ec {
-    interface KeyPair {
-      getPublic(compact: boolean, enc: 'array'): number[];
-      sign(msg: number[]): Signature;
-      validate(): { result: boolean; reason: string | null };
-    }
-  }
-  export class ec {
-    constructor(curve: string);
-    /** The curve's order. */
-    n: BN;
-    keyFromPrivate(priv: number[]): ec.KeyPair;
-    keyFromPublic(pub: number[]): ec.KeyPair;
-    verify(msg: number[], signature: { r: string; s: string }, key: ec.KeyPair): boolean;
-  }
-  export namespace eddsa {
-    interface KeyPair {
-      getPublic(): number[];
-    }
-  }
-  export class eddsa {
-    constructor(curve: 'ed25519');
-    keyFromSecret(secret: number[]): eddsa.KeyPair;
-    sign(msg: number[], secret: number[]): { toBytes(): number[] };
-    verify(msg: number[], sig: number[], pub: number[]): boolean;
-  }
-  const elliptic: { ec: typeof ec; eddsa: typeof eddsa };
-  export default elliptic;
-}

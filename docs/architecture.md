@@ -124,7 +124,7 @@ where it is read.
 | --- | --- | --- |
 | host | `index.ts`, `cli.ts`, `serve.ts` | Node.js: the session, the host server, installs, compiles, caches; sandburg serve |
 | page | `host/host.ts`, `adapters/node/browser.ts` | the host page in a sandbox tab (one per run): the adapter's browser half |
-| runtime | `node-runtime/worker.ts`, `node-runtime/globals-shim.ts`, `node-runtime/lib-globals.js`, `node-runtime/process-alias.cjs`, `node-runtime/url-querystring.cjs` | a Node.js runtime's Web Worker (and its threads and child processes) |
+| runtime | `node-runtime/worker.ts`, `node-runtime/globals-shim.ts`, `node-runtime/lib-globals.js`, `node-runtime/process-alias.cjs`, `node-runtime/url-querystring.cjs`, `node-runtime/crypto-lib.ts`, `node-runtime/builtins/crypto-keys.ts` | a Node.js runtime's Web Worker (and its threads and child processes) |
 | compile-worker | `adapters/node/compile-worker.ts` | the page's compiler on esbuild-wasm (stubs `node:crypto`, `esbuild`) |
 | install-worker | `adapters/node/install-worker.ts` | the page's npm install (resolution, untarring, packing node_modules) |
 | service-worker | `adapters/node/sw.js` | the sandbox origin's service worker |

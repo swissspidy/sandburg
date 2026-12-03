@@ -7,8 +7,8 @@ const require = createRequire(import.meta.url);
 
 // node:crypto and node:zlib list the members they take from their runtime libraries without loading
 // them (worker.ts, lazyMember): the lists must be what the libraries export.
-test('node:crypto lists every member crypto-browserify exports', () => {
-  assert.deepEqual(CRYPTO_LIB_KEYS, Object.keys(require('crypto-browserify')));
+test('node:crypto lists every member its library exports', async () => {
+  assert.deepEqual(CRYPTO_LIB_KEYS, Object.keys(await import('../../src/node-runtime/crypto-lib.ts')));
 });
 
 test('node:zlib lists every member browserify-zlib exports, and its constants', () => {
