@@ -12,6 +12,7 @@ import { loadPageChecks } from './page-checks/index.ts';
 import { SnapshotStore } from './store.ts';
 import type { FileTree, RunResult } from './types.ts';
 import { STOP_SIGNALS, Stopped, untilStopped, type StopSignal } from './stop-signals.ts';
+import { say, warn } from './terminal.ts';
 
 const USAGE = `Usage: sandburg <command> [options]
 
@@ -124,10 +125,10 @@ export async function main(argv: string[]): Promise<number> {
     return await command(argv);
   } catch (err) {
     // What to change on this host, without Playwright's launch log (the error's cause).
-    if (err instanceof BrowserSetupError || err instanceof InputError) console.error(`error: ${err.message}`);
+    if (err instanceof BrowserSetupError || err instanceof InputError) warn(`error: ${err.message}`);
     // Anything else (the browser died, a bug): an error too, with where it came from. Not exit code 1,
     // which says the app ran and a check failed.
-    else console.error(`error: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+    else warn(`error: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
     return 2;
   }
 }
@@ -139,45 +140,45 @@ async function command(argv: string[]): Promise<number> {
   try {
     parsed = parseCommandLine(argv);
   } catch (err) {
-    console.error(`${(err as Error).message}\n\n${USAGE}`);
+    warn(`${(err as Error).message}\n\n${USAGE}`);
     return 64;
   }
   const { values, positionals } = parsed;
   const [command, target, ...extra] = positionals;
   if (values.help || !command) {
-    console.log(USAGE);
+    say(USAGE);
     return values.help ? 0 : 64;
   }
   if (!COMMANDS.includes(command)) {
-    console.error(`unknown command: ${command}\n\n${USAGE}`);
+    warn(`unknown command: ${command}\n\n${USAGE}`);
     return 64;
   }
   if (!target) {
-    console.error(`${command}: missing argument\n\n${USAGE}`);
+    warn(`${command}: missing argument\n\n${USAGE}`);
     return 64;
   }
   // Each command takes one: another (a second project, an option's value without its option) is a mistake, not dropped.
   if (extra.length) {
-    console.error(`${command}: unexpected argument ${JSON.stringify(extra[0])}\n\n${USAGE}`);
+    warn(`${command}: unexpected argument ${JSON.stringify(extra[0])}\n\n${USAGE}`);
     return 64;
   }
   const options = sessionOptions(values, command);
   if (values['install-in'] !== 'host' && values['install-in'] !== 'browser') {
-    console.error('--install-in must be host or browser');
+    warn('--install-in must be host or browser');
     return 64;
   }
   if (values['checks-in'] !== 'host' && values['checks-in'] !== 'page') {
-    console.error('--checks-in must be host or page');
+    warn('--checks-in must be host or page');
     return 64;
   }
   if (!adapterNames.includes(values.runtime)) {
-    console.error(`--runtime must be ${adapterNames.join(' or ')}`);
+    warn(`--runtime must be ${adapterNames.join(' or ')}`);
     return 64;
   }
   // Digits only: parseInt takes "4abc" (or "1e3") for 4 (or 1).
   const parallel = /^\d+$/.test(values.parallel) ? Number(values.parallel) : NaN;
   if (!Number.isSafeInteger(parallel) || parallel < 1) {
-    console.error(`--parallel must be a positive integer, not ${JSON.stringify(values.parallel)}`);
+    warn(`--parallel must be a positive integer, not ${JSON.stringify(values.parallel)}`);
     return 64;
   }
   // What run and open name is loaded before the browser starts: a path that is not there fails here.
@@ -197,13 +198,13 @@ async function command(argv: string[]): Promise<number> {
 
   // Not dropped without a word by the commands it is not for.
   if (values['save-files'] !== undefined && command !== 'run') {
-    console.error('--save-files: only for run, with a project directory');
+    warn('--save-files: only for run, with a project directory');
     return 64;
   }
   switch (command) {
     case 'snapshot': {
       const project = await input(loadProject(target, store));
-      console.log(await store.put(project.files, project.name));
+      say(await store.put(project.files, project.name));
       return 0;
     }
     case 'run':
@@ -211,13 +212,13 @@ async function command(argv: string[]): Promise<number> {
       const save = values['save-files'];
       if (save !== undefined) {
         if (command !== 'run' || !(await stat(target).then((s) => s.isDirectory(), () => false))) {
-          console.error('--save-files: only for run, with a project directory');
+          warn('--save-files: only for run, with a project directory');
           return 64;
         }
         try {
           new RegExp(save);
         } catch (err) {
-          console.error(`--save-files: ${(err as Error).message}`);
+          warn(`--save-files: ${(err as Error).message}`);
           return 64;
         }
       }
@@ -231,20 +232,20 @@ async function command(argv: string[]): Promise<number> {
           ...(save !== undefined && { collectFiles: save, onAppFiles: (files: FileTree, why?: string) => ((saved = files), (refused = why)) }),
         }),
       );
-      if (refused) console.error(`--save-files: nothing written: ${refused}`);
+      if (refused) warn(`--save-files: nothing written: ${refused}`);
       else if (saved) {
         // The paths are the project's: a workspace package's project is its monorepo.
         const skipped = await writeAppFiles(project.path, saved);
-        if (skipped.length) console.error(`--save-files: not written: ${skipped.map((s) => `${s.path} (${s.reason})`).join(', ')}`);
+        if (skipped.length) warn(`--save-files: not written: ${skipped.map((s) => `${s.path} (${s.reason})`).join(', ')}`);
       }
       const dir = relative(process.cwd(), join(values.out ?? '.sandburg/runs', result.runId));
-      console.log(values.json ? JSON.stringify(result, null, 2) : summarize(result, dir));
+      say(values.json ? JSON.stringify(result, null, 2) : summarize(result, dir));
       return exitCode(result.status);
     }
     case 'batch': {
       const items = await input(discoverProjects(target));
       if (items.length === 0) {
-        console.error(`no projects in ${target}`);
+        warn(`no projects in ${target}`);
         return 64;
       }
       const { summary } = await withSession(options, (s) =>
@@ -253,16 +254,16 @@ async function command(argv: string[]): Promise<number> {
           parallel,
           prewarm: values.prewarm,
           longestFirst: values['longest-first'],
-          log: (line) => console.error(line),
+          log: (line) => warn(line),
           onResult: (r, item) => {
-            if (!values.json) console.log(`${r.status.padEnd(6)} ${(r.timings.totalMs / 1000).toFixed(1).padStart(6)}s  ${item.label}${r.failure ? `  [${r.failure.class}: ${r.failure.rule}]` : ''}`);
+            if (!values.json) say(`${r.status.padEnd(6)} ${(r.timings.totalMs / 1000).toFixed(1).padStart(6)}s  ${item.label}${r.failure ? `  [${r.failure.class}: ${r.failure.rule}]` : ''}`);
           },
         }),
       );
-      if (values.json) console.log(JSON.stringify(summary, null, 2));
+      if (values.json) say(JSON.stringify(summary, null, 2));
       else {
         const t = summary.totals;
-        console.log(
+        say(
           `\n${t.runs} runs in ${(summary.wallMs / 1000).toFixed(1)}s (parallel ${summary.parallel}, speed-up ${summary.speedup}x): ` +
             `${t.passed} passed, ${t.failed} failed, ${t.error} error; cache ${t.cacheHits} hit / ${t.cacheMisses} miss; ${t.blockedRequests} blocked\n` +
             `summary: ${relative(process.cwd(), resolve('.sandburg/batches', summary.batchId, 'summary.json'))}`,
@@ -273,12 +274,12 @@ async function command(argv: string[]): Promise<number> {
     case 'compare': {
       const { compareCommand } = await import('./compare/cli.ts');
       if (values.reference !== 'docker') {
-        console.error(`unknown reference "${values.reference}" (available: docker)`);
+        warn(`unknown reference "${values.reference}" (available: docker)`);
         return 64;
       }
       const items = await input(discoverProjects(target));
       if (!items.length) {
-        console.error(`no projects in ${target}`);
+        warn(`no projects in ${target}`);
         return 64;
       }
       return compareCommand(items, { ...values, parallel }, options, runOptions);
@@ -301,7 +302,7 @@ export async function withSession<T>(options: SessionOptions, fn: (s: Session) =
   const close = () => (closing ??= session.close());
   // One while the browser launches closes it once it has.
   const stop = async (signal: StopSignal) => {
-    console.error(`${signal}: closing the browser`);
+    warn(`${signal}: closing the browser`);
     await opening?.catch(() => {});
     await close();
   };
@@ -309,7 +310,7 @@ export async function withSession<T>(options: SessionOptions, fn: (s: Session) =
     opening = session.open();
     await opening;
     if (stopping()) throw new Stopped();
-    if (!session.browserSandbox) console.error(`warning: ${NO_SANDBOX}`);
+    if (!session.browserSandbox) warn(`warning: ${NO_SANDBOX}`);
     try {
       return await fn(session);
     } finally {
