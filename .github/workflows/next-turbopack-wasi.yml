@@ -1,4 +1,4 @@
-# Builds sandburg-next-turbopack-wasi (packages/next-turbopack-wasi): Next.js's Turbopack and SWC
+# Builds @swissspidy/next-turbopack-wasi (packages/next-turbopack-wasi): Next.js's Turbopack and SWC
 # for wasm32-wasip1-threads, for one Next.js release. It tests the package under Node.js
 # (smoke.mjs: next dev --turbopack serves a page and a route handler, and an edit).
 #
@@ -8,6 +8,10 @@
 #   (npm's trusted publishing, as release.yml stages sandburg). The package's trusted publisher names
 #   this workflow and the npm-next-turbopack-wasi environment. A staged version goes public once a
 #   maintainer approves it on npmjs.com.
+#
+# Versions are <next>-sandburg.<n>. Each Next.js line has a dist-tag, next-<major>.<minor>, for its
+# newest patched release, and latest is the newest patched release, so a rebuild of an older release
+# moves neither.
 name: Next.js Turbopack WASI
 
 on:
@@ -43,6 +47,9 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    outputs:
+      tag: ${{ steps.build.outputs.tag }}
+      line-tag: ${{ steps.build.outputs.line-tag }}
     env:
       NEXT_VERSION: ${{ inputs.next || 'unset' }}
       PACKAGE_VERSION: ${{ inputs.package-version }}
@@ -58,10 +65,28 @@ jobs:
       # package.json pins (through corepack).
       - run: corepack enable
       - name: Build
+        id: build
         run: |
           if [ "$NEXT_VERSION" = unset ]; then NEXT_VERSION="$BUILD_NEXT"; fi
           if [ -z "$PACKAGE_VERSION" ]; then PACKAGE_VERSION="$NEXT_VERSION-sandburg.1"; fi
+          build="${PACKAGE_VERSION#"$NEXT_VERSION"-sandburg.}"
+          if [ "$build" = "$PACKAGE_VERSION" ] || ! [[ "$build" =~ ^[0-9]+$ ]]; then
+            echo "::error::package version $PACKAGE_VERSION is not $NEXT_VERSION-sandburg.<n>"; exit 1
+          fi
           export PACKAGE_VERSION
+          # The stage takes one dist-tag. latest: the newest release with a patch here. Else
+          # next-<major>.<minor>: the newest patched release of its line. Else (an older release of a
+          # line, rebuilt) next-<version>, so that neither latest nor the line's tag moves back.
+          line="$(echo "$NEXT_VERSION" | cut -d. -f1-2)"
+          line_tag="next-$line"
+          patched="$(ls packages/next-turbopack-wasi/patches/ | sed -n 's/^v\(.*\)\.patch$/\1/p' | sort -V)"
+          newest="$(echo "$patched" | tail -n1)"
+          newest_in_line="$(echo "$patched" | awk -v p="$line." 'index($0, p) == 1' | tail -n1)"
+          if [ "$NEXT_VERSION" = "$newest" ]; then tag=latest
+          elif [ "$NEXT_VERSION" = "$newest_in_line" ]; then tag="$line_tag"
+          else tag="next-$NEXT_VERSION"; line_tag="$tag"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "line-tag=$line_tag" >> "$GITHUB_OUTPUT"
           packages/next-turbopack-wasi/build.sh "$NEXT_VERSION" "$RUNNER_TEMP/package"
           mkdir "$RUNNER_TEMP/dist"
           npm pack "$RUNNER_TEMP/package" --pack-destination "$RUNNER_TEMP/dist"
@@ -94,10 +119,18 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       # A tarball (./: npm would read release/x as a GitHub repository): no install, no lifecycle
-      # scripts. Every version is a prerelease (<next>-sandburg.<n>), which npm publishes only with a tag.
+      # scripts. Every version is a prerelease (<next>-sandburg.<n>), which npm publishes only with a
+      # tag; a scoped package is private unless published with --access public.
       - name: Stage
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          LINE_TAG: ${{ needs.build.outputs.line-tag }}
         run: |
-          npm stage publish ./release/*.tgz --tag latest > stage.log
+          npm stage publish ./release/*.tgz --access public --tag "$TAG" > stage.log
           cat stage.log
           stage_id="$(sed -n 's/.*(staged with id \(.*\))$/\1/p' stage.log)"
-          echo "Staged $(basename ./release/*.tgz): approve it under Staged Packages on npmjs.com, or with \`npm stage approve ${stage_id:-<stage-id>}\`." >> "$GITHUB_STEP_SUMMARY"
+          spec="$(tar -xOzf ./release/*.tgz package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0)); p.name + "@" + p.version')"
+          {
+            echo "Staged $spec with dist-tag $TAG: approve it under Staged Packages on npmjs.com, or with \`npm stage approve ${stage_id:-<stage-id>}\`."
+            if [ "$TAG" != "$LINE_TAG" ]; then echo "Then tag its line too: \`npm dist-tag add $spec $LINE_TAG\`."; fi
+          } >> "$GITHUB_STEP_SUMMARY"

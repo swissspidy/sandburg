@@ -1,7 +1,7 @@
 # Spike: Turbopack on WebAssembly (wasm32-wasip1-threads)
 
 Status: spike, 2026-12-03. Nothing here changes Sandburg. The loader, the Next.js patch and the build
-are now the package [`sandburg-next-turbopack-wasi`](../../../packages/next-turbopack-wasi/README.md).
+are now the package [`@swissspidy/next-turbopack-wasi`](../../../packages/next-turbopack-wasi/README.md).
 
 ## Question
 
@@ -94,7 +94,7 @@ What stands between this and Turbopack as Sandburg's Next.js engine:
    which removes most of `ready` from a warm run, as webpack's cache does today.
 2. **Install.** The bindings would be an npm package, cached in the package store like any other,
    rather than a 98 MB project file that is installed again on every run. *Since then:* they are the
-   package [`sandburg-next-turbopack-wasi`](../../../packages/next-turbopack-wasi/README.md), built and staged on npm by a workflow.
+   package [`@swissspidy/next-turbopack-wasi`](../../../packages/next-turbopack-wasi/README.md), built and staged on npm by a workflow.
 3. **Requests.** A Sandburg run makes 1,071 requests; the page alone makes 21 under native
    Turbopack. The rest is probably Turbopack reading `node_modules` through the runtime, which
    webpack's caches avoid. Not investigated.

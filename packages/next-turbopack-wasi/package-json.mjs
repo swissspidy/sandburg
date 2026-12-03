@@ -3,7 +3,7 @@ const [next, version, commit] = process.argv.slice(2);
 if (!next || !version || !commit) throw new Error('usage: package-json.mjs <next.js version> <package version> <next.js commit>');
 
 const pkg = {
-  name: 'sandburg-next-turbopack-wasi',
+  name: '@swissspidy/next-turbopack-wasi',
   version,
   description: `Next.js ${next}'s Turbopack and SWC built for WebAssembly (wasm32-wasip1-threads), for next dev where native bindings cannot load`,
   license: 'MIT',
