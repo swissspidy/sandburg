@@ -40,6 +40,20 @@ const processes = async () => (await cdp.send('SystemInfo.getProcessInfo')).proc
 /** A process's status line (/proc/<pid>/status), e.g. Seccomp or NSpid. */
 const status = (pid: number | 'self', key: string) => new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1];
 
+/**
+ * A renderer's status line once its start-up is over: one Chromium has just forked is listed before
+ * it applies its sandbox (Seccomp 0, then 2), so a value other than `want` is read again for a while.
+ */
+async function settled(pid: number, key: string, want: string | undefined): Promise<string | undefined> {
+  const end = Date.now() + 2_000;
+  let value = status(pid, key);
+  while (value !== want && Date.now() < end) {
+    await new Promise((r) => setTimeout(r, 50));
+    value = status(pid, key);
+  }
+  return value;
+}
+
 /** How many pid namespaces a process is in (NSpid: its pid in each). */
 const pidNamespaces = (pid: number) => status(pid, 'NSpid')!.split(/\s+/).length;
 
@@ -59,7 +73,8 @@ test(`each renderer runs ${sandboxed ? 'inside' : 'outside'} the OS sandbox`, { 
     const inherited = status('self', 'Seccomp');
     for (const pid of pids) {
       // Seccomp 2: a seccomp-bpf filter (Chromium's sandbox policy, or one the container applies to all).
-      assert.equal(status(pid, 'Seccomp'), sandboxed ? '2' : inherited, `renderer ${pid}: Seccomp`);
+      const want = sandboxed ? '2' : inherited;
+      assert.equal(await settled(pid, 'Seccomp', want), want, `renderer ${pid}: Seccomp`);
       // The sandbox's own: the renderer in pid namespaces of its own, under the browser's.
       if (sandboxed) assert.ok(pidNamespaces(pid) > pidNamespaces(browserPid), `renderer ${pid}: NSpid ${status(pid, 'NSpid')}`);
       else assert.equal(pidNamespaces(pid), pidNamespaces(browserPid), `renderer ${pid}: NSpid ${status(pid, 'NSpid')}`);
