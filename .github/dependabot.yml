@@ -24,8 +24,8 @@ updates:
         update-types: [minor, patch]
     ignore:
       # minimatch is path.matchesGlob in the Node runtime (src/node-runtime/builtins/glob.ts), pinned to
-      # the major Node bundles. minimatch 11 no longer matches an empty path with extglobs such as
-      # *(abc), ?(a|b) and !(a), which Node's matchesGlob does (#225). Take 11 when Node bundles it.
+      # the version Node bundles: 10.2.6 in Node 24 and 26. minimatch 11 no longer matches an empty path
+      # with extglobs such as *(abc), ?(a|b) and !(a), which Node's matchesGlob does (#225).
       - dependency-name: minimatch
         versions: [">= 11"]
 
