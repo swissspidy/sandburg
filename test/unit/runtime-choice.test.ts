@@ -37,6 +37,9 @@ test('a Next.js app with a Go handler is unsupported, before anything is install
   assert.match(reason(next({ ...goRoutes, 'proxy.go': 'package main' }))!, /^proxy\.go:/);
   assert.equal(reason(next({ 'proxy.go': 'package main' })), null);
   assert.equal(reason(next({ 'next.config.ts': 'export default { experimental: { goRoutes: false } };', 'proxy.go': 'package main' })), null);
+  // A setting in a comment is not set.
+  assert.equal(reason(next({ 'next.config.ts': 'export default { experimental: { goRoutes: false } };\n// goRoutes: true\n/* goRoutes: true */', 'proxy.go': '' })), null);
+  assert.match(reason(next({ 'next.config.js': 'module.exports = { images: { remotePatterns: [new URL("https://x.test/a")] }, experimental: { goRoutes: true } };', 'proxy.go': '' }))!, /^proxy\.go:/);
   assert.match(reason(next({ 'apps/web/next.config.mjs': 'export default { experimental: { goRoutes: true } }', 'apps/web/proxy.go': '' }, 'apps/web'))!, /^apps\/web\/proxy\.go:/);
   assert.match(reason(next({ 'apps/web/app/x/route.go': 'package main' }, 'apps/web'))!, /^apps\/web\/app\/x\/route\.go:/);
   // Go elsewhere is not a handler: a helper package, another workspace package, a proxy.go not at the convention level.

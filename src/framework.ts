@@ -88,7 +88,9 @@ function nextGoHandler(files: FileTree, app: string | undefined): string | null 
   const has = (dir: string) => rels.some((p) => p.startsWith(dir));
   const level = !has('app/') && !has('pages/') && (has('src/app/') || has('src/pages/')) ? 'src/' : '';
   const route = new RegExp(`^${level}app/(?:[^_/][^/]*/)*route\\.go$`);
-  const goRoutes = rels.some((p) => /^next\.config\.[cm]?[jt]s$/.test(p) && /\bgoRoutes\s*:\s*true\b/.test(String(files[`${root}${p}`])));
+  // Comments left out (a line comment does not start after a colon: not a URL's //).
+  const config = (p: string) => String(files[`${root}${p}`]).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  const goRoutes = rels.some((p) => /^next\.config\.[cm]?[jt]s$/.test(p) && /\bgoRoutes\s*:\s*true\b/.test(config(p)));
   const found = rels.find((p) => route.test(p) || (goRoutes && p === `${level}proxy.go`));
   return found === undefined ? null : `${root}${found}: Next.js handlers written in Go (route.go, proxy.go) need Turbopack and the Go toolchain, which the node runtime does not have`;
 }
