@@ -15,9 +15,12 @@ npm install next@16.5.0 sandburg-next-turbopack-wasi@16.5.0-sandburg.1
 __INTERNAL_CUSTOM_TURBOPACK_BINDINGS=sandburg-next-turbopack-wasi NEXT_TEST_WASM= npm exec -- next dev --turbopack
 ```
 
-Until the package is on npm, build it (see [How it is built](#how-it-is-built)), or download the `next-turbopack-wasi`
-artifact of a [workflow run](../../.github/workflows/next-turbopack-wasi.yml). Then install its
-tarball in place of the version above: `npm install ./sandburg-next-turbopack-wasi-16.5.0-sandburg.1.tgz`.
+Until the package is on npm, build it and pack the output directory
+(`build.sh 16.5.0 out && npm pack ./out`, see [How it is built](#how-it-is-built)). Or download the
+`next-turbopack-wasi` artifact of a [workflow run](../../.github/workflows/next-turbopack-wasi.yml) on
+`main` or started by hand: a pull request's run builds that pull request's code, which may not be
+reviewed. Then install the tarball in place of the version above:
+`npm install ./sandburg-next-turbopack-wasi-16.5.0-sandburg.1.tgz`.
 
 `next.config` needs no changes. The build changes three defaults:
 
@@ -36,7 +39,8 @@ it is already set. WASI cannot report the number of cores, so without it Turbopa
 ## How it is built
 
 `build.sh <next.js version> <output directory>` builds the module from vercel/next.js at that release,
-with `patches/v<version>.patch`. The build uses the checkout's nightly Rust with panics set to unwind,
+with `patches/v<version>.patch`, and stops unless the release's tag names the commit in
+`patches/v<version>.commit`. The build uses the checkout's nightly Rust with panics set to unwind,
 so a Turbopack task that panics reports an error instead of ending the dev server. It then writes the
 package. The [Next.js Turbopack WASI workflow](../../.github/workflows/next-turbopack-wasi.yml) runs the
 build, tests the package with `smoke.mjs`, and publishes it.

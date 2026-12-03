@@ -10,18 +10,25 @@ set -euo pipefail
 version=${1:?usage: build.sh <next.js version> <output directory> [<checkout>]}
 out=${2:?usage: build.sh <next.js version> <output directory> [<checkout>]}
 # Relative to where it was run from, not to the checkout it changes into.
-mkdir -p "$out" && out=$(cd "$out" && pwd)
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 patch="$here/patches/v$version.patch"
 [[ -f $patch ]] || { echo "no patch for Next.js $version in $here/patches: copy the closest one and fix it" >&2; exit 1; }
+# The vercel/next.js commit the patch is for: the build stops if the tag names another one.
+expected=$(cat "$here/patches/v$version.commit")
 
 if [[ -n ${3:-} ]]; then
   checkout=$(cd "$3" && pwd)
 else
-  checkout=$(mktemp -d)/next.js
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  checkout=$tmp/next.js
   git clone --quiet --depth 1 --branch "v$version" https://github.com/vercel/next.js "$checkout"
 fi
 cd "$checkout"
+commit=$(git rev-parse HEAD)
+[[ $commit == "$expected" ]] || { echo "v$version is $commit in $checkout, not $expected (patches/v$version.commit)" >&2; exit 1; }
 if git apply --check "$patch" 2>/dev/null; then
   git apply "$patch"
 elif ! git apply --check --reverse "$patch" 2>/dev/null; then
@@ -44,10 +51,8 @@ export CARGO_TARGET_DIR="$checkout/target/sandburg"
 cargo build -p next-napi-bindings --target wasm32-wasip1-threads --release -Zbuild-std=std,panic_unwind \
   --config 'target.wasm32-wasip1-threads.rustflags = ["-Cpanic=unwind", "-Ctarget-feature=+exception-handling"]'
 
-mkdir -p "$out"
-out=$(cd "$out" && pwd)
 cp "$CARGO_TARGET_DIR/wasm32-wasip1-threads/release/next_napi_bindings.wasm" "$out/next-napi-bindings.wasm"
 cp "$here/index.cjs" "$here/shared.cjs" "$here/wasi-worker.mjs" "$here/README.md" "$out/"
 cp "$checkout/license.md" "$out/LICENSE"
-node "$here/package-json.mjs" "$version" "${PACKAGE_VERSION:-$version-sandburg.1}" "$(git -C "$checkout" rev-parse HEAD)" > "$out/package.json"
+node "$here/package-json.mjs" "$version" "${PACKAGE_VERSION:-$version-sandburg.1}" "$commit" > "$out/package.json"
 echo "built $out ($(du -h "$out/next-napi-bindings.wasm" | cut -f1))"

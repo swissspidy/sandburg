@@ -6,11 +6,12 @@ import { spawn, execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const pkg = resolve(process.argv[2] ?? '');
 if (!process.argv[2]) throw new Error('usage: node smoke.mjs <package directory or tarball>');
-const fixture = new URL('../../fixtures/next-app-router/', import.meta.url).pathname;
+const fixture = fileURLToPath(new URL('../../fixtures/next-app-router/', import.meta.url));
 const app = mkdtempSync(join(tmpdir(), 'next-turbopack-wasi-'));
 cpSync(fixture, app, { recursive: true, filter: (src) => !/[/\\](node_modules|\.next)$/.test(src) && !src.endsWith('.spec.ts') });
 execFileSync('npm', ['install', '--install-links', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', pkg], { cwd: app, stdio: 'inherit' });
