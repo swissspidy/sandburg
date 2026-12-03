@@ -6,7 +6,9 @@
  *   node scripts/bench.ts [--base origin/main] [--head .] [--fixtures vite-react-counter,lit-vite,next-app-router]
  *                         [--modes cold,warm] [--rounds 3] [--json out.jsonl] [--summary out.md] [--fail-above 0.3]
  *
- * - A fixture is a name in fixtures/, or a directory of the checkout (corpus/012-vite-react).
+ * - A fixture is a name in fixtures/, or a directory of the checkout (corpus/012-vite-react). A
+ *   corpus app is generated in each revision, by its own generator, when the revision has no corpus/
+ *   (it is not committed).
  * - A revision is a git ref, checked out in a worktree under the temporary directory (its
  *   node_modules is this checkout's when the lockfiles match, else npm ci and its Playwright's
  *   Chromium), or `.` for this
@@ -75,7 +77,10 @@ function git(...a: string[]): string {
 
 /** A directory holding the revision, ready to run. */
 function checkout(ref: string): { dir: string; label: string } {
-  if (ref === '.') return { dir: root, label: `. (${git('rev-parse', '--short', 'HEAD')}${git('status', '--porcelain') ? '+dirty' : ''})` };
+  if (ref === '.') {
+    generateCorpus(root);
+    return { dir: root, label: `. (${git('rev-parse', '--short', 'HEAD')}${git('status', '--porcelain') ? '+dirty' : ''})` };
+  }
   const sha = git('rev-parse', '--verify', `${ref}^{commit}`);
   // Not under this checkout's .sandburg/, which a cold run of `.` removes.
   const dir = join(tmpdir(), 'sandburg-bench', sha.slice(0, 12));
@@ -93,7 +98,15 @@ function checkout(ref: string): { dir: string; label: string } {
       if (!process.env.SANDBURG_CHROMIUM) execFileSync(process.execPath, [join(dir, 'node_modules/playwright-core/cli.js'), 'install', 'chromium'], { cwd: dir, stdio: 'inherit' });
     }
   }
+  generateCorpus(dir);
   return { dir, label: `${ref} (${sha.slice(0, 7)})` };
+}
+
+/** The corpus in the revision at `dir`, by its own generator, when a fixture is a corpus app and it has none. */
+function generateCorpus(dir: string): void {
+  if (fixtures.some((f) => f.startsWith('corpus/')) && !existsSync(join(dir, 'corpus'))) {
+    execFileSync(process.execPath, [join(dir, 'scripts/corpus/generate.ts'), join(dir, 'corpus'), '232', '1'], { cwd: dir, stdio: 'ignore' });
+  }
 }
 
 interface Sample {

@@ -1,5 +1,7 @@
 /**
- * Generates the synthetic fidelity corpus: `node scripts/corpus/generate.ts [outDir] [count] [seed]`.
+ * Generates the synthetic fidelity corpus: `node scripts/corpus/generate.ts [outDir] [count] [seed] [--latest]`.
+ * The corpus is not committed: it is generated where it is needed (`corpus/` is ignored), and the
+ * same seed and count give the same files, byte for byte.
  *
  * Apps are assembled the way code generators assemble them: a framework
  * scaffold (create-vite / create-next-app shapes), 2–4 features with common
@@ -11,8 +13,8 @@
  * frameworks added since take turns, 12 apps each (stacks.ts): each framework's apps carry every
  * fault that applies to it, so each is measured against every kind of fault.
  */
-import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, sep } from 'node:path';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { FEATURES, type Target } from './features.ts';
@@ -286,25 +288,70 @@ export function floatPins(packageJson: string): string {
   return JSON.stringify(pkg, null, 2) + (packageJson.endsWith('\n') ? '\n' : '');
 }
 
+/** What `_corpus.json` records: how the corpus was generated, and each app's meta.json. */
+export interface CorpusIndex {
+  seed: number;
+  count: number;
+  /** Only when true: the corpus generated with --latest. */
+  latest?: true;
+  apps: AppMeta[];
+}
+
+/** Every file of a corpus, by its path in the corpus directory (`_corpus.json` with them). */
+export function corpusFiles(count: number, seed: number, latest = false): Map<string, string> {
+  const out = new Map<string, string>();
+  const apps: AppMeta[] = [];
+  for (let i = 0; i < count; i++) {
+    const { meta, files } = generateApp(i, seed);
+    apps.push(meta);
+    for (const [path, content] of Object.entries(files)) out.set(`${meta.id}/${path}`, latest && /(?:^|\/)package\.json$/.test(path) ? floatPins(content) : content);
+  }
+  const index: CorpusIndex = { seed, count, ...(latest ? { latest: true as const } : {}), apps };
+  out.set('_corpus.json', JSON.stringify(index, null, 2) + '\n');
+  return out;
+}
+
+/** Generates a corpus into `out`, replacing what is there. */
+export async function writeCorpus(out: string, count: number, seed: number, latest = false): Promise<CorpusIndex> {
+  await rm(out, { recursive: true, force: true });
+  for (const [path, content] of corpusFiles(count, seed, latest)) {
+    await mkdir(dirname(join(out, path)), { recursive: true });
+    await writeFile(join(out, path), content);
+  }
+  return JSON.parse(await readFile(join(out, '_corpus.json'), 'utf8')) as CorpusIndex;
+}
+
+/**
+ * How the corpus in `dir` differs from what the generator makes for its `_corpus.json` (seed, count,
+ * --latest): the first file missing, extra or changed, or null when it is the generator's output,
+ * byte for byte. An edit to a generated app is not what a study measures (scripts/fidelity-study.ts).
+ */
+export async function corpusDrift(dir: string): Promise<string | null> {
+  let index: CorpusIndex;
+  try {
+    index = JSON.parse(await readFile(join(dir, '_corpus.json'), 'utf8')) as CorpusIndex;
+  } catch {
+    return 'no _corpus.json';
+  }
+  const expected = corpusFiles(index.count, index.seed, index.latest === true);
+  const onDisk = (await readdir(dir, { recursive: true, withFileTypes: true }))
+    .filter((e) => e.isFile() && !/(?:^|[\\/])(?:node_modules|\.sandburg)[\\/]/.test(relative(dir, join(e.parentPath, e.name))))
+    .map((e) => relative(dir, join(e.parentPath, e.name)).split(sep).join('/'))
+    .sort();
+  for (const path of onDisk) {
+    if (!expected.has(path)) return `${path}: not the generator's`;
+    if ((await readFile(join(dir, path), 'utf8')) !== expected.get(path)) return `${path}: changed`;
+  }
+  const missing = [...expected.keys()].sort().find((p) => !onDisk.includes(p));
+  return missing ? `${missing}: missing` : null;
+}
+
 // Not a comparison of URLs: a path with a space, or Windows', is not its file: URL.
 // node scripts/corpus/generate.ts [out] [count] [seed] [--latest]
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const latest = process.argv.includes('--latest');
   const [outArg, countArg, seedArg] = process.argv.slice(2).filter((a) => a !== '--latest');
-  const out = outArg ?? 'corpus';
-  const count = Number(countArg ?? 100);
-  const seed = Number(seedArg ?? 1);
-  await rm(out, { recursive: true, force: true });
-  const metas: AppMeta[] = [];
-  for (let i = 0; i < count; i++) {
-    const { meta, files } = generateApp(i, seed);
-    metas.push(meta);
-    for (const [path, content] of Object.entries(files)) {
-      await mkdir(dirname(join(out, meta.id, path)), { recursive: true });
-      await writeFile(join(out, meta.id, path), latest && /(?:^|\/)package\.json$/.test(path) ? floatPins(content) : content);
-    }
-  }
-  await writeFile(join(out, '_corpus.json'), JSON.stringify({ seed, count, apps: metas }, null, 2) + '\n');
+  const { apps: metas } = await writeCorpus(outArg ?? 'corpus', Number(countArg ?? 100), Number(seedArg ?? 1), latest);
   const by = (k: (m: AppMeta) => string) => metas.reduce<Record<string, number>>((a, m) => ((a[k(m)] = (a[k(m)] ?? 0) + 1), a), {});
   console.log('frameworks', by((m) => m.target), '\nfaults', by((m) => m.fault), '\nexpected', by((m) => m.expected));
 }

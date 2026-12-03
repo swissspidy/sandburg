@@ -2,3 +2,5 @@ node_modules/
 .sandburg/
 dist-pages/
 dist/
+# The fidelity corpus, generated (scripts/corpus/generate.ts; ADR 0076).
+/corpus/

@@ -1,27 +1,35 @@
-/** The fidelity corpus (corpus/) is what scripts/corpus/generate.ts makes: regenerated here and compared file for file. */
+/** The fidelity corpus: scripts/corpus/generate.ts's output, generated here (it is not committed). */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { floatPins, generateApp, type AppMeta } from '../../scripts/corpus/generate.ts';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { corpusDrift, floatPins, writeCorpus, type AppMeta } from '../../scripts/corpus/generate.ts';
 
-const corpus = fileURLToPath(new URL('../../corpus', import.meta.url));
+const corpus = await mkdtemp(join(tmpdir(), 'sandburg-corpus-'));
+await writeCorpus(corpus, 232, 1);
+process.on('exit', () => void rm(corpus, { recursive: true, force: true }));
 
-test('corpus/ is the generator\'s output, byte for byte, and nothing else', async () => {
-  const index = JSON.parse(await readFile(join(corpus, '_corpus.json'), 'utf8')) as { seed: number; count: number; apps: AppMeta[] };
-  const expected = new Map<string, string>();
-  const metas: AppMeta[] = [];
-  for (let i = 0; i < index.count; i++) {
-    const { meta, files } = generateApp(i, index.seed);
-    metas.push(meta);
-    for (const [path, content] of Object.entries(files)) expected.set(`${meta.id}/${path}`, content);
+test("a generated corpus is the generator's output; an app's file edited, removed or added is not", async () => {
+  assert.equal(await corpusDrift(corpus), null);
+  const latest = await mkdtemp(join(tmpdir(), 'sandburg-corpus-latest-'));
+  try {
+    await writeCorpus(latest, 3, 1, true);
+    assert.equal(await corpusDrift(latest), null, '--latest, as _corpus.json records it');
+    assert.match(await readFile(join(latest, '000-vite-react/package.json'), 'utf8'), /"\^/);
+    await appendFile(join(latest, '000-vite-react/index.html'), ' ');
+    assert.equal(await corpusDrift(latest), '000-vite-react/index.html: changed');
+    await writeCorpus(latest, 3, 1, true);
+    await rm(join(latest, '001-next-app/meta.json'));
+    assert.equal(await corpusDrift(latest), '001-next-app/meta.json: missing');
+    await writeCorpus(latest, 3, 1, true);
+    await writeFile(join(latest, '002-vite-vanilla/extra.ts'), '');
+    assert.equal(await corpusDrift(latest), "002-vite-vanilla/extra.ts: not the generator's");
+    await rm(join(latest, '_corpus.json'));
+    assert.equal(await corpusDrift(latest), 'no _corpus.json');
+  } finally {
+    await rm(latest, { recursive: true, force: true });
   }
-  expected.set('_corpus.json', JSON.stringify({ seed: index.seed, count: index.count, apps: metas }, null, 2) + '\n');
-
-  const onDisk = (await readdir(corpus, { recursive: true, withFileTypes: true })).filter((e) => e.isFile()).map((e) => relative(corpus, join(e.parentPath, e.name)).split(sep).join('/'));
-  assert.deepEqual(onDisk.toSorted(), [...expected.keys()].toSorted(), 'the same files');
-  for (const path of onDisk) assert.equal(await readFile(join(corpus, path), 'utf8'), expected.get(path), path);
 });
 
 test("the source check (src/source-check.ts) flags each corpus app's seeded syntax error and undeclared import, at its line, and nothing else", async () => {
