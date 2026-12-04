@@ -749,12 +749,30 @@ for (const [parent, server] of Object.entries(crashCases)) {
   });
 }
 
+/**
+ * The newest published build of @swissspidy/next-turbopack-wasi for Next.js `next`: the highest
+ * <next>-sandburg.<n> among its published versions (a staged build is not one until it is approved).
+ * Not a dist-tag: latest moves to a newer release's build, which leaves no tag on this release's. A
+ * build the workflow stages and a maintainer approves is what this test runs next, without a change here.
+ */
+async function newestTurbopackWasi(next: string): Promise<string> {
+  const res = await fetch('https://registry.npmjs.org/@swissspidy%2fnext-turbopack-wasi', { headers: { accept: 'application/vnd.npm.install-v1+json' }, signal: AbortSignal.timeout(30_000) });
+  assert.ok(res.ok, `the registry answered ${res.status} for @swissspidy/next-turbopack-wasi`);
+  const { versions } = (await res.json()) as { versions: Record<string, unknown> };
+  const prefix = `${next}-sandburg.`;
+  const builds = Object.keys(versions)
+    .filter((v) => v.startsWith(prefix) && /^\d+$/.test(v.slice(prefix.length)))
+    .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)));
+  assert.ok(builds.length, `no build of @swissspidy/next-turbopack-wasi for Next.js ${next}: ${Object.keys(versions).join(', ')}`);
+  return builds.at(-1)!;
+}
+
 test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next dev with Turbopack, HMR included, and its next run starts from Turbopack's cache", async () => {
   const dir = fixture('next-app-router');
   const plain = await loadProject(dir);
   const pkg = JSON.parse(String(plain.files['package.json'])) as { dependencies: Record<string, string> };
   assert.equal(pkg.dependencies.next, '16.5.0', 'the package below is built for this release');
-  pkg.dependencies['@swissspidy/next-turbopack-wasi'] = '16.5.0-sandburg.2';
+  pkg.dependencies['@swissspidy/next-turbopack-wasi'] = await newestTurbopackWasi(pkg.dependencies.next);
   const project = projectFromFiles({ ...plain.files, 'package.json': JSON.stringify(pkg, null, 2) }, { name: 'next-turbopack-wasi', path: 'next-turbopack-wasi' });
   const own = ((await import(`${dir}/checks.spec.ts`)) as { default: Checks }).default;
   const hmr = ((await import(`${dir}/hmr.spec.ts`)) as { default: Checks }).default;
