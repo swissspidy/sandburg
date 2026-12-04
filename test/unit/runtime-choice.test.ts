@@ -57,6 +57,9 @@ test('a Next.js app with a Go handler is unsupported, before anything is install
   assert.match(reason(next({ 'next.config.js': "module.exports = { experimental: { 'goRoutes' : true } };", 'proxy.go': '' }))!, /^proxy\.go:/);
   // A value that is not `false` (a variable) counts as on.
   assert.match(reason(next({ 'next.config.mjs': 'const on = true;\nexport default { experimental: { goRoutes: on } };', 'proxy.go': '' }))!, /^proxy\.go:/);
+  // ...as does a shorthand property, which names such a variable.
+  assert.match(reason(next({ 'next.config.mjs': 'const goRoutes = true;\nexport default { experimental: { goRoutes } };', 'proxy.go': '' }))!, /^proxy\.go:/);
+  assert.match(reason(next({ 'next.config.mjs': 'const goRoutes = true;\nexport default { experimental: { goRoutes, ppr: true } };', 'app/route.go': '' }))!, /^app\/route\.go:/);
   // Nor is the setting's text inside a string.
   assert.equal(reason(next({ 'next.config.mjs': 'export default { env: { NOTE: "goRoutes: true" } };', 'proxy.go': '' })), null);
   assert.match(reason(next({ 'apps/web/next.config.mjs': 'export default { experimental: { goRoutes: true } }', 'apps/web/proxy.go': '' }, 'apps/web'))!, /^apps\/web\/proxy\.go:/);
