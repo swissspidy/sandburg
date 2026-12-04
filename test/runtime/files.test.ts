@@ -211,6 +211,16 @@ test('installed files: a CommonJS file required as soon as written does not wait
   assert.equal(out.stdout, 'now true\n');
 });
 
+test('installed files: a request for an installed file the host fails (503) is made again, not taken for a missing file', async () => {
+  // A busy host's failed answer made a thread's require('@napi-rs/wasm-runtime') fail with MODULE_NOT_FOUND.
+  const main = { 'main.js': `console.log(require('single'));` };
+  const out = await h.runInstalled(main, install, '/app/main.js', { failOnce: ['node_modules/single/package.json'] });
+  assert.equal(out.fatal, null);
+  assert.equal(out.stdout, 'asked for on its own\n');
+  const asked = h.asked.filter((a) => a.includes('node_modules/single/package.json'));
+  assert.ok(asked.length >= 2, asked.join('\n'));
+});
+
 test('installed files: a preload bundle the page downloaded is not requested again', async () => {
   const out = await h.runInstalled(program, install, '/app/main.js', { prefetch: true, holdChannel: true, until: bothReported });
   assert.equal(out.fatal, null);
