@@ -34,7 +34,7 @@ import { COMPILER } from './compile-cache.ts';
 import { DEV_CACHE_DIRS, devCacheKey, compileWrites, TOKEN_TTL_MS, SOURCE_BODY_MAX, issueCacheWrite, issueCompileWrite, granted, readDevCache, cacheDigests, compileCache, compileKeys, readableCaches, cacheBundle, takeCacheWrite, writeDevCache } from './dev-cache.ts';
 import { markDirty, recordLoad, readList, prefetchers, preloadUrl, preloadBundle } from './preload.ts';
 import { readAhead, pushAhead } from './read-ahead.ts';
-import { nextRouter, viteSeedCache, nextSeedCache, nextCachePacks, nextOwnCacheKey } from './seeds.ts';
+import { nextRouter, viteSeedCache, nextSeedCache, nextCachePacks, nextOwnCacheKey, TURBOPACK_CACHE_DIR, TURBOPACK_CACHE_WAIT } from './seeds.ts';
 import { DISPOSE_PHASE_MS } from './cache-settle.ts';
 
 // Compiles of code the runtime sends, kept on disk as transforms are (compile-store.ts), by the
@@ -319,7 +319,8 @@ async function hostInstall(project: Project, log: (line: string) => void, option
   }
   const proxy = project.framework === 'next' ? [] : frontendProxy(project.files);
   const cacheKey = devCacheKey(project, key);
-  const cacheDirs = parts.flatMap((p) => DEV_CACHE_DIRS.map((d) => (p.dir ? `${p.dir}/${d}` : d)));
+  const turbopack = project.framework === 'next' && usesNextTurbopackWasi(project.packageJson);
+  const cacheDirs = [...parts.flatMap((p) => DEV_CACHE_DIRS.map((d) => (p.dir ? `${p.dir}/${d}` : d))), ...(turbopack ? [TURBOPACK_CACHE_DIR] : [])];
   const compiles = {
     key: cacheKey,
     bundle: (await compileCache.has(cacheKey)) ? `/__sandburg/compile-cache/${cacheKey}` : null,
@@ -372,6 +373,8 @@ async function hostInstall(project: Project, log: (line: string) => void, option
     devCache = { ...devCache, files: await readDevCache(cacheKey, cacheDirs) };
   }
   if (devCache.key === cacheKey) devCache.token = write(cacheKey, cacheDirs);
+  // Turbopack writes its cache once it is idle for a moment: the run waits for a committed one.
+  if (turbopack) devCache.waitFor = TURBOPACK_CACHE_WAIT;
   if (keep) devCache.keep = keep;
   grantReads(key, options?.sandbox);
   // The program's entry, from which a never-run install's prefetch starts (see preloadUrl).

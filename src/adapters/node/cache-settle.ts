@@ -11,15 +11,18 @@ export function sameFiles(a: CacheEntry[], b: CacheEntry[] | undefined): boolean
 
 /**
  * Why a cache that waits for `waitFor` is not settled at a look (`next`, after `last`), or null when it
- * is: every file there, none mid-write (webpack writes each pack under <name>_, then renames it), and
- * the same files as at the last look. A look that got no answer (it gives up after 5 s) is null.
+ * is: every file there (an entry that starts with `*`, any file whose path ends with the rest), none
+ * mid-write (webpack writes each pack under <name>_, Turbopack its CURRENT under CURRENT.next, then
+ * renames it), and the same files as at the last look. A look that got no answer (it gives up after
+ * 5 s) is null.
  */
 export function unsettled(waitFor: string[], next: CacheEntry[] | null, last: CacheEntry[] | null | undefined): string | null {
   if (!next) return 'a look at it got no answer';
   const names = new Set(next.map(([path]) => path));
-  const missing = waitFor.filter((f) => !names.has(f));
+  const there = (f: string) => (f.startsWith('*') ? next.some(([path]) => path.endsWith(f.slice(1))) : names.has(f));
+  const missing = waitFor.filter((f) => !there(f));
   if (missing.length) return `no ${missing.join(', ')}`;
-  const writing = next.filter(([path]) => path.endsWith('_')).map(([path]) => path);
+  const writing = next.filter(([path]) => path.endsWith('_') || path.endsWith('/CURRENT.next')).map(([path]) => path);
   if (writing.length) return `${writing.join(', ')} still being written`;
   if (!sameFiles(next, last ?? undefined)) return 'its files were still changing';
   return null;

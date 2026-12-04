@@ -24,6 +24,18 @@ test('a cache that is not settled says why: no answer, a file missing, a pack mi
   assert.equal(unsettled(WAIT, both, [both[0], [WAIT[1], 21, 2]]), 'its files were still changing');
 });
 
+test("Turbopack's cache is settled once it has a table and a CURRENT, under any build's directory, and none under CURRENT.next", () => {
+  const wait = ['*/CURRENT', '*.sst'];
+  const dir = '.next/dev/cache/turbopack/v16.5.0-62f94d4a';
+  const current: CacheEntry = [`${dir}/CURRENT`, 40, 1];
+  const table: CacheEntry = [`${dir}/00000002.sst`, 900, 2];
+  assert.equal(unsettled(wait, [current, table], [current, table]), null);
+  assert.equal(unsettled(wait, [current], [current]), 'no *.sst');
+  assert.equal(unsettled(wait, [table], [table]), 'no */CURRENT');
+  const committing: CacheEntry[] = [current, [`${dir}/CURRENT.next`, 40, 3], table];
+  assert.equal(unsettled(wait, committing, committing), `${dir}/CURRENT.next still being written`);
+});
+
 test('two looks found the same files only with the same paths, sizes and mtimes, in order', () => {
   assert.equal(sameFiles(both, both), true);
   assert.equal(sameFiles(both, undefined), false);
