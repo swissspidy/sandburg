@@ -415,7 +415,8 @@ export function wasiLauncher(load: (id: string) => unknown): void {
         const waits = subs.some((s) => s.type === 'read' && (s.fd === 0 || isSocket(s.fd!)));
         let readyList: number[];
         if (waits || subs.every((s) => s.type === 'clock')) readyList = request({ op: 'poll', subs }).ready!;
-        else readyList = subs.filter((s) => s.type !== 'clock').map((s) => s.i);
+        // Ready at once: every file subscription, and any clock already due.
+        else readyList = subs.filter((s) => s.type !== 'clock' || s.ms! <= 0).map((s) => s.i);
         const w = view();
         readyList.forEach((i, k) => {
           const p = inp + i * 48;
