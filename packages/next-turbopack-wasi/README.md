@@ -34,10 +34,11 @@ place of the version above: `npm install /path/to/swissspidy-next-turbopack-wasi
 
 Each WebAssembly thread has a WASI instance of its own, and so its own file descriptors, but
 Turbopack (Tokio's file system, the persistent cache) opens a file on one thread and uses it on
-another. So the loader runs the threads' file descriptor calls on one WASI instance, in a thread of
-its own that the others call synchronously ([`wasi-fs.cjs`](wasi-fs.cjs)). The main thread keeps its
-own: in Sandburg's runtime, the file server's file system calls run on the main thread's, which
-could not answer them while it waited on the server.
+another. So the loader runs every thread's file descriptor calls on one WASI instance, in a thread of
+its own that the others call synchronously ([`wasi-fs.cjs`](wasi-fs.cjs)).
+`NEXT_TURBOPACK_WASI_FS=main` puts that instance on the main thread instead, which answers the other
+threads from its event loop: for runtimes where a thread's file system calls are answered by its main
+thread, as in Sandburg's, which could not answer them while it waited on a file server.
 
 The loader sets `TURBO_TASKS_AVAILABLE_PARALLELISM` to the number of cores, between 2 and 8, unless
 it is already set. WASI cannot report the number of cores, so without it Turbopack would use one thread.

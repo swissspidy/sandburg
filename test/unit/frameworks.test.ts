@@ -95,7 +95,7 @@ test("Next.js: webpack on SWC's WebAssembly build, or Turbopack's WebAssembly bu
   const env = FRAMEWORKS.next.node!.env!;
   assert.deepEqual(env({ dependencies: { next: '16.5.0' } }), { NEXT_TEST_WASM: '1', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' });
   assert.deepEqual(env(null), { NEXT_TEST_WASM: '1', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' });
-  const turbopack = { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' };
+  const turbopack = { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, NEXT_TURBOPACK_WASI_FS: 'main', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' };
   assert.deepEqual(env({ dependencies: { next: '16.5.0', [NEXT_TURBOPACK_WASI]: '16.5.0-sandburg.1' } }), turbopack);
   assert.deepEqual(env({ dependencies: { next: '16.5.0' }, devDependencies: { [NEXT_TURBOPACK_WASI]: '16.5.0-sandburg.1' } }), turbopack);
 });

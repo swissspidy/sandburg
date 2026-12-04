@@ -80,14 +80,15 @@ jobs:
           packages/next-turbopack-wasi/build.sh "$NEXT_VERSION" "$RUNNER_TEMP/package"
           mkdir "$RUNNER_TEMP/dist"
           npm pack "$RUNNER_TEMP/package" --pack-destination "$RUNNER_TEMP/dist"
-      - name: Test
-        run: node packages/next-turbopack-wasi/smoke.mjs "$RUNNER_TEMP"/dist/*.tgz
+      # Before the test, so that a package that fails it can be looked at.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: next-turbopack-wasi
           path: ${{ runner.temp }}/dist/*.tgz
           if-no-files-found: error
           retention-days: 14
+      - name: Test
+        run: node packages/next-turbopack-wasi/smoke.mjs "$RUNNER_TEMP"/dist/*.tgz
 
   publish:
     name: Stage on npm

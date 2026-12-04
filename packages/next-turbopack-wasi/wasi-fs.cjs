@@ -2,12 +2,19 @@
 /**
  * One file-descriptor table for every thread of the bindings. Each WebAssembly thread has a WASI
  * instance of its own, and so its own file descriptors, but Turbopack (Tokio's fs, turbo-persistence)
- * opens a file on one thread and reads or writes it on another. So the WASI calls that take or make a
- * file descriptor run on one WASI instance, in a thread of its own (wasi-fs-server.mjs), which every
- * thread calls synchronously over shared memory: the call's pointers are into the module's memory,
- * which that thread shares. The rest (the clock, the environment, random bytes, poll_oneoff, which
- * sleeps) stays on the calling thread. The server does nothing else, so it never waits on a thread
- * that waits on it.
+ * opens a file on one thread and reads or writes it on another (the main thread opens the persistent
+ * cache). So the WASI calls that take or make a file descriptor run on one WASI instance, which every
+ * other thread calls synchronously over shared memory: the call's pointers are into the module's
+ * memory, which every thread shares. The rest (the clock, the environment, random bytes, poll_oneoff,
+ * which sleeps) stays on the calling thread.
+ *
+ * Where that instance is:
+ * - in a thread of its own (wasi-fs-server.mjs, `serve`), the default: it does nothing else, so it
+ *   never waits on a thread that waits on it, and the main thread calls it too;
+ * - on the main thread (`serveAsync`, NEXT_TURBOPACK_WASI_FS=main), for runtimes where a thread's file
+ *   system is its main thread's (Sandburg's: a thread's file system calls are answered by its parent's
+ *   event loop), which could not answer the server while it waited on it. The main thread makes its
+ *   own calls directly and answers the other threads' from its event loop.
  */
 
 /** WASI preview1 calls that stay on the calling thread. */
@@ -74,26 +81,52 @@ exports.sharedWasi = (local, channel) => {
   };
 };
 
-/** Serves the calls of every thread on `wasi` (initialized with the module's memory), forever. */
+/** Runs the waiting call on `wasi` and wakes its thread. */
+function answer(wasi, ctl, args) {
+  const count = ctl[COUNT];
+  const mask = ctl[MASK];
+  const values = [];
+  for (let i = 0; i < count; i++) values.push(mask & (1 << i) ? args[i] : Number(args[i]));
+  let result;
+  try {
+    result = wasi.wasiImport[REMOTE[ctl[FN]]](...values);
+  } catch {
+    result = 29; // EIO
+  }
+  ctl[RESULT] = typeof result === 'number' ? result : 0;
+  Atomics.store(ctl, STATE, 2);
+  Atomics.notify(ctl, STATE);
+}
+
+/** Serves the calls of every thread on `wasi` (initialized with the module's memory), forever, blocking. */
 exports.serve = (wasi, channel) => {
   const ctl = new Int32Array(channel, 0, ARGS_AT / 4);
   const args = new BigInt64Array(channel, ARGS_AT, MAX_ARGS);
-  const fns = REMOTE.map((name) => wasi.wasiImport[name]);
   for (;;) {
     let state;
     while ((state = Atomics.load(ctl, STATE)) !== 1) Atomics.wait(ctl, STATE, state);
-    const count = ctl[COUNT];
-    const mask = ctl[MASK];
-    const values = [];
-    for (let i = 0; i < count; i++) values.push(mask & (1 << i) ? args[i] : Number(args[i]));
-    let result;
-    try {
-      result = fns[ctl[FN]](...values);
-    } catch {
-      result = 29; // EIO
-    }
-    ctl[RESULT] = typeof result === 'number' ? result : 0;
-    Atomics.store(ctl, STATE, 2);
-    Atomics.notify(ctl, STATE);
+    answer(wasi, ctl, args);
   }
+};
+
+/**
+ * Serves the other threads' calls on `wasi` from this thread's event loop (Atomics.waitAsync), which
+ * keeps nothing alive. `wasi` is initialized by the time the first call is answered: that is after
+ * this thread's current task, which instantiates the module.
+ */
+exports.serveAsync = (wasi, channel) => {
+  const ctl = new Int32Array(channel, 0, ARGS_AT / 4);
+  const args = new BigInt64Array(channel, ARGS_AT, MAX_ARGS);
+  const next = () => {
+    for (;;) {
+      const state = Atomics.load(ctl, STATE);
+      if (state === 1) {
+        answer(wasi, ctl, args);
+        continue;
+      }
+      const wait = Atomics.waitAsync(ctl, STATE, state);
+      if (wait.async) return void wait.value.then(next);
+    }
+  };
+  next();
 };

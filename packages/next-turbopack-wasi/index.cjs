@@ -10,7 +10,7 @@ const { WASI } = require('node:wasi');
 const { Worker } = require('node:worker_threads');
 const { getDefaultContext, instantiateNapiModuleSync, createOnMessage } = require('@napi-rs/wasm-runtime');
 const { INITIAL_PAGES, MAXIMUM_PAGES, debug, overwriteImports, wasiOptions } = require('./shared.cjs');
-const { createChannel } = require('./wasi-fs.cjs');
+const { createChannel, serveAsync, sharedWasi } = require('./wasi-fs.cjs');
 
 // WASI cannot tell Turbopack how many cores there are (std::thread::available_parallelism), so it
 // would run on one thread: tell it, through the environment its threads read.
@@ -32,9 +32,16 @@ function unref(worker) {
   return worker;
 }
 
-// Every thread's file descriptors are one table, on the file server's thread (wasi-fs.cjs).
+// Every thread's file descriptors are one table (wasi-fs.cjs): on a thread of its own, or on this one.
 const channel = createChannel();
-unref(new Worker(path.join(__dirname, 'wasi-fs-server.mjs'), { env: process.env, workerData: { memory, channel } }));
+let wasi;
+if (process.env.NEXT_TURBOPACK_WASI_FS === 'main') {
+  wasi = new WASI(wasiOptions());
+  serveAsync(wasi, channel);
+} else {
+  unref(new Worker(path.join(__dirname, 'wasi-fs-server.mjs'), { env: process.env, workerData: { memory, channel } }));
+  wasi = sharedWasi(new WASI(wasiOptions()), channel);
+}
 
 const { napiModule } = instantiateNapiModuleSync(module_, {
   context: getDefaultContext(),
@@ -42,10 +49,7 @@ const { napiModule } = instantiateNapiModuleSync(module_, {
   // A reused worker never ran the next thread it was handed: a thread of Tokio's blocking pool then
   // never started, and a request waited ~300 s on it. A new worker per thread costs ~30-60 ms.
   reuseWorker: false,
-  // The main thread keeps its own: the server's file system calls are the main thread's in Sandburg's
-  // runtime (a thread's file system runs on its parent's), which it could not answer while it waited
-  // on the server. Turbopack's file work runs on its threads, which share the server's.
-  wasi: new WASI(wasiOptions()),
+  wasi,
   onCreateWorker() {
     debug('new thread');
     const worker = new Worker(path.join(__dirname, 'wasi-worker.mjs'), { env: process.env, workerData: { channel } });
