@@ -41,18 +41,20 @@ runs it on its own dev server. Later requests change the running app, and errors
 A run includes the install, the dev server's start, the first render and the checks. "Cold" starts
 from empty Sandburg caches (npm's own cache warm). The medians are over the apps that pass in both
 passes. v8 ran in a container with Chromium's OS sandbox off; v7.1, on a machine with it on, measured
-6.7 s cold and 3.4 s warm over all 232. The fixtures on 2026-10-26, at 8dda85e: a one-off run of `node scripts/bench.ts` on a
-4-core, 15 GB Linux machine, 3 rounds ([command, setup and every run](docs/bench/2026-10-26.md)):
+6.7 s cold and 3.4 s warm over all 232. The fixtures on 2026-12-04, at 3cfebeb: a one-off run of
+`node scripts/bench.ts` on a 4-core, 15 GB Linux container, 3 rounds ([command, setup and every
+run](docs/bench/2026-12-04.md)):
 
 | Fixture | Cold run | Warm run |
 |---|---|---|
-| vite-react-counter (Vite 8, React 19) | 5.2–5.5 s | 1.2–1.3 s |
-| lit-vite (Vite 8, Lit) | 4.4 s | 1.0 s |
-| next-app-router (Next.js 16) | 19.1–19.3 s | 3.9 s |
+| vite-react-counter (Vite 8, React 19) | 4.8–5.2 s | 1.4–1.5 s |
+| lit-vite (Vite 8, Lit) | 4.2 s | 1.1–1.2 s |
+| next-app-router (Next.js 16, Turbopack) | 20.6–21.1 s | 4.1–4.3 s |
+| next-app-router on webpack (`next dev --webpack`) | 16.8–17.3 s | 3.9–4.2 s |
 
-Each cell is a median of three runs. The script measures two sides, here both 8dda85e, so a range
-gives the two sides' medians: the spread between runs of the same code. A warm run is a session's
-second run of the project. Each ADR records its own before-and-after measurements.
+Each cell is a median of three runs. The script measures two sides, here both the same code, so a
+range gives the two sides' medians: the spread between runs of the same code. A warm run is a
+session's second run of the project. Each ADR records its own before-and-after measurements.
 
 ## Quick start
 
