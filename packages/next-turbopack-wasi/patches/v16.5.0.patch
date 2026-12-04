@@ -1,3 +1,73 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index a035fcfe..d5b01661 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4425,6 +4425,7 @@ dependencies = [
+  "turbo-unix-path",
+  "turbopack-core",
+  "turbopack-ecmascript-hmr-protocol",
++ "turbopack-go",
+  "turbopack-lightningcss-napi",
+  "turbopack-node",
+  "turbopack-trace-server",
+diff --git a/crates/next-api/src/templates/go_route_main.go b/crates/next-api/src/templates/go_route_main.go
+index 0b8c2bff..b9437d0e 100644
+--- a/crates/next-api/src/templates/go_route_main.go
++++ b/crates/next-api/src/templates/go_route_main.go
+@@ -8,6 +8,7 @@ import (
+ 	"net"
+ 	"net/http"
+ 	"os"
++	"strconv"
+ 	"time"
+ 
+ 	nextroute "__NEXT_GO_ROUTE_IMPORT__"
+@@ -18,7 +19,7 @@ func main() {
+ 	if token == "" {
+ 		panic("native route must be started by Next.js")
+ 	}
+-	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	listener, port, err := listen()
+ 	if err != nil {
+ 		panic(err)
+ 	}
+@@ -40,7 +41,7 @@ func main() {
+ 		defer cancel()
+ 		_ = server.Shutdown(ctx)
+ 	}()
+-	if _, err := fmt.Fprintf(os.Stdout, "\x1eNEXT_GO_READY:%s:%d\n", token, listener.Addr().(*net.TCPAddr).Port); err != nil {
++	if _, err := fmt.Fprintf(os.Stdout, "\x1eNEXT_GO_READY:%s:%d\n", token, port); err != nil {
+ 		panic(err)
+ 	}
+ 	if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+@@ -48,3 +49,27 @@ func main() {
+ 	}
+ 	<-shutdownDone
+ }
++
++// listen opens the route's listener: on 127.0.0.1, or, where the program cannot open one
++// (WebAssembly under WASI), the listening socket its host passes as SANDBURG_LISTEN_FD, whose
++// port is SANDBURG_LISTEN_PORT.
++func listen() (net.Listener, int, error) {
++	fd := os.Getenv("SANDBURG_LISTEN_FD")
++	if fd == "" {
++		listener, err := net.Listen("tcp", "127.0.0.1:0")
++		if err != nil {
++			return nil, 0, err
++		}
++		return listener, listener.Addr().(*net.TCPAddr).Port, nil
++	}
++	n, err := strconv.Atoi(fd)
++	if err != nil {
++		return nil, 0, fmt.Errorf("SANDBURG_LISTEN_FD: %w", err)
++	}
++	port, err := strconv.Atoi(os.Getenv("SANDBURG_LISTEN_PORT"))
++	if err != nil {
++		return nil, 0, fmt.Errorf("SANDBURG_LISTEN_PORT: %w", err)
++	}
++	listener, err := net.FileListener(os.NewFile(uintptr(n), "listener"))
++	return listener, port, err
++}
 diff --git a/crates/next-core/src/next_config.rs b/crates/next-core/src/next_config.rs
 index 62271738..97c8a433 100644
 --- a/crates/next-core/src/next_config.rs
@@ -13,11 +83,33 @@ index 62271738..97c8a433 100644
      WorkerThreads,
      #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
      ChildProcesses,
+diff --git a/crates/next-napi-bindings/Cargo.toml b/crates/next-napi-bindings/Cargo.toml
+index 8db36546..e3a6e8d3 100644
+--- a/crates/next-napi-bindings/Cargo.toml
++++ b/crates/next-napi-bindings/Cargo.toml
+@@ -135,6 +135,8 @@ iana-time-zone = { version = "*", features = ["fallback"] }
+ [target.wasm32-wasip1-threads.dependencies]
+ # this requires tokio_unstable currently.
+ tokio = { workspace = true, features = ["full"] }
++# Runs Go's commands through the host (wasi_exec).
++turbopack-go = { workspace = true }
+ 
+ [build-dependencies]
+ anyhow = { workspace = true }
 diff --git a/crates/next-napi-bindings/src/lib.rs b/crates/next-napi-bindings/src/lib.rs
-index 41a90aef..a2c1e6a8 100644
+index 41a90aef..5bfa969f 100644
 --- a/crates/next-napi-bindings/src/lib.rs
 +++ b/crates/next-napi-bindings/src/lib.rs
-@@ -63,7 +63,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
+@@ -52,6 +52,8 @@ pub mod transform;
+ pub mod turbo_trace_server;
+ pub mod turbopack;
+ pub mod util;
++#[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
++pub mod wasi_exec;
+ 
+ pub use transform::TransformOutputResult;
+ 
+@@ -63,7 +65,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
  #[global_allocator]
  static ALLOC: dhat::Alloc = dhat::Alloc;
  
@@ -26,7 +118,7 @@ index 41a90aef..a2c1e6a8 100644
  #[napi_derive::module_init]
  fn init() {
      use std::{
-@@ -163,3 +163,25 @@ fn get_compiler() -> Compiler {
+@@ -163,3 +165,25 @@ fn get_compiler() -> Compiler {
  
      Compiler::new(cm)
  }
@@ -86,8 +178,90 @@ index f3ee9317..f7c00350 100644
      let mut path = env::temp_dir();
      path.push(format!("next-panic-{:x}.log", rand::random::<u128>()));
      path
+diff --git a/crates/next-napi-bindings/src/wasi_exec.rs b/crates/next-napi-bindings/src/wasi_exec.rs
+new file mode 100644
+index 00000000..945a4940
+--- /dev/null
++++ b/crates/next-napi-bindings/src/wasi_exec.rs
+@@ -0,0 +1,76 @@
++//! WebAssembly cannot start processes, which Turbopack's Go support needs (`go list`, `go build`,
++//! the built executable). The host passes a function to `wasiSetExec` that runs a command, and
++//! Turbopack calls it ([`turbopack_go::set_host_exec`]).
++use std::{collections::HashMap, sync::Arc};
++
++use napi::{
++    Status,
++    bindgen_prelude::{Buffer, Function, Promise},
++    threadsafe_function::ThreadsafeFunction,
++};
++use napi_derive::napi;
++use turbopack_go::{HostCommand, HostOutput};
++
++#[napi(object)]
++pub struct WasiExecRequest {
++    pub program: String,
++    pub args: Vec<String>,
++    /// The command's whole environment.
++    pub env: HashMap<String, String>,
++    pub cwd: Option<String>,
++    pub input: Option<Buffer>,
++}
++
++#[napi(object)]
++pub struct WasiExecResult {
++    /// The exit code, or null when a signal ended the command.
++    pub code: Option<i32>,
++    pub stdout: Buffer,
++    pub stderr: Buffer,
++}
++
++type Exec = ThreadsafeFunction<
++    WasiExecRequest,
++    Promise<WasiExecResult>,
++    WasiExecRequest,
++    Status,
++    /* CalleeHandled */ false,
++    /* Weak */ true,
++>;
++
++#[napi]
++pub fn wasi_set_exec(
++    #[napi(ts_arg_type = "(request: WasiExecRequest) => Promise<WasiExecResult>")] exec: Function<
++        WasiExecRequest,
++        Promise<WasiExecResult>,
++    >,
++) -> napi::Result<()> {
++    let exec: Arc<Exec> = Arc::new(
++        exec.build_threadsafe_function::<WasiExecRequest>()
++            .callee_handled::<false>()
++            .weak::<true>()
++            .build()?,
++    );
++    turbopack_go::set_host_exec(Box::new(move |command: HostCommand| {
++        let exec = exec.clone();
++        Box::pin(async move {
++            let request = WasiExecRequest {
++                program: command.program,
++                args: command.args,
++                env: command.env.into_iter().collect(),
++                cwd: command.cwd,
++                input: command.input.map(Buffer::from),
++            };
++            let run = async {
++                let result = exec.call_async(request).await?.await?;
++                Ok::<_, napi::Error>(HostOutput {
++                    code: result.code,
++                    stdout: result.stdout.to_vec(),
++                    stderr: result.stderr.to_vec(),
++                })
++            };
++            run.await.map_err(|error| anyhow::anyhow!("running a command: {error}"))
++        })
++    }));
++    Ok(())
++}
 diff --git a/turbopack/crates/turbo-tasks-fs/src/disk.rs b/turbopack/crates/turbo-tasks-fs/src/disk.rs
-index 7a3db3d7..d046f851 100644
+index 7a3db3d7..0d8256dc 100644
 --- a/turbopack/crates/turbo-tasks-fs/src/disk.rs
 +++ b/turbopack/crates/turbo-tasks-fs/src/disk.rs
 @@ -1443,6 +1443,11 @@ impl FileSystem for DiskFileSystem {
@@ -102,6 +276,32 @@ index 7a3db3d7..d046f851 100644
                                  std::io::copy(&mut file.read(), output)?;
                                  #[cfg(unix)]
                                  output.set_permissions(file.meta.permissions.into())?;
+@@ -1467,7 +1472,24 @@ impl FileSystem for DiskFileSystem {
+                                     .map_err(|error| error.error);
+                             }
+ 
+-                            write(&mut std::fs::File::create(path)?)
++                            write(&mut std::fs::File::create(path)?)?;
++                            // WASI cannot set a file's mode: the host does (the loader's
++                            // env.sandburg_set_executable), for the executables Turbopack writes
++                            // (a Go route's, which Next.js starts).
++                            #[cfg(target_os = "wasi")]
++                            if file.meta.permissions == crate::Permissions::Executable {
++                                #[link(wasm_import_module = "env")]
++                                unsafe extern "C" {
++                                    fn sandburg_set_executable(path: *const u8, len: usize) -> i32;
++                                }
++                                let path = path.to_str().ok_or(ErrorKind::InvalidFilename)?;
++                                // SAFETY: the host reads `len` bytes at `path`, which is valid.
++                                let errno = unsafe { sandburg_set_executable(path.as_ptr(), path.len()) };
++                                if errno != 0 {
++                                    return Err(io::Error::from_raw_os_error(errno));
++                                }
++                            }
++                            Ok(())
+                         }
+ 
+                         let mut missing_parent_dir = false;
 diff --git a/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs b/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs
 index 47d1b8b9..35eedb1c 100644
 --- a/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs
@@ -124,3 +324,404 @@ index 47d1b8b9..35eedb1c 100644
          // fast path: the directory is already in `watched`, only take a read lock and bail out
          // early
          {
+diff --git a/turbopack/crates/turbopack-go/src/lib.rs b/turbopack/crates/turbopack-go/src/lib.rs
+index fe994049..ef144cb2 100644
+--- a/turbopack/crates/turbopack-go/src/lib.rs
++++ b/turbopack/crates/turbopack-go/src/lib.rs
+@@ -1,5 +1,6 @@
+ #![feature(arbitrary_self_types)]
+ #![feature(arbitrary_self_types_pointers)]
++#![cfg_attr(target_family = "wasm", feature(command_resolved_envs, wasi_ext))]
+ 
+ //! Native Go file inputs. Discovery and compilation run in the original project; Turbo Tasks
+ //! records their filesystem dependencies and validates inputs across each external command.
+@@ -50,6 +51,8 @@ pub use crate::{
+         go_packages_bundle_from_sources, go_packages_root, go_source_failure, go_source_set,
+     },
+ };
++#[cfg(target_family = "wasm")]
++pub use crate::process::{HostCommand, HostExec, HostOutput, set_host_exec};
+ use crate::{
+     inputs::{CompilerInputs, FileInput, Inputs, Tracker, embed_matcher},
+     process::Command,
+@@ -157,7 +160,7 @@ fn toolchain_fingerprint(go: &Path, goroot: &Path) -> Result<Vec<u8>> {
+         digest.update(relative.as_bytes());
+         if metadata.is_dir() {
+             digest.update([0]);
+-            if !visited_directories.insert(std::fs::canonicalize(&path)?) {
++            if !visited_directories.insert(paths::canonicalize(&path)?) {
+                 continue;
+             }
+             let mut entries = std::fs::read_dir(path)?
+@@ -189,21 +192,27 @@ fn toolchain_fingerprint(go: &Path, goroot: &Path) -> Result<Vec<u8>> {
+ impl GoBuildContext {
+     pub async fn host(go: &Path, cache: Option<&Path>, tags: &str) -> Result<Self> {
+         let go = if go.components().count() == 1 && !go.is_absolute() {
++            // On WebAssembly, Go is the host's (process::set_host_exec), not a .wasm module.
++            let suffix = if cfg!(target_family = "wasm") {
++                ""
++            } else {
++                std::env::consts::EXE_SUFFIX
++            };
+             let name = if go.extension().is_none() {
+-                PathBuf::from(format!("{}{}", go.display(), std::env::consts::EXE_SUFFIX))
++                PathBuf::from(format!("{}{suffix}", go.display()))
+             } else {
+                 go.to_owned()
+             };
+             std::env::var_os("PATH")
+                 .into_iter()
+-                .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
++                .flat_map(|path| paths::split_path_list(&path))
+                 .map(|directory| directory.join(&name))
+                 .find(|candidate| candidate.is_file())
+                 .context("Go not found on PATH; install Go 1.24 or newer or use --go")?
+         } else {
+             go.to_owned()
+         };
+-        let go = std::fs::canonicalize(go).context("resolving the Go executable")?;
++        let go = paths::canonicalize(go).context("resolving the Go executable")?;
+         let token = CancellationToken::new();
+         let mut command = Command::new(&go);
+         command
+@@ -240,7 +249,7 @@ impl GoBuildContext {
+             minor.is_some_and(|v| v >= 24),
+             "Go 1.24 or newer is required (found {version})"
+         );
+-        let goroot = std::fs::canonicalize(env.get("GOROOT").context("Go did not report GOROOT")?)?;
++        let goroot = paths::canonicalize(env.get("GOROOT").context("Go did not report GOROOT")?)?;
+         let custom_cache = cache.is_some();
+         let cache = match cache {
+             Some(cache) => cache.to_owned(),
+@@ -267,7 +276,7 @@ impl GoBuildContext {
+         path.extend(
+             std::env::var_os("PATH")
+                 .into_iter()
+-                .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>()),
++                .flat_map(|p| paths::split_path_list(&p)),
+         );
+         Ok(Self {
+             options: GoBuildOptions {
+@@ -286,12 +295,12 @@ impl GoBuildContext {
+                     .to_str()
+                     .context("non-UTF8 Go cache")?
+                     .into(),
+-                module_cache: std::fs::canonicalize(module_cache)?
++                module_cache: paths::canonicalize(module_cache)?
+                     .to_str()
+                     .context("non-UTF8 module cache")?
+                     .into(),
+                 gopath: gopath.as_str().into(),
+-                path: std::env::join_paths(path)?
++                path: paths::join_path_list(path)?
+                     .to_str()
+                     .context("non-UTF8 PATH")?
+                     .into(),
+@@ -318,7 +327,7 @@ impl GoBuildContext {
+         &self,
+         executable: &Path,
+         arguments: &[&Path],
+-    ) -> Result<std::process::Output> {
++    ) -> Result<process::Output> {
+         self.run_executable_with_input(executable, arguments, None)
+             .await
+     }
+@@ -328,7 +337,7 @@ impl GoBuildContext {
+         executable: &Path,
+         arguments: &[&Path],
+         input: Option<&[u8]>,
+-    ) -> Result<std::process::Output> {
++    ) -> Result<process::Output> {
+         let _permit = tokio::select! {
+             permit = GO_ACTIONS.acquire() => permit?,
+             _ = self.cancelled() => anyhow::bail!("Go build cancelled"),
+diff --git a/turbopack/crates/turbopack-go/src/paths.rs b/turbopack/crates/turbopack-go/src/paths.rs
+index 6178bf73..afbbecb9 100644
+--- a/turbopack/crates/turbopack-go/src/paths.rs
++++ b/turbopack/crates/turbopack-go/src/paths.rs
+@@ -5,8 +5,10 @@ use std::{
+ };
+ 
+ use anyhow::{Context, Result, ensure};
++#[cfg(not(target_family = "wasm"))]
+ use same_file::Handle;
+ 
++#[cfg(not(target_family = "wasm"))]
+ fn handle(path: &Path) -> Result<Option<Handle>> {
+     match Handle::from_path(path) {
+         Ok(handle) => Ok(Some(handle)),
+@@ -17,6 +19,121 @@ fn handle(path: &Path) -> Result<Option<Handle>> {
+     }
+ }
+ 
++/// same-file has no WASI support: a file's identity is its device and inode, or, where the host
++/// reports no inode, its canonical path.
++#[cfg(target_family = "wasm")]
++#[derive(PartialEq)]
++enum Handle {
++    Inode(u64, u64),
++    Path(PathBuf),
++}
++
++#[cfg(target_family = "wasm")]
++fn handle(path: &Path) -> Result<Option<Handle>> {
++    use std::os::wasi::fs::MetadataExt;
++    match std::fs::metadata(path) {
++        Ok(metadata) if metadata.ino() != 0 => Ok(Some(Handle::Inode(metadata.dev(), metadata.ino()))),
++        Ok(_) => Ok(Some(Handle::Path(canonicalize(path)?))),
++        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
++        Err(error) => {
++            Err(error).with_context(|| format!("checking file identity: {}", path.display()))
++        }
++    }
++}
++
++/// [`std::env::split_paths`], which panics on WASI: there, PATH is split on `:`.
++pub(crate) fn split_path_list(value: &std::ffi::OsStr) -> Vec<PathBuf> {
++    #[cfg(not(target_family = "wasm"))]
++    {
++        std::env::split_paths(value).collect()
++    }
++    #[cfg(target_family = "wasm")]
++    {
++        value
++            .to_string_lossy()
++            .split(':')
++            .filter(|part| !part.is_empty())
++            .map(PathBuf::from)
++            .collect()
++    }
++}
++
++/// [`std::env::join_paths`], which WASI does not have: there, PATH is joined with `:`.
++pub(crate) fn join_path_list(paths: Vec<PathBuf>) -> Result<std::ffi::OsString> {
++    #[cfg(not(target_family = "wasm"))]
++    {
++        Ok(std::env::join_paths(paths)?)
++    }
++    #[cfg(target_family = "wasm")]
++    {
++        let parts = paths
++            .iter()
++            .map(|path| {
++                let part = path.to_str().context("non-UTF8 PATH entry")?;
++                ensure!(!part.contains(':'), "PATH entry contains ':': {part}");
++                Ok(part)
++            })
++            .collect::<Result<Vec<_>>>()?;
++        Ok(parts.join(":").into())
++    }
++}
++
++/// [`std::fs::canonicalize`], which WASI does not have: there, the path's symlinks are resolved
++/// one component at a time.
++pub(crate) fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
++    let path = path.as_ref();
++    #[cfg(not(target_family = "wasm"))]
++    {
++        std::fs::canonicalize(path)
++    }
++    #[cfg(target_family = "wasm")]
++    {
++        use std::{ffi::OsString, path::Component};
++        let absolute = if path.is_absolute() {
++            path.to_owned()
++        } else {
++            std::env::current_dir()?.join(path)
++        };
++        let parts = |path: &Path| -> Vec<OsString> {
++            path.components()
++                .filter_map(|part| match part {
++                    Component::Normal(name) => Some(name.to_owned()),
++                    Component::ParentDir => Some("..".into()),
++                    _ => None,
++                })
++                .rev()
++                .collect()
++        };
++        let mut pending = parts(&absolute);
++        let mut resolved = PathBuf::from("/");
++        let mut links = 0;
++        while let Some(part) = pending.pop() {
++            if part == ".." {
++                resolved.pop();
++                continue;
++            }
++            let candidate = resolved.join(&part);
++            if std::fs::symlink_metadata(&candidate)?.is_symlink() {
++                links += 1;
++                if links > 40 {
++                    return Err(io::Error::other(format!(
++                        "too many levels of symbolic links: {}",
++                        path.display()
++                    )));
++                }
++                let target = std::fs::read_link(&candidate)?;
++                if target.is_absolute() {
++                    resolved = PathBuf::from("/");
++                }
++                pending.extend(parts(&target));
++            } else {
++                resolved = candidate;
++            }
++        }
++        Ok(resolved)
++    }
++}
++
+ /// Compare existing file identities, including case, Unicode and hard-link aliases.
+ /// Identical spellings also match when a tracked input does not exist yet.
+ pub fn paths_refer_to_same_file(left: &Path, right: &Path) -> Result<bool> {
+@@ -96,7 +213,7 @@ pub(crate) fn resolve_directory(path: &Path) -> Result<PathBuf> {
+     let mut parent = absolute.as_path();
+     let mut missing = Vec::new();
+     loop {
+-        match std::fs::canonicalize(parent) {
++        match canonicalize(parent) {
+             Ok(mut path) => {
+                 path.extend(missing.into_iter().rev());
+                 return Ok(path);
+diff --git a/turbopack/crates/turbopack-go/src/process.rs b/turbopack/crates/turbopack-go/src/process.rs
+index acf0333a..ae3bcc18 100644
+--- a/turbopack/crates/turbopack-go/src/process.rs
++++ b/turbopack/crates/turbopack-go/src/process.rs
+@@ -56,31 +56,115 @@ struct PendingOutput<F> {
+ }
+ 
+ #[cfg(not(target_family = "wasm"))]
+-pub(crate) async fn output(
+-    command: Command,
+-    cancel: &CancellationToken,
+-) -> Result<std::process::Output> {
++pub(crate) async fn output(command: Command, cancel: &CancellationToken) -> Result<Output> {
+     output_with_input(command, cancel, None).await
+ }
+ 
+ #[cfg(target_family = "wasm")]
+-pub(crate) async fn output(
+-    _command: Command,
+-    _cancel: &CancellationToken,
+-) -> Result<std::process::Output> {
+-    anyhow::bail!(
+-        "Go compilation requires a native host with Go 1.24 or newer; subprocess execution is \
+-         unavailable on WebAssembly"
+-    )
++pub(crate) async fn output(command: Command, cancel: &CancellationToken) -> Result<Output> {
++    output_with_input(command, cancel, None).await
++}
++
++/// WebAssembly cannot start processes: the host can. It registers a function with
++/// [`set_host_exec`] that runs a command and reports its output (the napi bindings pass one from
++/// JavaScript, which runs it with child_process). Without one, Go is unavailable.
++#[cfg(target_family = "wasm")]
++pub struct HostCommand {
++    pub program: String,
++    pub args: Vec<String>,
++    /// The command's whole environment (it does not inherit the host's).
++    pub env: Vec<(String, String)>,
++    pub cwd: Option<String>,
++    pub input: Option<Vec<u8>>,
++}
++
++#[cfg(target_family = "wasm")]
++pub struct HostOutput {
++    /// The exit code, or None when a signal ended the command.
++    pub code: Option<i32>,
++    pub stdout: Vec<u8>,
++    pub stderr: Vec<u8>,
++}
++
++#[cfg(target_family = "wasm")]
++pub type HostExec = Box<
++    dyn Fn(HostCommand) -> std::pin::Pin<Box<dyn Future<Output = Result<HostOutput>> + Send>>
++        + Send
++        + Sync,
++>;
++
++#[cfg(target_family = "wasm")]
++static HOST_EXEC: std::sync::OnceLock<HostExec> = std::sync::OnceLock::new();
++
++/// Sets how commands run on WebAssembly. Only the first call has an effect.
++#[cfg(target_family = "wasm")]
++pub fn set_host_exec(exec: HostExec) {
++    let _ = HOST_EXEC.set(exec);
++    // std::env::temp_dir panics on WASI, and the build's temporary directories use it (through
++    // tempfile): use the host's.
++    let temp = ["TMPDIR", "TMP", "TEMP"]
++        .into_iter()
++        .find_map(std::env::var_os)
++        .map_or_else(|| std::path::PathBuf::from("/tmp"), std::path::PathBuf::from);
++    let _ = tempfile::env::override_temp_dir(&temp);
++}
++
++/// What a command reported: std's ExitStatus cannot be made on WebAssembly.
++#[cfg(target_family = "wasm")]
++pub struct Output {
++    pub status: Status,
++    pub stdout: Vec<u8>,
++    pub stderr: Vec<u8>,
+ }
+ 
++#[cfg(target_family = "wasm")]
++pub struct Status(Option<i32>);
++
++#[cfg(target_family = "wasm")]
++impl Status {
++    pub fn success(&self) -> bool {
++        self.0 == Some(0)
++    }
++}
++
++#[cfg(not(target_family = "wasm"))]
++pub type Output = std::process::Output;
++
++#[cfg(target_family = "wasm")]
++use std::future::Future;
++
+ #[cfg(target_family = "wasm")]
+ pub(crate) async fn output_with_input(
+     command: Command,
+     cancel: &CancellationToken,
+-    _input: Option<&[u8]>,
+-) -> Result<std::process::Output> {
+-    output(command, cancel).await
++    input: Option<&[u8]>,
++) -> Result<Output> {
++    let Some(exec) = HOST_EXEC.get() else {
++        anyhow::bail!(
++            "Go compilation requires a native host with Go 1.24 or newer; subprocess execution \
++             is unavailable on WebAssembly"
++        )
++    };
++    let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
++    let request = HostCommand {
++        program: text(command.get_program()),
++        args: command.get_args().map(text).collect(),
++        env: command
++            .get_resolved_envs()
++            .map(|(name, value)| (text(&name), text(&value)))
++            .collect(),
++        cwd: command.get_current_dir().map(|dir| text(dir.as_os_str())),
++        input: input.map(<[u8]>::to_vec),
++    };
++    let output = tokio::select! {
++        output = exec(request) => output?,
++        _ = cancel.cancelled() => anyhow::bail!("Go build cancelled"),
++    };
++    Ok(Output {
++        status: Status(output.code),
++        stdout: output.stdout,
++        stderr: output.stderr,
++    })
+ }
+ 
+ #[cfg(not(target_family = "wasm"))]
+@@ -88,7 +172,7 @@ pub(crate) async fn output_with_input(
+     mut command: Command,
+     cancel: &CancellationToken,
+     input: Option<&[u8]>,
+-) -> Result<std::process::Output> {
++) -> Result<Output> {
+     command
+         .stdin(if input.is_some() {
+             Stdio::piped()

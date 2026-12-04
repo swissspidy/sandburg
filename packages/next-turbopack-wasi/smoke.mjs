@@ -1,9 +1,10 @@
 // Tests a built package under Node.js: `next dev --turbopack` on fixtures/next-app-router, as it is
 // (no next.config.ts settings), with the package's bindings serves its page and its route handler, and
-// recompiles the page after an edit.
+// recompiles the page after an edit. Then, with experimental.goRoutes, a Go route handler: Turbopack runs
+// Go (from PATH, 1.24 or newer) and the executable it builds through the loader (host-exec.cjs).
 // Usage: node smoke.mjs <package directory or tarball>
 import { spawn, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,6 +97,17 @@ try {
   start();
   await until('/', (b) => b.includes('Habit tracker (edited)'));
   console.log(`restarted, page: ${elapsed()}`);
+  await stop();
+  writeFileSync(join(app, 'next.config.ts'), "export default { experimental: { goRoutes: true } }\n");
+  writeFileSync(join(app, 'go.mod'), 'module example.com/smoke\n\ngo 1.24\n');
+  mkdirSync(join(app, 'app/api/go'), { recursive: true });
+  writeFileSync(
+    join(app, 'app/api/go/route.go'),
+    'package route\n\nimport (\n\t"fmt"\n\t"net/http"\n)\n\nfunc GET(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, "hello from Go: %s", r.URL.Query().Get("name")) }\n',
+  );
+  start();
+  await until('/api/go?name=smoke', (b) => b === 'hello from Go: smoke');
+  console.log(`Go route: ${elapsed()}`);
   console.log('ok');
 } catch (e) {
   console.error(`${e.message}\n--- next dev\n${log}`);
