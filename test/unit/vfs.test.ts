@@ -67,11 +67,13 @@ test("a large installed file's bytes fetched for one read alone are that reader'
   assert.equal(vfs.readOwn('/app/node_modules/b/kept.wasm').own, false);
   assert.equal(vfs.readOwn('/app/node_modules/b/small.js').own, false);
 
-  // A tracked file keeps its bytes here, so writing them back is still no change.
-  vfs.track(['/app/node_modules/b']);
-  const tracked = vfs.readOwn('/app/node_modules/b/b.wasm');
+  // A tracked file keeps its bytes here, so writing them back is still no change (one not read
+  // before, which would otherwise be handed over).
+  vfs.addRemote('/app/node_modules/c/c.wasm', 8 << 20);
+  vfs.track(['/app/node_modules/c']);
+  const tracked = vfs.readOwn('/app/node_modules/c/c.wasm');
   assert.equal(tracked.own, false);
-  vfs.write('/app/node_modules/b/b.wasm', tracked.data.slice());
+  vfs.write('/app/node_modules/c/c.wasm', tracked.data.slice());
   assert.equal(vfs.trackedChanged(), false);
 });
 
