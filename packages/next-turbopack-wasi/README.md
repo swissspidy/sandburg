@@ -49,6 +49,10 @@ its own that the others call synchronously ([`wasi-fs.cjs`](wasi-fs.cjs)).
 `NEXT_TURBOPACK_WASI_FS=main` puts that instance on the main thread instead, which answers the other
 threads from its event loop: for runtimes where a thread's file system calls are answered by its main
 thread, as in Sandburg's, which could not answer them while it waited on a file server.
+Each thread calls in a slot of its own, so the server answers every waiting call in one pass instead
+of one thread's at a time, and the main thread looks for the next call for half a millisecond before
+it waits on its event loop: a warm start makes about 14,000 of these calls, and its first request was
+answered in 0.6 s instead of 1.9 s.
 
 On WASI, mio has no waker, so a Tokio worker parked in the I/O driver sleeps in `poll_oneoff` until
 its next timer even when a task is scheduled for it. The persistent cache sets a timer minutes away,
