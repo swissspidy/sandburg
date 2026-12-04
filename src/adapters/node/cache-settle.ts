@@ -28,6 +28,16 @@ export function unsettled(waitFor: string[], next: CacheEntry[] | null, last: Ca
   return null;
 }
 
+/**
+ * The files of a cache's listing that its bundle does not hold: one of 64 MiB or more (cache-tree.ts
+ * leaves its bytes out), or one removed as it was read. A cache that waits is not stored without them:
+ * Turbopack's CURRENT names tables that must all be there.
+ */
+export function leftOut(listed: CacheEntry[], bundled: string[]): string[] {
+  const have = new Set(bundled);
+  return listed.map(([path]) => path).filter((path) => !have.has(path));
+}
+
 /** The longest a read of a cache's bytes may take (see readTimeoutMs). */
 export const READ_TIMEOUT_MAX_MS = 15_000;
 

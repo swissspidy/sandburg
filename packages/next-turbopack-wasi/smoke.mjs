@@ -3,7 +3,7 @@
 // recompiles the page after an edit.
 // Usage: node smoke.mjs <package directory or tarball>
 import { spawn, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,14 +71,26 @@ try {
   writeFileSync(page, readFileSync(page, 'utf8').replace('Habit tracker', 'Habit tracker (edited)'));
   await until('/', (b) => b.includes('Habit tracker (edited)'), 60_000);
   console.log(`after an edit: ${elapsed()}`);
-  // Again, from the persistent cache, which Turbopack writes once it is idle for a moment.
+  // Again, from the persistent cache, which Turbopack writes once it is idle for a moment: a build
+  // directory with a CURRENT and a table, no commit under way (CURRENT.next), the same files for 2 s.
   const cache = join(app, '.next/dev/cache/turbopack');
+  const look = () => {
+    if (!existsSync(cache)) return null;
+    for (const dir of readdirSync(cache)) {
+      const files = readdirSync(join(cache, dir));
+      if (files.includes('CURRENT') && !files.includes('CURRENT.next') && files.some((f) => f.endsWith('.sst'))) {
+        return files.map((f) => { const st = statSync(join(cache, dir, f)); return `${f}:${st.size}:${st.mtimeMs}`; }).sort().join('\n');
+      }
+    }
+    return null;
+  };
   const end = Date.now() + 60_000;
-  const tables = () => readdirSync(cache, { recursive: true }).filter((f) => String(f).endsWith('.sst')).length;
-  while (Date.now() < end && !existsSync(cache)) await sleep(500);
-  while (Date.now() < end && !tables()) await sleep(500);
-  if (!tables()) throw new Error('Turbopack wrote no persistent cache');
-  await sleep(2000);
+  for (let last = null, since = Date.now(); ; await sleep(500)) {
+    if (Date.now() > end) throw new Error('Turbopack committed no persistent cache');
+    const now = look();
+    if (now === null || now !== last) [last, since] = [now, Date.now()];
+    else if (Date.now() - since >= 2000) break;
+  }
   console.log(`cache written: ${elapsed()}`);
   await stop();
   start();

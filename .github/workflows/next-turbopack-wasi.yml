@@ -22,7 +22,7 @@ on:
         description: Next.js version (packages/next-turbopack-wasi/patches/v<version>.patch must exist)
         required: true
       package-version:
-        description: The package's version (default <next>-sandburg.1)
+        description: The package's version (default <next>-sandburg.<n>, after the newest published build of that release)
         required: false
       publish:
         description: Stage the package on npm after it passes
@@ -66,7 +66,17 @@ jobs:
         id: build
         run: |
           if [ "$NEXT_VERSION" = unset ]; then NEXT_VERSION="$BUILD_NEXT"; fi
-          if [ -z "$PACKAGE_VERSION" ]; then PACKAGE_VERSION="$NEXT_VERSION-sandburg.1"; fi
+          if [ -z "$PACKAGE_VERSION" ]; then
+            # The build after the newest published one of this release: a build is never labelled as
+            # an earlier one (Sandburg tells builds apart by version, TURBOPACK_UNCACHED).
+            published="$(npm view @swissspidy/next-turbopack-wasi versions --json 2>/dev/null)" || published='[]'
+            n="$(printf '%s' "$published" | node -e '
+              const v = JSON.parse(require("fs").readFileSync(0, "utf8") || "[]");
+              const prefix = `${process.argv[1]}-sandburg.`;
+              const ns = [v].flat().filter((s) => s.startsWith(prefix)).map((s) => Number(s.slice(prefix.length))).filter(Number.isInteger);
+              console.log(Math.max(0, ...ns) + 1);' "$NEXT_VERSION")"
+            PACKAGE_VERSION="$NEXT_VERSION-sandburg.$n"
+          fi
           build="${PACKAGE_VERSION#"$NEXT_VERSION"-sandburg.}"
           if [ "$build" = "$PACKAGE_VERSION" ] || ! [[ "$build" =~ ^[0-9]+$ ]]; then
             echo "::error::package version $PACKAGE_VERSION is not $NEXT_VERSION-sandburg.<n>"; exit 1

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DISPOSE_PHASE_MS, MIN_READ_MS, MIN_SEND_MS, READ_TIMEOUT_MAX_MS, readTimeoutMs, SEND_MARGIN_MS, sameFiles, sendTimeoutMs, settledCache, unsettled, type CacheLook } from '../../src/adapters/node/cache-settle.ts';
+import { DISPOSE_PHASE_MS, leftOut, MIN_READ_MS, MIN_SEND_MS, READ_TIMEOUT_MAX_MS, readTimeoutMs, SEND_MARGIN_MS, sameFiles, sendTimeoutMs, settledCache, unsettled, type CacheLook } from '../../src/adapters/node/cache-settle.ts';
 import type { CacheEntry } from '../../src/node-runtime/cache-tree.ts';
 
 const WAIT = ['.next/dev/cache/webpack/client-development/index.pack.gz', '.next/dev/cache/webpack/server-development/index.pack.gz'];
@@ -34,6 +34,12 @@ test("Turbopack's cache is settled once it has a table and a CURRENT, under any 
   assert.equal(unsettled(wait, [table], [table]), 'no */CURRENT');
   const committing: CacheEntry[] = [current, [`${dir}/CURRENT.next`, 40, 3], table];
   assert.equal(unsettled(wait, committing, committing), `${dir}/CURRENT.next still being written`);
+});
+
+test("a cache's bundle left out the files it does not hold: too large, or removed as it was read", () => {
+  assert.deepEqual(leftOut(both, [WAIT[0], WAIT[1]]), []);
+  assert.deepEqual(leftOut(both, [WAIT[1]]), [WAIT[0]]);
+  assert.deepEqual(leftOut([], []), []);
 });
 
 test('two looks found the same files only with the same paths, sizes and mtimes, in order', () => {
