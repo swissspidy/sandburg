@@ -115,6 +115,13 @@ async function markRead(key: string, entries: string[], sandbox: string | undefi
   }
 }
 
+/** Takes a file off install `key`'s read list until a run reads it again (see the side=1 request in serve). */
+async function unmarkRead(key: string, entry: string, sandbox: string | undefined): Promise<void> {
+  if (!sandbox || !readers.get(key)?.has(sandbox)) return;
+  const read = await readList(key);
+  if (read.delete(entry)) markDirty(`${key}-read`);
+}
+
 /** A file a runtime asked for: loaded (recordLoad), and read if the runtime's sandbox is one of the install's (markRead). */
 async function recordRead(key: string, mode: string, rel: string, sandbox: string | undefined): Promise<void> {
   await recordLoad(key, mode, rel);
@@ -250,6 +257,15 @@ export async function serve(req: HostRequest): Promise<HostResponse | null> {
       // A key with no install: nothing to record (and nothing remembered of it, see Installer.index).
       if (decodeURIComponent(rel) in (await installer.index(key).catch(() => ({})))) void recordRead(key, mode, decodeURIComponent(rel), req.sandbox);
       return { status: 204, headers: {}, body: '' };
+    }
+    // The digest helper's download of a large file the bundle only names (downloadOnSide in
+    // node-runtime/host-files.ts): not a read. A run that reads it says so (noteRead), and one that
+    // does not takes it off the read list, or every run would download it (swc's 27 MB binary for
+    // Turbopack's runs, which never read it).
+    if (mode === 'f' && req.query.get('side') === '1') {
+      const file = await installer.raw(key, decodeURIComponent(rel));
+      if (file) void unmarkRead(key, `f:${decodeURIComponent(rel)}`, req.sandbox);
+      return file ? { status: 200, headers: { 'content-type': file.type, 'cache-control': 'max-age=31536000, immutable' }, body: file.body } : null;
     }
     const file = mode === 't' ? await installer.file(key, decodeURIComponent(rel)) : await installer.raw(key, decodeURIComponent(rel));
     if (file && mode === 'f' && req.query.get('ahead') === '1') {

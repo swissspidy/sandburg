@@ -85,7 +85,7 @@ function downloadOnSide(mode: string, rel: string, size: number): void {
   try {
     const shared = new SharedArrayBuffer(8 + size);
     onSide.set(`${mode}/${rel}`, { state: new Int32Array(shared, 0, 2), shared });
-    nativeWorkerPost.call(digester.worker, { fetch: new URL(`${base}/nm/${installKey}/${mode}/${rel}`, workerHref).href, shared });
+    nativeWorkerPost.call(digester.worker, { fetch: new URL(`${base}/nm/${installKey}/${mode}/${rel}?side=1`, workerHref).href, shared });
   } catch {
     onSide.delete(`${mode}/${rel}`);
   }
@@ -136,6 +136,8 @@ export function syncGet(url: string, binary: boolean): { status: number; body: U
       return { status: 200, body: binary ? hit.slice() : new TextDecoder().decode(hit) };
     }
     const side = downloadedOnSide(key);
+    // Read only now: the helper's download is not a read (see the side=1 request in adapters/node/index.ts).
+    if (side) noteRead(key);
     if (side) return { status: 200, body: binary ? side : new TextDecoder().decode(side) };
     const early = sentAhead(key, url);
     if (early) return { status: 200, body: binary ? early : new TextDecoder().decode(early) };
