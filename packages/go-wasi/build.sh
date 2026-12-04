@@ -29,7 +29,9 @@ mkdir -p "$out/bin" "$out/goroot/pkg/tool/wasip1_wasm" "$out/goroot/pkg/include"
 for tool in go compile link; do
   (cd "$work/goroot/src" && GOROOT="$work/goroot" GOOS=wasip1 GOARCH=wasm "$work/goroot/bin/go" build -trimpath -ldflags=-s -o "$work/$tool.wasm" "./cmd/$tool")
   if [ "$tool" = go ]; then dest="$out/bin"; else dest="$out/goroot/pkg/tool/wasip1_wasm"; fi
-  gzip -9 -c "$work/$tool.wasm" > "$dest/$tool.wasm.gz"
+  # Uncompressed: the npm tarball compresses it, and gunzipping it on every run of a tool took longer
+  # than compiling it (~0.45 s of each go command in the browser).
+  cp "$work/$tool.wasm" "$dest/$tool.wasm"
 done
 # No cgo: no C headers. A file, so that the directory is in the package (npm leaves out empty ones).
 echo 'go-wasi builds without cgo: no C headers.' > "$out/goroot/pkg/include/README"

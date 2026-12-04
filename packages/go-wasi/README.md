@@ -22,9 +22,9 @@ The `go` command (`go.cjs`) runs Go's own cmd/go, built for wasip1, for every co
 that `go build` needs. The driver runs `go build` itself:
 
 1. `go list -deps -json`, with the build's `-overlay`, `-tags`, `-mod` and `-trimpath`, lists the packages.
-2. It compiles each package that is not in the standard library, in that order (`goroot/pkg/tool/wasip1_wasm/compile.wasm.gz`),
+2. It compiles each package that is not in the standard library, in that order (`goroot/pkg/tool/wasip1_wasm/compile.wasm`),
    with its embedded files.
-3. It links the program (`link.wasm.gz`, beside it) against the standard library's packages. Those are
+3. It links the program (`link.wasm`, beside it) against the standard library's packages. Those are
    compiled ahead for wasip1/wasm and shipped gzipped; a build unpacks the ones it uses into
    `$GOCACHE/go-wasi/<version>/`.
 
@@ -42,7 +42,8 @@ at a time on a `GOCACHE`.
 `build.sh <output directory>` builds the package with the `go` on `PATH`:
 
 - `cmd/go` (`bin/`), `cmd/compile` and `cmd/link` (`goroot/pkg/tool/wasip1_wasm/`, where Go keeps its tools)
-  for wasip1, gzipped.
+  for wasip1, uncompressed: the npm tarball compresses them, and unpacking one on each run of a tool took
+  longer than compiling it.
 - The standard library's sources (no commands, tests or test data), `go.env` and `VERSION`, as cmd/go
   reads them.
 - The standard library's packages compiled for wasip1/wasm, one gzipped archive each.
