@@ -117,26 +117,27 @@ function parseBuild(args) {
   return { flags, targets };
 }
 
-/** Splits a flag's value into arguments as Go does (cmd/internal/quoted): on spaces, with '…' and "…" quoting. */
+/**
+ * Splits a flag's value into arguments as Go does (cmd/internal/quoted): on spaces, with a field that
+ * starts with ' or " running to the same quote. A quote inside a field is part of it.
+ */
 function splitQuoted(value) {
   const args = [];
-  let current = null;
-  let quote = null;
-  for (const c of value) {
-    if (quote) {
-      if (c === quote) quote = null;
-      else current += c;
-    } else if (c === "'" || c === '"') {
-      quote = c;
-      current ??= '';
-    } else if (/\s/.test(c)) {
-      if (current !== null) args.push(current);
-      current = null;
-    } else current = (current ?? '') + c;
+  let rest = value;
+  for (;;) {
+    rest = rest.replace(/^\s+/, '');
+    if (!rest) return args;
+    if (rest[0] === "'" || rest[0] === '"') {
+      const end = rest.indexOf(rest[0], 1);
+      if (end < 0) throw new Error(`unterminated ${rest[0]} string in ${value}`);
+      args.push(rest.slice(1, end));
+      rest = rest.slice(end + 1);
+    } else {
+      const end = rest.search(/\s/);
+      args.push(end < 0 ? rest : rest.slice(0, end));
+      rest = end < 0 ? '' : rest.slice(end);
+    }
   }
-  if (quote) throw new Error(`unterminated ${quote} string in ${value}`);
-  if (current !== null) args.push(current);
-  return args;
 }
 
 /**
@@ -146,7 +147,8 @@ function splitQuoted(value) {
 function matchesPattern(pattern, pkg) {
   if (pattern === 'all') return true;
   if (pattern === 'std') return !!pkg.Standard;
-  const wildcard = (text) => new RegExp(`^${text.split('...').map((part) => part.replace(/[.+*?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+  // A trailing /... also matches the path before it (cmd/internal/pkgpattern).
+  const wildcard = (text) => new RegExp(`^${text.split('...').map((part) => part.replace(/[.+*?^${}()|[\]\\]/g, '\\$&')).join('.*').replace(/\/\.\*$/, '(/.*)?')}$`);
   if (pattern === '.' || pattern.startsWith('./') || pattern.startsWith('../')) {
     const dir = path.resolve(pattern.replace(/\/\.\.\.$/, ''));
     return pattern.endsWith('/...') ? pkg.Dir === dir || pkg.Dir?.startsWith(`${dir}${path.sep}`) : pkg.Dir === dir;
@@ -160,7 +162,9 @@ function matchesPattern(pattern, pkg) {
  */
 function packageFlags(values, pkg) {
   let chosen = [];
-  for (const value of values) {
+  for (const raw of values) {
+    // Go trims a value before it looks for a pattern (cmd/go/internal/load/flag.go).
+    const value = raw.trim();
     const eq = value.indexOf('=');
     const pattern = eq >= 0 && !value.startsWith('-') ? value.slice(0, eq) : null;
     const flags = pattern === null ? value : value.slice(eq + 1);

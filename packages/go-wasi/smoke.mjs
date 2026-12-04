@@ -114,6 +114,11 @@ try {
   // Quoted -ldflags, and -gcflags for one package (not main, which uses generics).
   go(['build', "-ldflags=-X 'main.message=hello world'", '-gcflags=example.com/smoke/greet=-lang=go1.17', '-o', join(dir, 'program'), '.']);
   assert.equal(runWasm(join(dir, 'program'), ['flags']), 'hello flags wasip1 wasm hello world 1 2\n');
+  // A quote inside a field is part of it; a trailing /... matches the module's root package; spaces around a value go.
+  go(['build', "-ldflags=example.com/smoke/...=-X main.message=don't", '-o', join(dir, 'program'), '.']);
+  assert.equal(runWasm(join(dir, 'program'), ['flags']), "hello flags wasip1 wasm don't 1 2\n");
+  go(['build', '-ldflags= -X main.message=spaced ', '-o', join(dir, 'program'), '.']);
+  assert.equal(runWasm(join(dir, 'program'), ['flags']), 'hello flags wasip1 wasm spaced 1 2\n');
   assert.throws(() => go(['build', '-o']), (error) => error.status === 1 && /flag needs an argument: -o/.test(error.stderr));
 
   // A lone file outside any module, as Turbopack builds its analysis tool.
