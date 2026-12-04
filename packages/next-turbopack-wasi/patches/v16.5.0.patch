@@ -180,25 +180,34 @@ index f3ee9317..f7c00350 100644
      path
 diff --git a/crates/next-napi-bindings/src/wasi_exec.rs b/crates/next-napi-bindings/src/wasi_exec.rs
 new file mode 100644
-index 00000000..945a4940
+index 00000000..afacacaf
 --- /dev/null
 +++ b/crates/next-napi-bindings/src/wasi_exec.rs
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,126 @@
 +//! WebAssembly cannot start processes, which Turbopack's Go support needs (`go list`, `go build`,
 +//! the built executable). The host passes a function to `wasiSetExec` that runs a command, and
-+//! Turbopack calls it ([`turbopack_go::set_host_exec`]).
-+use std::{collections::HashMap, sync::Arc};
++//! Turbopack calls it ([`turbopack_go::set_host_exec`]). A command that Turbopack stops waiting for
++//! (its build was cancelled) is stopped with the second function, `cancel`, as natively it is killed.
++use std::{
++    collections::HashMap,
++    sync::{
++        Arc,
++        atomic::{AtomicU32, Ordering},
++    },
++};
 +
 +use napi::{
 +    Status,
 +    bindgen_prelude::{Buffer, Function, Promise},
-+    threadsafe_function::ThreadsafeFunction,
++    threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 +};
 +use napi_derive::napi;
 +use turbopack_go::{HostCommand, HostOutput};
 +
 +#[napi(object)]
 +pub struct WasiExecRequest {
++    /// Identifies the command to `cancel`.
++    pub id: u32,
 +    pub program: String,
 +    pub args: Vec<String>,
 +    /// The command's whole environment.
@@ -224,12 +233,36 @@ index 00000000..945a4940
 +    /* Weak */ true,
 +>;
 +
++type Cancel = ThreadsafeFunction<u32, (), u32, Status, /* CalleeHandled */ false, /* Weak */ true>;
++
++/// Cancels its command when dropped before [`Running::finish`]: when Turbopack stops waiting.
++struct Running {
++    id: u32,
++    cancel: Arc<Cancel>,
++    finished: bool,
++}
++
++impl Running {
++    fn finish(mut self) {
++        self.finished = true;
++    }
++}
++
++impl Drop for Running {
++    fn drop(&mut self) {
++        if !self.finished {
++            self.cancel.call(self.id, ThreadsafeFunctionCallMode::NonBlocking);
++        }
++    }
++}
++
 +#[napi]
 +pub fn wasi_set_exec(
 +    #[napi(ts_arg_type = "(request: WasiExecRequest) => Promise<WasiExecResult>")] exec: Function<
 +        WasiExecRequest,
 +        Promise<WasiExecResult>,
 +    >,
++    #[napi(ts_arg_type = "(id: number) => void")] cancel: Function<u32, ()>,
 +) -> napi::Result<()> {
 +    let exec: Arc<Exec> = Arc::new(
 +        exec.build_threadsafe_function::<WasiExecRequest>()
@@ -237,10 +270,25 @@ index 00000000..945a4940
 +            .weak::<true>()
 +            .build()?,
 +    );
++    let cancel: Arc<Cancel> = Arc::new(
++        cancel
++            .build_threadsafe_function::<u32>()
++            .callee_handled::<false>()
++            .weak::<true>()
++            .build()?,
++    );
++    let ids = Arc::new(AtomicU32::new(0));
 +    turbopack_go::set_host_exec(Box::new(move |command: HostCommand| {
 +        let exec = exec.clone();
++        let id = ids.fetch_add(1, Ordering::Relaxed);
++        let running = Running {
++            id,
++            cancel: cancel.clone(),
++            finished: false,
++        };
 +        Box::pin(async move {
 +            let request = WasiExecRequest {
++                id,
 +                program: command.program,
 +                args: command.args,
 +                env: command.env.into_iter().collect(),
@@ -255,17 +303,75 @@ index 00000000..945a4940
 +                    stderr: result.stderr.to_vec(),
 +                })
 +            };
-+            run.await.map_err(|error| anyhow::anyhow!("running a command: {error}"))
++            let output = run.await;
++            running.finish();
++            output.map_err(|error| anyhow::anyhow!("running a command: {error}"))
 +        })
 +    }));
 +    Ok(())
 +}
+diff --git a/turbopack/crates/turbo-tasks-fs/Cargo.toml b/turbopack/crates/turbo-tasks-fs/Cargo.toml
+index c82f330c..5c866522 100644
+--- a/turbopack/crates/turbo-tasks-fs/Cargo.toml
++++ b/turbopack/crates/turbo-tasks-fs/Cargo.toml
+@@ -60,7 +60,7 @@ turbo-tasks-hash = { workspace = true }
+ turbo-unix-path = { workspace = true }
+ url = { workspace = true }
+ 
+-[target.'cfg(any(unix, windows))'.dependencies]
++[target.'cfg(any(unix, windows, target_os = "wasi"))'.dependencies]
+ tempfile = { workspace = true }
+ 
+ [target.'cfg(windows)'.dependencies]
+diff --git a/turbopack/crates/turbo-tasks-fs/src/content.rs b/turbopack/crates/turbo-tasks-fs/src/content.rs
+index 886fa548..4078ef57 100644
+--- a/turbopack/crates/turbo-tasks-fs/src/content.rs
++++ b/turbopack/crates/turbo-tasks-fs/src/content.rs
+@@ -116,6 +116,7 @@ impl PersistedFileContent {
+         };
+ 
+         let old_meta = extract_disk_access(retry_blocking(|| old_file.metadata()).await, path)?;
++        #[cfg_attr(target_os = "wasi", expect(unused_variables))]
+         let Some(old_meta) = old_meta else {
+             // If we failed to get meta, then the old file has been deleted between the
+             // handle open. In which case, we just pretend the file never existed.
+@@ -123,6 +124,9 @@ impl PersistedFileContent {
+         };
+         // If the permissions differ, we need to rewrite the file to update them. They are the
+         // only part of the meta that is stored on disk.
++        // WASI cannot read a file's mode (every file reads as Writable): compare the content alone
++        // there, or an executable would be rewritten on every write.
++        #[cfg(not(target_os = "wasi"))]
+         if new_file.meta.permissions != Permissions::from(old_meta.permissions()) {
+             return Ok(FileComparison::NotEqual);
+         }
 diff --git a/turbopack/crates/turbo-tasks-fs/src/disk.rs b/turbopack/crates/turbo-tasks-fs/src/disk.rs
-index 7a3db3d7..0d8256dc 100644
+index 7a3db3d7..2b11cb96 100644
 --- a/turbopack/crates/turbo-tasks-fs/src/disk.rs
 +++ b/turbopack/crates/turbo-tasks-fs/src/disk.rs
-@@ -1443,6 +1443,11 @@ impl FileSystem for DiskFileSystem {
+@@ -1441,15 +1441,39 @@ impl FileSystem for DiskFileSystem {
+                     PersistedFileContent::Content(..) => {
+                         let content = content.clone();
  
++                        /// WASI cannot set a file's mode: the host does (the loader's
++                        /// env.sandburg_set_executable), for the executables Turbopack writes (a
++                        /// Go route's, which Next.js starts).
++                        #[cfg(target_os = "wasi")]
++                        fn wasi_set_executable(path: &Path) -> io::Result<()> {
++                            #[link(wasm_import_module = "env")]
++                            unsafe extern "C" {
++                                fn sandburg_set_executable(path: *const u8, len: usize) -> i32;
++                            }
++                            let path = path.to_str().ok_or(ErrorKind::InvalidFilename)?;
++                            // SAFETY: the host reads `len` bytes at `path`, which is valid.
++                            let errno =
++                                unsafe { sandburg_set_executable(path.as_ptr(), path.len()) };
++                            if errno != 0 {
++                                return Err(io::Error::from_raw_os_error(errno));
++                            }
++                            Ok(())
++                        }
++
                          fn write_file(path: &Path, file: &File) -> io::Result<()> {
                              let write = |output: &mut std::fs::File| {
 +                                // On WASI, io::copy writes 8 KiB at a time, and every write is a
@@ -276,32 +382,25 @@ index 7a3db3d7..0d8256dc 100644
                                  std::io::copy(&mut file.read(), output)?;
                                  #[cfg(unix)]
                                  output.set_permissions(file.meta.permissions.into())?;
-@@ -1467,7 +1472,24 @@ impl FileSystem for DiskFileSystem {
-                                     .map_err(|error| error.error);
-                             }
+                                 output.flush()
+                             };
  
--                            write(&mut std::fs::File::create(path)?)
-+                            write(&mut std::fs::File::create(path)?)?;
-+                            // WASI cannot set a file's mode: the host does (the loader's
-+                            // env.sandburg_set_executable), for the executables Turbopack writes
-+                            // (a Go route's, which Next.js starts).
-+                            #[cfg(target_os = "wasi")]
-+                            if file.meta.permissions == crate::Permissions::Executable {
-+                                #[link(wasm_import_module = "env")]
-+                                unsafe extern "C" {
-+                                    fn sandburg_set_executable(path: *const u8, len: usize) -> i32;
+-                            #[cfg(any(unix, windows))]
++                            #[cfg(any(unix, windows, target_os = "wasi"))]
+                             if file.meta.atomic_write
+                                 || file.meta.permissions == crate::Permissions::Executable
+                             {
+@@ -1461,6 +1485,10 @@ impl FileSystem for DiskFileSystem {
+                                     path.parent().ok_or(ErrorKind::InvalidInput)?,
+                                 )?;
+                                 write(temporary.as_file_mut())?;
++                                #[cfg(target_os = "wasi")]
++                                if file.meta.permissions == crate::Permissions::Executable {
++                                    wasi_set_executable(temporary.path())?;
 +                                }
-+                                let path = path.to_str().ok_or(ErrorKind::InvalidFilename)?;
-+                                // SAFETY: the host reads `len` bytes at `path`, which is valid.
-+                                let errno = unsafe { sandburg_set_executable(path.as_ptr(), path.len()) };
-+                                if errno != 0 {
-+                                    return Err(io::Error::from_raw_os_error(errno));
-+                                }
-+                            }
-+                            Ok(())
-                         }
- 
-                         let mut missing_parent_dir = false;
+                                 return temporary
+                                     .into_temp_path()
+                                     .persist(path)
 diff --git a/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs b/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs
 index 47d1b8b9..35eedb1c 100644
 --- a/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs
