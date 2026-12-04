@@ -62,5 +62,8 @@ const { napiModule } = instantiateNapiModuleSync(module_, {
     for (const name of Object.keys(instance.exports)) if (name.startsWith('__napi_register__')) instance.exports[name]();
   },
 });
+// Go's commands run through the host (host-exec.cjs). Builds before the hook do not export it.
+const hostExec = require('./host-exec.cjs');
+napiModule.exports.wasiSetExec?.(hostExec.exec, hostExec.cancel);
 debug(`ready in ${(performance.now() - started).toFixed(0)} ms`);
 module.exports = napiModule.exports;

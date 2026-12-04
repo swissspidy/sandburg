@@ -63,6 +63,16 @@ sleeps 2 ms too.
 The loader sets `TURBO_TASKS_AVAILABLE_PARALLELISM` to the number of cores, between 2 and 8, unless
 it is already set. WASI cannot report the number of cores, so without it Turbopack would use one thread.
 
+Go route handlers (Next.js 16.5's `route.go`, with `experimental.goRoutes`) work too. A WebAssembly
+module cannot start processes, but Turbopack runs Go (`go env`, `go list`, `go build`) and the
+programs it builds. The loader gives the module a function that runs a command with
+`child_process` ([`host-exec.cjs`](host-exec.cjs)), and Turbopack runs every command through it.
+`go` is the first one on `PATH`, as natively. WASI also cannot set a file's mode, so the
+module asks the loader to make each executable it writes executable (`env.sandburg_set_executable`).
+A route built for WASI (`GOOS=wasip1`) cannot open a socket either, so it serves on the
+listening socket its host passes as file descriptor `SANDBURG_LISTEN_FD`, on port
+`SANDBURG_LISTEN_PORT`, when they are set.
+
 `NEXT_TURBOPACK_WASI_DEBUG=1` logs the module's compile time, its startup, and each new thread.
 
 ## How it is built
