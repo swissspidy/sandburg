@@ -119,8 +119,9 @@ On WASM, Turbopack's Go support (`turbopack-go`) runs `go` through `std::process
 WASI cannot do. Separately: without `experimental.goRoutes`, a stray `route.go` makes every route
 return 500 under native Turbopack, not only the Go route. Go routes are `runtime-unsupported`.
 
-**Spike, 2026-12-04 (Go 1.24.7, Node 24.22).** Every piece works on its own under Node, outside
-Sandburg; none is wired into the runtime yet. Files in [`go-routes/`](go-routes/).
+**Spike, 2026-12-04 (Go 1.24.7, Node 24.22).** Every piece works on its own under Node; the route
+also serves in Sandburg, as a project's Node program. Nothing is wired into the runtime yet. Files in
+[`go-routes/`](go-routes/).
 
 How Next.js 16.5 runs a route, in dev:
 
@@ -136,15 +137,14 @@ What the spike found:
 
 | Piece | Result |
 |---|---|
-| The route as a `wasip1` program | A `net/http` server serves through `net.FileListener(os.NewFile(3, …))`, a listening socket the host hands it. The host implements `sock_accept`, `fd_read`/`fd_write` on connections (non-blocking, `EAGAIN`), `poll_oneoff` on them, `sock_shutdown` and `fd_fdstat_get` (a stream socket): about 150 lines in [`harness.mjs`](go-routes/harness.mjs), the program in a worker and its socket calls synchronous requests to the thread that owns the server. `wasip1` has no `net.Listen` and no port in `Addr()`: the template would take its listener from fd 3 and its port from the environment, a patch to `go_route_main.go`. |
+| The route as a `wasip1` program | A `net/http` server serves through `net.FileListener(os.NewFile(3, …))`, a listening socket the host hands it. The host implements `sock_accept`, `fd_read`/`fd_write` on connections (non-blocking, `EAGAIN`), `poll_oneoff` on them, `sock_shutdown` and `fd_fdstat_get` (a stream socket): about 150 lines in [`harness.mjs`](go-routes/harness.mjs), the program in a worker and its socket calls synchronous requests to the thread that owns the server. In Sandburg, as a project whose `start` is `node harness.mjs server.wasm.gz 3000`, it passes a page check in 1.4 s, with no change to the runtime: the runtime's `node:wasi`, `worker_threads` and `Atomics.wait` are enough. Its HTTP is message-level (an `http.request` to a local port is handed to the `http.Server`, and `net` servers get no requests from the page), so the harness serves with `http.createServer` and passes each request to Go as a connection carrying HTTP/1.1 bytes, with `Connection: close`. `wasip1` has no `net.Listen` and no port in `Addr()`: the template would take its listener from fd 3 and its port from the environment, a patch to `go_route_main.go`. |
 | `go env`, `go mod edit`, `go list` | `cmd/go` built for `wasip1` answers all three. It needs one change: its file locks fail with `ErrUnsupported`, so [`filelock_other.go`](go-routes/filelock_other.go) makes them no-ops (one writer in a sandbox). `-overlay` does not reach that file; a copy of `GOROOT` with it replaced does. `go list -deps` takes 0.5 s for 168 packages, and does not need the compiler as long as the fields asked for leave out staleness, as Turbopack's do. |
 | `go build` | Needs `os/exec`, which `wasip1` lacks. The runtime would answer it itself: `go list -deps`, then `compile` for each package that is not in the standard library, then `link`, against standard-library archives built for `wasip1` ahead of time. `compile` for the route: 0.3–0.4 s; `link`: 0.8–0.9 s; the linked program serves. |
 | Size | `go` 26 MB, `compile` 40 MB, `link` 11 MB; the archives `net/http` needs, 59 MB. Gzipped: about 25 MB in all, apart from `go` and the standard library sources `go list` reads. |
 
 The rest is Sandburg's: `turbopack-go`'s `Command` through a host call on WASI (a patch to the
-package), `child_process` running a `wasip1` executable in a worker (the `go` tool, and the route
-Next.js spawns), its listening socket on the runtime's network, the `go build` driver, and the
-toolchain as a package. Node 24.22's own `node:wasi` segfaulted while the linker ran unless every
+package), `child_process` running a `wasip1` executable (the `go` tool, and the route Next.js
+spawns) through a launcher like the harness, the `go build` driver, and the toolchain as a package. Node 24.22's own `node:wasi` segfaulted while the linker ran unless every
 import was wrapped in a JavaScript function ([`runwasi.mjs`](go-routes/runwasi.mjs)); the runtime
 has its own WASI.
 

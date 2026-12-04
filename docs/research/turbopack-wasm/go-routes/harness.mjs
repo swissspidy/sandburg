@@ -1,10 +1,14 @@
-// Spike: serve a wasip1 Go program's net.FileListener (fd 3) from a real TCP server.
+// Spike: serve a wasip1 Go program's net.FileListener (fd 3) from an HTTP server, under Node or in
+// Sandburg's runtime (as a project's `node harness.mjs server.wasm.gz 3000`):
 //   GOOS=wasip1 GOARCH=wasm go build -o server.wasm . && node harness.mjs server.wasm 8787
 // The program runs in a worker; its socket calls (sock_accept, fd_read/fd_write on connections,
-// poll_oneoff) are synchronous requests to the main thread, which owns the TCP server.
+// poll_oneoff) are synchronous requests to the main thread, which owns the server. The runtime's HTTP
+// is message-level, so each request reaches Go as one connection carrying HTTP/1.1 bytes. A .gz file
+// is unpacked first (a project file is 5 MB at most).
 import { Worker, isMainThread, workerData, parentPort } from 'node:worker_threads';
-import net from 'node:net';
+import http from 'node:http';
 import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 
 const EAGAIN = 6, EBADF = 8;
 if (isMainThread) {
@@ -16,8 +20,45 @@ if (isMainThread) {
   let nextFd = 10;
   let waiter = null; // a poll_oneoff waiting for readiness
   const wake = () => { if (waiter) { const w = waiter; waiter = null; w(); } };
-  net.createServer((sock) => { pending.push(sock); wake(); }).listen(port, '127.0.0.1');
-  const worker = new Worker(new URL(import.meta.url), { workerData: { ctl: ctl.buffer, data, file: process.argv[2], port }, stdout: false });
+  // The runtime's HTTP is message-level: each request becomes a connection carrying HTTP/1.1 bytes,
+  // with Connection: close, and Go's reply is parsed back when Go closes it.
+  const srv = http.createServer((req, res) => {
+    const body = [];
+    req.on('data', (b) => body.push(b));
+    req.on('end', () => {
+      const payload = Buffer.concat(body);
+      const lines = [`${req.method} ${req.url} HTTP/1.1`];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) if (!/^(connection|transfer-encoding|content-length|keep-alive)$/i.test(req.rawHeaders[i])) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+      lines.push('Connection: close');
+      if (payload.length || !/^(GET|HEAD)$/.test(req.method)) lines.push(`Content-Length: ${payload.length}`);
+      const out = [];
+      const sock = {
+        write(b) { out.push(Buffer.from(b)); },
+        end() { respond(res, req.method, Buffer.concat(out)); },
+      };
+      pending.push({ sock, request: Buffer.concat([Buffer.from(lines.join('\r\n') + '\r\n\r\n'), payload]) });
+      wake();
+    });
+  });
+  const respond = (res, method, raw) => {
+    const head = raw.indexOf('\r\n\r\n');
+    if (head < 0) { res.writeHead(502); return res.end(); }
+    const [status, ...headerLines] = raw.subarray(0, head).toString('latin1').split('\r\n');
+    const code = Number(status.split(' ')[1]);
+    const headers = [];
+    let chunked = false;
+    for (const l of headerLines) { const k = l.slice(0, l.indexOf(':')), v = l.slice(l.indexOf(':') + 1).trim(); if (/^transfer-encoding$/i.test(k)) { chunked = /chunked/i.test(v); continue; } if (/^(connection|content-length|keep-alive)$/i.test(k)) continue; headers.push(k, v); }
+    let body = raw.subarray(head + 4);
+    if (chunked) {
+      const parts = []; let i = 0;
+      for (;;) { const nl = body.indexOf('\r\n', i); const n = parseInt(body.subarray(i, nl).toString(), 16); if (!n) break; parts.push(body.subarray(nl + 2, nl + 2 + n)); i = nl + 2 + n + 2; }
+      body = Buffer.concat(parts);
+    }
+    res.writeHead(code, headers);
+    res.end(method === 'HEAD' ? undefined : body);
+  };
+  srv.listen(port, '127.0.0.1');
+  const worker = new Worker(new URL(import.meta.url), { workerData: { ctl: ctl.buffer, data, file: process.argv[2], port } });
   const reply = (obj, bytes) => {
     const json = Buffer.from(JSON.stringify(obj));
     const u8 = new Uint8Array(data);
@@ -30,14 +71,10 @@ if (isMainThread) {
   worker.on('message', (m) => {
     switch (m.op) {
       case 'accept': {
-        const sock = pending.shift();
-        if (!sock) return reply({ errno: EAGAIN });
+        const next = pending.shift();
+        if (!next) return reply({ errno: EAGAIN });
         const fd = nextFd++;
-        const c = { sock, chunks: [], ended: false };
-        sock.on('data', (b) => { c.chunks.push(b); wake(); });
-        sock.on('end', () => { c.ended = true; wake(); });
-        sock.on('error', () => { c.ended = true; wake(); });
-        conns.set(fd, c);
+        conns.set(fd, { sock: next.sock, chunks: [next.request], ended: true, closed: false });
         return reply({ errno: 0, fd });
       }
       case 'read': {
@@ -48,7 +85,7 @@ if (isMainThread) {
         return reply({ errno: 0 }, out);
       }
       case 'write': { const c = conns.get(m.fd); if (!c) return reply({ errno: EBADF }); c.sock.write(Buffer.from(m.bytes)); return reply({ errno: 0 }); }
-      case 'close': case 'shutdown': { const c = conns.get(m.fd); if (c) { c.sock.end(); if (m.op === 'close') conns.delete(m.fd); } return reply({ errno: 0 }); }
+      case 'close': case 'shutdown': { const c = conns.get(m.fd); if (c && !c.closed) { c.closed = true; c.sock.end(); } if (c && m.op === 'close') conns.delete(m.fd); return reply({ errno: 0 }); }
       case 'poll': {
         // Reply at once when a socket is ready, else when one becomes ready or the clock runs out.
         const fds = m.subs.filter((s) => s.type !== 'clock');
@@ -64,7 +101,6 @@ if (isMainThread) {
       }
     }
   });
-  worker.stdout?.pipe(process.stdout);
   worker.on('error', (e) => { console.error('worker error', e); process.exit(1); });
 } else {
   const { WASI } = await import('node:wasi');
@@ -117,7 +153,7 @@ if (isMainThread) {
       dv.setUint32(nev, r.ready.length, true); return 0;
     },
   };
-  const { instance } = await WebAssembly.instantiate(readFileSync(workerData.file), { wasi_snapshot_preview1: imp });
+  const { instance } = await WebAssembly.instantiate((workerData.file.endsWith('.gz') ? gunzipSync : (b) => b)(readFileSync(workerData.file)), { wasi_snapshot_preview1: imp });
   mem = instance.exports.memory;
   wasi.start(instance);
 }
