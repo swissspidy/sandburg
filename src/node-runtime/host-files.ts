@@ -85,6 +85,8 @@ function downloadOnSide(mode: string, rel: string, size: number): void {
   // One the page is downloading already (sideFiles in adapters/node/browser.ts), and compiling.
   const byPage = prefetched[`${base}/nm/${installKey}/${mode}/${rel}?side=1`];
   if (byPage) {
+    // Its memory is the read's now (onSide), released once read.
+    delete prefetched[`${base}/nm/${installKey}/${mode}/${rel}?side=1`];
     onSide.set(`${mode}/${rel}`, { state: new Int32Array(byPage, 0, 2), shared: byPage, byPage: true });
     if (rel.endsWith('.wasm')) compiledEntry(`${mode}/${rel}`);
     return;
@@ -114,7 +116,7 @@ function downloadOnSide(mode: string, rel: string, size: number): void {
  */
 const compiledOnSide = new Map<string, CompiledEntry>();
 const COMPILE_WAIT_MS = 3000;
-type CompiledEntry = { module: WebAssembly.Module | null; bytes: Uint8Array | null; done: Promise<void>; settle(module: unknown): void };
+type CompiledEntry = { module: WebAssembly.Module | null; bytes: Uint8Array | null; settled: boolean; done: Promise<void>; settle(module: unknown): void };
 
 /** The entry of the binary at `key` (`f/<path>`), made on first use: by the runtime's download, or the page's answer. */
 function compiledEntry(key: string): CompiledEntry {
@@ -124,9 +126,13 @@ function compiledEntry(key: string): CompiledEntry {
   const made: CompiledEntry = {
     module: null,
     bytes: null,
+    settled: false,
     done: new Promise<void>((r) => (resolve = r)),
     settle(module) {
       if (module instanceof WebAssembly.Module) made.module = module;
+      // No module: nothing to compare the download's bytes with, which go.
+      else made.bytes = null;
+      made.settled = true;
       resolve();
     },
   };
@@ -185,9 +191,11 @@ function installCompiledModules(): void {
     for (const entry of compiledOnSide.values()) if (entry.module && entry.bytes && sameBytes(entry.bytes, bytes)) return entry.module;
     return null;
   };
-  const Module = function Module(this: unknown, source: BufferSource) {
+  const Module = function Module(this: unknown, source: BufferSource, ...options: unknown[]) {
     if (!new.target) throw new TypeError("WebAssembly.Module must be invoked with 'new'");
-    return compiled(source) ?? new Native(source);
+    // Compile options (builtins, importedStringConstants) change the module: compiled here, with them.
+    if (options.length && options[0] !== undefined) return Reflect.construct(Native, [source, ...options], new.target === Module ? Native : new.target);
+    return compiled(source) ?? Reflect.construct(Native, [source], new.target === Module ? Native : new.target);
   } as unknown as typeof WebAssembly.Module;
   Object.setPrototypeOf(Module, Native);
   Module.prototype = Native.prototype;
@@ -247,7 +255,8 @@ const SIDE_WAIT_MS = 60_000;
 function sideBytes(key: string, shared: SharedArrayBuffer): Uint8Array {
   const bytes = new Uint8Array(shared, 8, Atomics.load(new Int32Array(shared, 0, 2), 1));
   const compiling = compiledOnSide.get(key);
-  if (compiling) compiling.bytes = bytes;
+  // Kept only for a module that is, or may yet be, compiled of them.
+  if (compiling && (compiling.module || !compiling.settled)) compiling.bytes = bytes;
   return bytes.slice();
 }
 
