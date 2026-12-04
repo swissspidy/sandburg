@@ -83,3 +83,43 @@ test('child_process runs a WebAssembly program: its arguments, environment, file
   assert.deepEqual(result.post, { status: 200, from: 'wasi', held: 'wasm', text: 'POST /echo HTTP/1.1 a body' });
   assert.equal(result.killed, 'SIGTERM');
 });
+
+test("stdin is non-blocking to a program that reads its flags (Go), and node:wasi's stdout and stderr can be a file", async () => {
+  const out = await h.run(
+    {
+      'wasm.js': `module.exports = ${JSON.stringify(program)};`,
+      'main.js': `
+        const fs = require('fs');
+        const cp = require('child_process');
+        const { WASI } = require('wasi');
+        fs.writeFileSync('/app/program.wasm', Buffer.from(require('./wasm.js'), 'base64'));
+        (async () => {
+          const result = {};
+          // Go polls a non-blocking stdin and runs its other goroutines meanwhile.
+          result.flags = await new Promise((resolve) => {
+            const child = cp.spawn('/app/program.wasm', ['flags']);
+            let stdout = '';
+            child.stdout.on('data', (d) => (stdout += d));
+            setTimeout(() => child.stdin.end('late\\n'), 300);
+            child.on('exit', (code) => resolve({ code, stdout }));
+          });
+          // As in Node, the program's output goes to the descriptor given.
+          const fd = fs.openSync('/app/out.txt', 'w');
+          const wasi = new WASI({ version: 'preview1', args: ['program', 'args', '0'], env: { GREETING: 'to a file' }, preopens: { '/': '/' }, returnOnExit: true, stdout: fd, stderr: fd });
+          const instance = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('/app/program.wasm')), wasi.getImportObject());
+          result.code = wasi.start(instance);
+          fs.closeSync(fd);
+          result.file = fs.readFileSync('/app/out.txt', 'utf8');
+          console.log(JSON.stringify(result));
+        })();
+      `,
+    },
+    '/app/main.js',
+  );
+  const result = JSON.parse(out.stdout.trim().split('\n').at(-1)!);
+  assert.equal(result.flags.code, 0);
+  assert.match(result.flags.stdout, /^stdin non-blocking true\n(would block\n)+read "late\\n"\n$/);
+  assert.equal(result.code, 0);
+  assert.match(result.file, /greeting to a file\n/);
+  assert.match(result.file, /to stderr\n/);
+});

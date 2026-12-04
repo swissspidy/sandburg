@@ -547,6 +547,14 @@ export const SOURCE_PATCHES: { file: RegExp; from: string | RegExp; to: string }
     to: "// The default is turbopack when nothing is configured.\n$1if (bundlerFlags.size === 0 && process.env.NEXT_TEST_WASM) return 1; // sandburg: see SOURCE_PATCHES\n$1if (bundlerFlags.size === 0) {\n",
   },
   {
+    // A Go route (route.go) built with Go's WebAssembly build (@swissspidy/go-wasi, framework.ts) is a
+    // wasip1/wasm program, which the runtime's child_process runs (ADR 0077): Next.js accepts it as it
+    // accepts a program built for this process's platform.
+    file: /(^|\/)node_modules\/next\/dist\/(esm\/)?server\/lib\/native-route\.external\.js$/,
+    from: 'if (descriptor.goos !== goos || descriptor.goarch !== goarch) {',
+    to: "if ((descriptor.goos !== goos || descriptor.goarch !== goarch) && !(descriptor.goos === 'wasip1' && descriptor.goarch === 'wasm')) { // sandburg: see SOURCE_PATCHES",
+  },
+  {
     // Nitro's dev server (Nuxt) holds a request that comes before its worker is ready and checks
     // again every 600 ms: the first page waited up to 0.6 s after the worker was ready. Checked every
     // 50 ms instead, for as long as before (12 times the checks).

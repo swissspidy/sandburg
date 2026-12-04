@@ -293,6 +293,9 @@ export function wasiLauncher(load: (id: string) => unknown): void {
     // The listening socket starts out non-blocking, as wasmtime's preopened sockets do: Go polls only an fd
     // whose flags say so (os.NewFile). A program that blocks in accept clears the flag (Rust: set_nonblocking(false)).
     const nonBlocking = new Set<number>(listenFd >= 0 ? [listenFd] : []);
+    // Stdin: whether the program saw it as non-blocking (fd_fdstat_get), and whether it asked to block.
+    let stdinPolled = false;
+    let stdinBlocking = false;
     const iovs = (ptr: number, len: number) => Array.from({ length: len }, (_, i) => new Uint8Array(memory.buffer, view().getUint32(ptr + i * 8, true), view().getUint32(ptr + i * 8 + 4, true)));
     const fill = (iov: number, len: number, bytes: Uint8Array, nread: number) => {
       let off = 0;
@@ -307,6 +310,17 @@ export function wasiLauncher(load: (id: string) => unknown): void {
     const imports: Record<string, (...a: number[]) => number> = {
       ...base,
       fd_fdstat_get(fd, ptr) {
+        if (fd === 0) {
+          // Stdin reads as non-blocking to a program that looks (Go's os.Stdin, which then polls it
+          // and runs its other goroutines meanwhile: wasm has one thread, and a read that blocked
+          // would stop them all). A program that only reads it (Rust's) blocks, as on a pipe.
+          const errno = base.fd_fdstat_get(fd, ptr);
+          if (errno === 0 && !stdinBlocking) {
+            stdinPolled = true;
+            view().setUint16(ptr + 2, view().getUint16(ptr + 2, true) | 4, true);
+          }
+          return errno;
+        }
         if (!isSocket(fd)) return base.fd_fdstat_get(fd, ptr);
         const v = view();
         v.setUint8(ptr, 6); // a stream socket
@@ -316,6 +330,11 @@ export function wasiLauncher(load: (id: string) => unknown): void {
         return 0;
       },
       fd_fdstat_set_flags(fd, flags) {
+        if (fd === 0) {
+          stdinBlocking = !(flags & 4);
+          stdinPolled = !stdinBlocking;
+          return 0;
+        }
         if (!isSocket(fd)) return base.fd_fdstat_set_flags(fd, flags);
         if (flags & 4) nonBlocking.add(fd);
         else nonBlocking.delete(fd);
@@ -349,7 +368,7 @@ export function wasiLauncher(load: (id: string) => unknown): void {
         // stdin blocks until it has something or ends, as a pipe does.
         for (;;) {
           const r = request(fd === 0 ? { op: 'stdin', max } : { op: 'read', fd, max });
-          if (r.errno === 6 && fd === 0) {
+          if (r.errno === 6 && fd === 0 && !stdinPolled) {
             request({ op: 'poll', subs: [{ i: 0, type: 'read', fd: 0 }] });
             continue;
           }

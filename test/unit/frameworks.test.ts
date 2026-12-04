@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { detectFramework, FRAMEWORKS, NEXT_TURBOPACK_WASI } from '../../src/framework.ts';
+import { detectFramework, FRAMEWORKS, GO_WASI, NEXT_TURBOPACK_WASI } from '../../src/framework.ts';
 import type { Framework } from '../../src/types.ts';
 
 // The framework table (src/framework.ts) is the one place a framework is added; these keep the
@@ -112,4 +112,8 @@ test("Next.js: Turbopack's WebAssembly build when the install has it, as Next.js
   // A script that runs itself is read once; one that runs a plain next dev stays on Turbopack.
   assert.deepEqual(env({ ...app, scripts: { dev: 'npm run dev', build: 'next build --webpack' } }, nested), turbopack);
   assert.deepEqual(env({ ...app, scripts: { dev: 'npm run serve', serve: 'next dev' } }, nested), turbopack);
+  // Go handlers: Turbopack runs Go's WebAssembly build when the app installed it (and Turbopack runs).
+  const go = { [`node_modules/${GO_WASI}/package.json`]: 1 };
+  assert.deepEqual(env(app, { ...nested, ...go }), { ...turbopack, TURBOPACK_GO: `/app/node_modules/${GO_WASI}/go.cjs` });
+  assert.deepEqual(env(app, go), webpack);
 });

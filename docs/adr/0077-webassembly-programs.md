@@ -32,6 +32,11 @@ the runtime's `node:wasi`, `worker_threads` and `Atomics.wait` are enough to hos
   parent writes until the parent ends (or destroys) it (`ThreadInit.process.stdinPipe`, `{ type: 'stdin' }`
   messages). A synchronous child's stdin is its `input`, as a Node child's is. Next.js stops a Go route by closing its stdin. A Node child's stdin stays empty, as before:
   a program that reads its stdin to the end would wait for a parent that never ends it.
+  Stdin reads as non-blocking to a program that looks at its flags (`fd_fdstat_get`), and a read
+  with nothing to give returns `EAGAIN`. Go does that: its `os.Stdin` then polls stdin and runs other
+  goroutines in the meantime. On wasm everything runs on one thread, so a blocking read would stop
+  the whole program. A Go route reads its stdin to the end in a goroutine while it serves. A program
+  that just reads stdin (Rust's) blocks, as on a pipe.
 - **A listening socket, for a program that can accept connections.** When the program imports
   WASI's `sock_accept` (the launcher looks in its import section), or with `SANDBURG_WASI_LISTEN=1`,
   the launcher listens on a free port with
@@ -56,7 +61,13 @@ the runtime's `node:wasi`, `worker_threads` and `Atomics.wait` are enough to hos
   not tested.
 - Requests are buffered, not streamed, in both directions, and each request is a new connection: no
   keep-alive, WebSockets or streaming responses through the socket yet.
-- `wasi.test.ts` runs a small Rust program (`test/runtime/fixtures/wasi-program`, 87 KB, rebuilt with
+- `wasi.test.ts` runs a small Rust program (`test/runtime/fixtures/wasi-program`, 91 KB, rebuilt with
   its `build.sh`) through each path.
-- Next steps for Go routes are in the research note: a `go build` driver, the Go toolchain as a package,
-  and `turbopack-go` running `go` through the runtime.
+- `node:wasi` takes `stdin`, `stdout` and `stderr` as Node does. A program's 0, 1 and 2 can be
+  descriptors the parent opened, such as a file that captures its output. Go's WebAssembly build
+  (`@swissspidy/go-wasi`) uses this for `go list`.
+- Next.js Go routes run in an app that lists `@swissspidy/go-wasi` (framework.ts). Turbopack runs
+  that package's `go` (`TURBOPACK_GO`) through `child_process` (the patched Turbopack's host exec), and
+  the route it builds is a wasip1 program that the launcher serves. A source patch lets Next.js accept
+  a wasip1/wasm route, where it checks for the host's platform. The first build of a route takes about
+  25 s in the browser; after that, a request takes milliseconds.

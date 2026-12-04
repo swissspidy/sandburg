@@ -1,5 +1,5 @@
 ---
-"sandburg": patch
+"sandburg": minor
 ---
 
-A Next.js app with a handler written in Go (Next.js 16.5's `route.go` in the app directory, or `proxy.go` with `experimental.goRoutes`) now fails before anything is installed, as `runtime-unsupported` with rule `probe-unsupported` naming the file. Those handlers need Turbopack and the Go toolchain, which the node runtime does not have; before, the run installed and started, and the route answered 500.
+Experimental: Next.js Go route handlers (Next.js 16.5's `route.go` in the app directory, and `proxy.go` with `experimental.goRoutes`) run in an app that lists `@swissspidy/go-wasi`, Go's toolchain built for WebAssembly, in its devDependencies. Turbopack builds each handler with that toolchain into a WebAssembly program, which the runtime serves (ADR 0077). A Next.js app with a Go handler that does not list the package now fails before anything is installed, as `runtime-unsupported` with rule `probe-unsupported` naming the file. Before, the run installed and started, and the route answered 500.
