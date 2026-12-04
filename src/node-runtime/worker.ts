@@ -22,7 +22,7 @@ import { trackPending } from './track-pending.ts';
 import { adoptMailboxes, closedByPeer, installNodeMessagePorts, refdPorts } from './message-ports.ts';
 import { servers, serverConnections, serverEvents, STREAMED, type Dispatched, type UpgradeSocket } from './builtins/http.ts';
 import { initProcessTree, serversChanged } from './process-tree.ts';
-import { ExitError, WARNING_PRINTER, createProcess, envObject, pendingWork, received, stopTimers, timers, timersActive } from './builtins/process.ts';
+import { ExitError, SIGNALS, WARNING_PRINTER, createProcess, envObject, pendingWork, received, stopTimers, timers, timersActive } from './builtins/process.ts';
 import { netEvents, netServers } from './builtins/net.ts';
 import { createModuleSystem } from './loader.ts';
 import { createUncaught } from './uncaught.ts';
@@ -351,6 +351,8 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
   const child = thread?.process;
   proc = createProcess({ cwd: msg.cwd, env: { NODE_ENV: 'development', HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin', TMPDIR: '/tmp', ...msg.env }, argv: ['/usr/local/bin/node'], write, send: msg.ipc || child?.ipc ? (data) => post({ type: 'message', data }) : undefined, stdin: child?.stdin });
   stdinInput = child?.stdin;
+  // A child process (a thread init with its process) too; not a worker thread, whose process is its parent's.
+  if (!thread || child) reportSignalListeners(proc);
   // A worker thread has its parent's node options (Node's default for `execArgv`); a child process has its own (below).
   if (msg.execArgv?.length) proc.execArgv = msg.execArgv;
   if (child) {
@@ -825,6 +827,40 @@ function requestBody(msg: Extract<ToWorker, { type: 'request-body' | 'request-bo
   body.end();
 }
 
+/**
+ * A signal from outside (see signal in ToWorker): to the program's listeners, as Node delivers one,
+ * or, with none (or no program yet, or one that exited), back to the parent, which ends it.
+ */
+function signal(name: string) {
+  if (!proc || hasExited || !proc.listenerCount(name)) return post({ type: 'signalled', name });
+  try {
+    proc.emit(name, name, SIGNALS[name]);
+  } catch (e) {
+    if (e instanceof ExitError) exited(e.code);
+    else uncaught.uncaught(e, 'uncaughtException');
+  }
+}
+
+/**
+ * Tells the parent which signals the program listens for, as that changes: kill() delivers those to
+ * it (see signal) and ends it at once for any other, without asking a runtime that may be blocked
+ * (in spawnSync, say) and could not answer.
+ */
+function reportSignalListeners(p: NonNullable<typeof proc>) {
+  let reported = '';
+  // Reported as it changes, before anything the program sends after (process.send('ready'), say).
+  const report = (adding: string | null) => {
+    const names = Object.keys(SIGNALS).filter((n) => n === adding || p.listenerCount(n) > 0).join(',');
+    if (names === reported) return;
+    reported = names;
+    post({ type: 'signal-listeners', names: names ? names.split(',') : [] });
+  };
+  const isSignal = (event: unknown): event is string => typeof event === 'string' && Object.prototype.hasOwnProperty.call(SIGNALS, event);
+  // newListener comes before the listener is added, removeListener after it is removed.
+  p.on('newListener', (event: unknown) => isSignal(event) && report(event));
+  p.on('removeListener', (event: unknown) => isSignal(event) && report(null));
+}
+
 /** Whether the program exited (see exited). */
 let hasExited = false;
 
@@ -977,6 +1013,7 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
     proc.emit('disconnect');
   }
   else if (msg.type === 'message') proc?.emit('message', msg.data);
+  else if (msg.type === 'signal') signal(msg.name);
   else if (msg.type === 'wt-message') {
     adoptMailboxes(e.ports, msg.mailboxes);
     threads.deliver(msg.data);

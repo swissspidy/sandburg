@@ -258,6 +258,8 @@ export function createChildProcess(host: ChildProcessHost) {
     private done = false;
     /** A signal (not kill(0)'s probe) is ending it: its program's or script's own end is not its exit. */
     private signalled = false;
+    /** The signals the child's program listens for (see reportSignalListeners in worker.ts). */
+    private listening = new Set<string>();
 
     /** Starts `node …` as a nested runtime, or fails (asynchronously, as Node does) for any other program. */
     start(file: string, args: string[], options: SpawnOptions, forkIpc: boolean) {
@@ -300,6 +302,8 @@ export function createChildProcess(host: ChildProcessHost) {
             if (m.type === 'log') write(m.stream === 'stdout' ? 1 : 2, m.text);
             else if (m.type === 'message') this.emit('message', m.data);
             else if (m.type === 'exit') this.finish(Number(m.code ?? 0), null);
+            else if (m.type === 'signalled') this.finish(null, m.name);
+            else if (m.type === 'signal-listeners') this.listening = new Set(m.names);
             else if (m.type === 'fatal') {
               write(2, `${m.stack ?? m.message}\n`);
               this.finish(1, null);
@@ -406,6 +410,14 @@ export function createChildProcess(host: ChildProcessHost) {
       this.killed = true;
       if (name === null) return true;
       this.signalled = true;
+      // A Node program gets the signal as Node delivers one: to its listeners (process.on('SIGTERM')),
+      // and it ends as they decide (next dev persists Turbopack's cache first). With none, it ends at
+      // once (a listener removed meanwhile: its runtime answers signalled, and it ends then).
+      // SIGKILL and SIGSTOP cannot be listened to.
+      if (this.worker && this.listening.has(name) && name !== 'SIGKILL' && name !== 'SIGSTOP') {
+        this.worker.postMessage({ type: 'signal', name } satisfies ToWorker);
+        return true;
+      }
       this.shell?.kill();
       this.finish(null, name);
       return true;

@@ -144,6 +144,7 @@ interface HostInstall {
         }>;
         digests?: Record<string, string>;
         waitFor?: string[];
+        stop?: boolean;
         token?: string;
         keep?: {
             key: string;

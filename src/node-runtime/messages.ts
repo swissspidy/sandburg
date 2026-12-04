@@ -20,6 +20,10 @@ export type FromWorker =
   /** An informational response before the response (BridgeResponse.info: 100 Continue, 103 Early Hints). */
   | { type: 'response-info'; id: number; status: number; statusText: string; headers: [string, string][] }
   | { type: 'exit'; code: number }
+  /** A signal (see signal in ToWorker) reached a program with no listener for it: the parent ends it, as a signal would. */
+  | { type: 'signalled'; name: string }
+  /** The signals the program has listeners for, sent as that changes (see reportSignalListeners in worker.ts). */
+  | { type: 'signal-listeners'; names: string[] }
   /** trap: a WebAssembly trap ended a thread of this runtime (or the runtime itself, if it is a thread). */
   | { type: 'fatal'; message: string; stack?: string; trap?: boolean }
   | { type: 'ready' }
@@ -195,6 +199,11 @@ export type ToWorker =
   | { type: 'prepare'; helperDelay?: number }
   /** The parent closed this child process's IPC channel. */
   | { type: 'disconnect' }
+  /**
+   * A signal to the program (child.kill(), or the page stopping a dev server): its listeners get it
+   * (process.on('SIGTERM')); with none, the runtime answers signalled and its parent ends it.
+   */
+  | { type: 'signal'; name: string }
   /** A net connection between runtimes (see netMessage). */
   | NetMessage
   /** As lb-request: a body of 'stream' comes after it (request-body, request-body-end). */

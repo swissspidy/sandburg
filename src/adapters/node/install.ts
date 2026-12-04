@@ -949,14 +949,14 @@ function wasmBuild(sides: Sides, build: (typeof WASM_BUILDS)[number], version: s
 
 async function wasmBuildsFor(dir: string, sideRoot: Sides, packages: InstalledPackage[], log: (line: string) => void): Promise<() => Promise<void>> {
   const at = new Set(packages.map((p) => p.location));
-  const found: { dir: string; version: string; build: (typeof WASM_BUILDS)[number]; side: Promise<string> | null }[] = [];
-  const sides = new Map<string, Promise<string>>();
+  const found: { dir: string; version: string; build: (typeof WASM_BUILDS)[number]; side: Promise<string | null> | null }[] = [];
+  const sides = new Map<string, Promise<string | null>>();
   for (const { location, version } of packages) {
     // Packages up to four node_modules deep.
     if (location.split('node_modules/').length > 6) continue;
     const build = WASM_BUILDS.find((b) => location === `node_modules/${b.name}` || location.endsWith(`/node_modules/${b.name}`));
     if (!build || !build.applies(version)) continue;
-    let side: Promise<string> | null = null;
+    let side: Promise<string | null> | null = null;
     // An optional build the project installs itself (at the top) is the one it runs.
     if (build.optional && at.has(`node_modules/${build.wasm}`)) continue;
     if (!at.has(`${location}/node_modules/${build.wasm}`)) {
@@ -966,6 +966,15 @@ async function wasmBuildsFor(dir: string, sideRoot: Sides, packages: InstalledPa
       side = sides.get(spec) ?? null;
       if (!side) {
         side = wasmBuild(sideRoot, build, version, log);
+        // An optional build that fails to install (the registry named it, but its tarball cannot be
+        // fetched: offline with only its metadata cached) leaves the package as it is, as one the
+        // registry does not have.
+        if (build.optional) {
+          side = side.catch((e: unknown) => {
+            log(`${build.name} ${version}: ${build.wasm} could not be installed (${e instanceof Error ? e.message.split('\n')[0] : String(e)}); left as it is`);
+            return null;
+          });
+        }
         sides.set(spec, side);
       }
     }
@@ -976,8 +985,10 @@ async function wasmBuildsFor(dir: string, sideRoot: Sides, packages: InstalledPa
     for (const { dir: pkgDir, version, build, side } of found) {
       if (build.file && !existsSyncSafe(join(pkgDir, build.file))) continue;
       const target = join(pkgDir, 'node_modules', build.wasm);
-      if (side && !existsSyncSafe(join(target, 'package.json'))) {
-        const sideNm = join(await side, 'node_modules');
+      const sideDir = side && (await side);
+      if (side && !sideDir) continue;
+      if (sideDir && !existsSyncSafe(join(target, 'package.json'))) {
+        const sideNm = join(sideDir, 'node_modules');
         await place(join(sideNm, build.wasm), target);
         // Its own dependencies (lightningcss-wasm's napi-wasm) go inside it.
         for (const entry of await readdir(sideNm, { withFileTypes: true })) {
