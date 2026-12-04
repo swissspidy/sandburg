@@ -1774,6 +1774,51 @@ test('child_process: a shell command killed exits with its signal, not the shell
   assert.equal(out.stdout, 'exit [null,"SIGTERM",true,null,"SIGTERM"]\n');
 });
 
+test('child_process: kill() delivers a signal to the child\'s listeners, which decide how it ends; one without listeners ends at once', async () => {
+  const out = await h.run(
+    {
+      'main.js': `
+        const { fork } = require('child_process');
+        const results = [];
+        const run = (script) => new Promise((done) => {
+          const c = fork(script, [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+          let text = '';
+          c.stdout.on('data', (d) => (text += d));
+          c.once('message', () => c.kill('SIGTERM'));
+          c.on('exit', (code, signal) => done([script, code, signal, c.killed, text.trim()]));
+        });
+        (async () => {
+          results.push(await run('graceful.js'));
+          results.push(await run('plain.js'));
+          results.push(await run('removed.js'));
+          console.log(JSON.stringify(results));
+        })();`,
+      // Cleans up after the signal (as next dev persists its cache), then exits as it chooses.
+      'graceful.js': `
+        process.on('SIGTERM', (name, number) => {
+          console.log('got', name, number);
+          setTimeout(() => { console.log('cleaned up'); process.exit(7); }, 50);
+        });
+        setInterval(() => {}, 1000);
+        process.send('ready');`,
+      'plain.js': `setInterval(() => {}, 1000); process.send('ready');`,
+      // A listener that is gone again: the signal ends it.
+      'removed.js': `
+        const onTerm = () => console.log('not called');
+        process.on('SIGTERM', onTerm);
+        setTimeout(() => { process.off('SIGTERM', onTerm); setTimeout(() => process.send('ready'), 20); }, 20);
+        setInterval(() => {}, 1000);`,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), [
+    ['graceful.js', 7, null, true, 'got SIGTERM 15\ncleaned up'],
+    ['plain.js', null, 'SIGTERM', true, ''],
+    ['removed.js', null, 'SIGTERM', true, ''],
+  ]);
+});
+
 test('child_process: execSync, execFileSync and spawnSync run Node programs and shell commands while the caller waits', async () => {
   const out = await h.run(
     {

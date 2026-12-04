@@ -73,7 +73,7 @@ async function serve({ npmRoot, configDir, flags }: Init): Promise<void> {
   /** Resolutions running (a small one runs beside another). */
   let active = 0;
   // oxlint-disable-next-line typescript/no-misused-promises -- its body catches what it throws
-  parentPort!.on('message', async ({ id, dir, force, view }: { id: number; dir: string; force: boolean; view?: string }) => {
+  parentPort!.on('message', async ({ id, dir, force, legacyPeerDeps, view }: { id: number; dir: string; force: boolean; legacyPeerDeps?: boolean; view?: string }) => {
     try {
       ready ??= (async () => {
         const Npm = require('./lib/npm.js') as new (o: object) => { config: { cwd: string }; load(): Promise<unknown>; flatOptions: object };
@@ -96,7 +96,7 @@ async function serve({ npmRoot, configDir, flags }: Init): Promise<void> {
       // path through a symlink (macOS's /var is /private/var) wrote the lockfile's packages under
       // `../../../private/var/...` and the root's version as a file: link. Taken before the
       // resolution counts as running: a directory that is gone fails here, and only this one.
-      const opts = { ...flat, ...(force ? { force: true } : {}), npmCommand: 'install', auditLevel: null, path: realpathSync(dir), add: [], workspaces: undefined, packumentCache: cache };
+      const opts = { ...flat, ...(force ? { force: true } : {}), ...(legacyPeerDeps ? { legacyPeerDeps: true } : {}), npmCommand: 'install', auditLevel: null, path: realpathSync(dir), add: [], workspaces: undefined, packumentCache: cache };
       ahead.start(opts.path, !active++);
       try {
         await new Arborist(opts).reify(opts);
@@ -632,17 +632,17 @@ export class Resolver {
 
   /**
    * Writes dir/package-lock.json for dir/package.json (and the lockfile it starts from), as
-   * `npm install --package-lock-only <flags>` would (with --force: `force`). False: not done; run
-   * the CLI. A `small` resolution (a side install of one or two packages) runs beside others; any
+   * `npm install --package-lock-only <flags>` would (with --force: `force`, with --legacy-peer-deps:
+   * `legacyPeerDeps`). False: not done; run the CLI. A `small` resolution (a side install of one or two packages) runs beside others; any
    * other waits for none: while LARGE_BESIDE run, it is the CLI's.
    */
-  async resolve(dir: string, log: (line: string) => void, options: { force?: boolean; small?: boolean } = {}): Promise<boolean> {
+  async resolve(dir: string, log: (line: string) => void, options: { force?: boolean; legacyPeerDeps?: boolean; small?: boolean } = {}): Promise<boolean> {
     if (this.large >= LARGE_BESIDE && !options.small) return false;
     this.root ??= npmRoot();
     if (!this.root) return false;
     if (!options.small) this.large++;
     try {
-      const { error } = await this.ask({ dir, force: !!options.force });
+      const { error } = await this.ask({ dir, force: !!options.force, legacyPeerDeps: !!options.legacyPeerDeps });
       if (error === undefined) return true;
       // A non-registry dependency is refused outright: falling back to the CLI would only let it
       // fetch what the worker would not. The caller reports it as unsupported.
@@ -669,7 +669,7 @@ export class Resolver {
     return error === undefined ? (version ?? null) : undefined;
   }
 
-  private async ask(message: { dir: string; force: boolean } | { view: string }): Promise<{ error?: string; version?: string | null }> {
+  private async ask(message: { dir: string; force: boolean; legacyPeerDeps: boolean } | { view: string }): Promise<{ error?: string; version?: string | null }> {
     this.inflight++;
     if (this.idle) clearTimeout(this.idle);
     try {

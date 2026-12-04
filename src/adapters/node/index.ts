@@ -19,7 +19,7 @@ import { UnsupportedDependencyError, unsupportedDependency } from './spec-guard.
 import { withGitPackages } from './git-packages.ts';
 import { NODE_VERSION } from '../../node-runtime/version.ts';
 import type { AdapterDescriptor, HostInstallOptions, HostRequest, HostResponse, Project } from '../../types.ts';
-import { frameworkInfo, NEXT_TURBOPACK_WASI, parsePackageJson, usesNextTurbopackWasi } from '../../framework.ts';
+import { frameworkInfo, NEXT_TURBOPACK_WASI, nextTurbopack, parsePackageJson } from '../../framework.ts';
 import { offlineInstall } from './npm-cli.ts';
 import { compiled, compileForRuntime, projectHasTopLevelAwait, storeCompiles, warmCompiler, type CompileKind } from './compile.ts';
 import { TRANSFORM_VERSION, tmpSuffix, type InstallInfo } from './install.ts';
@@ -336,9 +336,12 @@ async function hostInstall(project: Project, log: (line: string) => void, option
   }
   const proxy = project.framework === 'next' ? [] : frontendProxy(project.files);
   const cacheKey = devCacheKey(project, key);
-  const turbopack = project.framework === 'next' && usesNextTurbopackWasi(project.packageJson);
-  // Not with a build whose persistent cache is off: the run would wait for a cache it never writes.
-  const turbopackCache = turbopack && !!info.resolved[NEXT_TURBOPACK_WASI] && !TURBOPACK_UNCACHED.includes(info.resolved[NEXT_TURBOPACK_WASI]);
+  const turbopack = project.framework === 'next' && nextTurbopack(project.packageJson, await installer.index(info.key).catch(() => ({})));
+  // Not with a build whose persistent cache is off (an older one the app lists itself, in dependencies
+  // or devDependencies; the install adds the newest): the run would wait for a cache it never writes.
+  // The build that runs is the app's own, else the one inside next: its version as installed.
+  const runs = turbopack ? await turbopackBuildVersion(info.dir) : null;
+  const turbopackCache = turbopack && !(runs && TURBOPACK_UNCACHED.includes(runs));
   const cacheDirs = [...parts.flatMap((p) => DEV_CACHE_DIRS.map((d) => (p.dir ? `${p.dir}/${d}` : d))), ...(turbopackCache ? [TURBOPACK_CACHE_DIR] : [])];
   const compiles = {
     key: cacheKey,
@@ -352,9 +355,9 @@ async function hostInstall(project: Project, log: (line: string) => void, option
   const own = await devCacheDigests(cacheKey, cacheDirs);
   let devCache: NonNullable<HostInstall['devCache']> = { key: cacheKey, dirs: cacheDirs, files: {} };
   let keep: NonNullable<HostInstall['devCache']>['keep'];
-  // Not for an app on Turbopack (usesNextTurbopackWasi): the seed is a webpack cache, and its run
+  // Not for an app on Turbopack (nextTurbopack): the seed is a webpack cache, and its run
   // would compete with the app for the CPU.
-  if (project.framework === 'next' && !usesNextTurbopackWasi(project.packageJson)) {
+  if (project.framework === 'next' && !turbopack) {
     const seed = await nextSeedCache(info.resolved, nextRouter(project), options, log);
     if (seed && options?.seed) {
       // The seed run keeps its webpack cache under the shared key.
@@ -392,8 +395,11 @@ async function hostInstall(project: Project, log: (line: string) => void, option
     devCache = { ...devCache, files: await readDevCache(cacheKey, cacheDirs) };
   }
   if (devCache.key === cacheKey) devCache.token = write(cacheKey, cacheDirs);
-  // Turbopack writes its cache once it is idle for a moment: the run waits for a committed one.
-  if (turbopackCache) devCache.waitFor = TURBOPACK_CACHE_WAIT;
+  // Turbopack writes its cache once it is idle for a moment (2 s), or as it stops: the run waits for a
+  // committed one. A run without a cache of its own stops it (devCache.stop), which stores it at once;
+  // one that started from its cache does not: stopping stores a new snapshot each time (and it is
+  // sent again), where the run's idle moments store what it compiled anew.
+  if (turbopackCache) devCache = { ...devCache, waitFor: TURBOPACK_CACHE_WAIT, ...(own.count ? {} : { stop: true }) };
   if (keep) devCache.keep = keep;
   grantReads(key, options?.sandbox);
   // The program's entry, from which a never-run install's prefetch starts (see preloadUrl).
@@ -470,3 +476,16 @@ export const node: AdapterDescriptor = {
     warmCompiler();
   },
 };
+
+/** The installed version of the Turbopack build an install runs (the app's own first, as Next.js resolves it), or null. */
+async function turbopackBuildVersion(dir: string): Promise<string | null> {
+  for (const at of [`node_modules/${NEXT_TURBOPACK_WASI}`, `node_modules/next/node_modules/${NEXT_TURBOPACK_WASI}`]) {
+    try {
+      const { version } = parsePackageJson<{ version?: unknown }>(await readFile(join(dir, at, 'package.json'), 'utf8'));
+      if (typeof version === 'string') return version;
+    } catch {
+      // not there
+    }
+  }
+  return null;
+}

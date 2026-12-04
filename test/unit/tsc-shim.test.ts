@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { TSC_SHIM, WASM_BUILDS } from '../../src/adapters/node/install-rules.ts';
+import { TSC_SHIM, WASM_BUILDS, wasmBuildVersion } from '../../src/adapters/node/install-rules.ts';
 import { tempDir } from './temp-dir.ts';
 
 function project(files: Record<string, string>): string {
@@ -30,7 +30,7 @@ const showConfig = (dir: string, cwd: string, ...args: string[]) =>
 test('TypeScript 7 is swapped for tsrs, pinned', () => {
   const build = WASM_BUILDS.find((b) => b.name === 'typescript');
   assert.equal(build?.wasm, '@tsrs/wasm');
-  assert.match(build?.wasmVersion ?? '', /^\d+\.\d+\.\d+-ts7\./);
+  assert.match(String(build?.wasmVersion ?? ''), /^\d+\.\d+\.\d+-ts7\./);
   assert.ok(build?.applies('7.0.2'));
   assert.ok(!build?.applies('6.0.3'), 'TypeScript 6 has its JavaScript compiler');
 });
@@ -114,4 +114,17 @@ test('--showConfig exits once it has printed, as tsc does, whatever else the eve
   // stayed idle for a while (next dev waits for this one as it starts).
   const out = execFileSync(process.execPath, ['--import', 'data:text/javascript,setInterval(() => {}, 1000)', join(dir, 'node_modules/typescript/lib/tsc.js'), '--showConfig'], { cwd: dir, encoding: 'utf8', timeout: 10_000 });
   assert.deepEqual(JSON.parse(out).compilerOptions, { strict: true });
+});
+
+test("Next.js 16 gets Turbopack's WebAssembly build for its version, where one is published", async () => {
+  const semver = (await import('semver')).default;
+  const build = WASM_BUILDS.find((b) => b.name === 'next')!;
+  assert.ok(build.optional, 'a next with no build installs as before');
+  assert.ok(!build.file && !build.shim, 'Next.js finds it by name: nothing of next is replaced');
+  assert.ok(build.applies('16.5.0') && build.applies('17.0.1'));
+  assert.ok(!build.applies('15.5.4') && !build.applies('16.6.0-canary.3'));
+  const range = wasmBuildVersion(build, '16.5.0');
+  // The newest build for that next, and none for another.
+  assert.equal(semver.maxSatisfying(['16.5.0-sandburg.1', '16.5.0-sandburg.3', '16.5.0-sandburg.10', '16.5.1-sandburg.1', '16.5.0'], range), '16.5.0-sandburg.10');
+  assert.equal(semver.maxSatisfying(['16.4.2-sandburg.1', '16.5.1-sandburg.1'], range), null);
 });

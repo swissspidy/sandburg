@@ -96,7 +96,7 @@ function nextSeedKey(versions: Record<string, string>, router: NextRouter): stri
 function nextSeedProject(versions: Record<string, string>, router: NextRouter): Project {
   const counter = `import { useState } from 'react';\nexport default function Counter() {\n  const [n, setN] = useState(0);\n  return <button onClick={() => setN(n + 1)}>Count {n}</button>;\n}\n`;
   const files: Record<string, string> = {
-    'package.json': JSON.stringify({ name: 'sandburg-next-seed', private: true, scripts: { dev: 'next dev' }, dependencies: versions }, null, 2),
+    'package.json': JSON.stringify({ name: 'sandburg-next-seed', private: true, scripts: { dev: 'next dev --webpack' }, dependencies: versions }, null, 2),
     ...(router === 'app'
       ? {
           'app/layout.js': `export const metadata = { title: 'Seed' };\nexport default function RootLayout({ children }) {\n  return (<html lang="en"><body>{children}</body></html>);\n}\n`,

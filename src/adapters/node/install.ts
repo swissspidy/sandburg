@@ -23,7 +23,7 @@ import { contextAwaits, mayRewrite } from '../../node-runtime/await-context.ts';
 import type { Project } from '../../types.ts';
 import { parsePackageJson } from '../../framework.ts';
 import { deferImports } from './deferred-imports.ts';
-import { emnapiOverrides, emnapiToAlign, NEXT_SWC_WASM, SOURCE_PATCHES, WASM_BUILDS, wasiBindings, wasiPlacements } from './install-rules.ts';
+import { emnapiOverrides, emnapiToAlign, NEXT_SWC_WASM, SOURCE_PATCHES, WASM_BUILDS, wasiBindings, wasiPlacements, wasmBuildVersion } from './install-rules.ts';
 import { Resolver } from './resolver.ts';
 import { installFromLockfile, installedPackages, linkTree, npmConfig, sweepStore, unpackAhead, unpackHint, type InstalledPackage } from './package-store.ts';
 import { assertRegistryLockfile, assertRegistryManifest, registryOrigins } from './spec-guard.ts';
@@ -42,7 +42,7 @@ const INSTALL_FLAGS = ['--ignore-scripts', '--no-audit', '--no-fund', '--omit=op
 /** Bump when the transform changes, so cached transforms are rebuilt. */
 export const TRANSFORM_VERSION = 34;
 /** Bump when what an install contains changes (e.g. WebAssembly bindings added), so installs are redone. */
-export const LAYOUT_VERSION = 19;
+export const LAYOUT_VERSION = 20;
 
 export interface InstallInfo {
   key: string;
@@ -203,7 +203,9 @@ export class Installer {
       unpackHint(integrity, this.store);
       for (const [binding, range] of Object.entries(wasiBindings(optionalDependencies).candidates)) void npmViewVersion(`${binding}@${range}`, this.resolver);
       const build = WASM_BUILDS.find((b) => b.name === name && b.applies(version));
-      if (build) wasmBuild(this.sides, build, version, () => {}).catch(() => {});
+      // An optional build may not exist: asked about only (wasmBuildsFor installs it if it does).
+      if (build?.optional) void npmViewVersion(`${build.wasm}@${wasmBuildVersion(build, version)}`, this.resolver);
+      else if (build) wasmBuild(this.sides, build, version, () => {}).catch(() => {});
     };
     void this.sweep();
   }
@@ -843,7 +845,8 @@ export function sideInstall(sides: Sides, manifest: object, flags: string[], log
         // As an install: npm resolves (in the resolver's worker, beside others: these are small), the
         // store unpacks; npm installs what the store does not handle.
         const force = flags.includes('--force');
-        if (installsOffline() || !(await sides.resolver.resolve(tmp, log, { force, small: true }))) await runNpm(['install', '--package-lock-only', ...flags], tmp, log);
+        const legacyPeerDeps = flags.includes('--legacy-peer-deps');
+        if (installsOffline() || !(await sides.resolver.resolve(tmp, log, { force, legacyPeerDeps, small: true }))) await runNpm(['install', '--package-lock-only', ...flags], tmp, log);
         // Registry packages only, as an install's tree (doInstall): a binding's own dependencies are
         // nobody's choice, and a git or directory one would run its prepare script on the host.
         const resolvedLock = await readFile(join(tmp, 'package-lock.json'), 'utf8').catch(() => null);
@@ -933,27 +936,45 @@ function existsSyncSafe(path: string): boolean {
   }
 }
 
-/** The side install of a package's WebAssembly build (one per build and version: see sideInstall). */
+/**
+ * The side install of a package's WebAssembly build (one per build and version: see sideInstall).
+ * Without its peers: the build goes inside the package it replaces, whose install has them. With them,
+ * @swissspidy/next-turbopack-wasi's side install was all of Next.js, React and sharp (its optional
+ * builds sent it to npm's CLI): ~11 s of a cold Next.js install.
+ */
 function wasmBuild(sides: Sides, build: (typeof WASM_BUILDS)[number], version: string, log: (line: string) => void): Promise<string> {
-  const dependencies = { [build.wasm]: build.wasmVersion ?? version };
-  return sideInstall(sides, { name: 'sandburg-wasm-build', private: true, dependencies }, ['--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], log);
+  const dependencies = { [build.wasm]: wasmBuildVersion(build, version) };
+  return sideInstall(sides, { name: 'sandburg-wasm-build', private: true, dependencies }, ['--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--no-fund', '--loglevel=error'], log);
 }
 
 async function wasmBuildsFor(dir: string, sideRoot: Sides, packages: InstalledPackage[], log: (line: string) => void): Promise<() => Promise<void>> {
   const at = new Set(packages.map((p) => p.location));
-  const found: { dir: string; version: string; build: (typeof WASM_BUILDS)[number]; side: Promise<string> | null }[] = [];
-  const sides = new Map<string, Promise<string>>();
+  const found: { dir: string; version: string; build: (typeof WASM_BUILDS)[number]; side: Promise<string | null> | null }[] = [];
+  const sides = new Map<string, Promise<string | null>>();
   for (const { location, version } of packages) {
     // Packages up to four node_modules deep.
     if (location.split('node_modules/').length > 6) continue;
     const build = WASM_BUILDS.find((b) => location === `node_modules/${b.name}` || location.endsWith(`/node_modules/${b.name}`));
     if (!build || !build.applies(version)) continue;
-    let side: Promise<string> | null = null;
+    let side: Promise<string | null> | null = null;
+    // An optional build the project installs itself (at the top) is the one it runs.
+    if (build.optional && at.has(`node_modules/${build.wasm}`)) continue;
     if (!at.has(`${location}/node_modules/${build.wasm}`)) {
-      const spec = `${build.wasm}@${build.wasmVersion ?? version}`;
+      const spec = `${build.wasm}@${wasmBuildVersion(build, version)}`;
+      // One the registry does not have (or cannot be asked about, offline): the package stays as it is.
+      if (build.optional && !(await npmViewVersion(spec, sideRoot.resolver))) continue;
       side = sides.get(spec) ?? null;
       if (!side) {
         side = wasmBuild(sideRoot, build, version, log);
+        // An optional build that fails to install (the registry named it, but its tarball cannot be
+        // fetched: offline with only its metadata cached) leaves the package as it is, as one the
+        // registry does not have.
+        if (build.optional) {
+          side = side.catch((e: unknown) => {
+            log(`${build.name} ${version}: ${build.wasm} could not be installed (${e instanceof Error ? e.message.split('\n')[0] : String(e)}); left as it is`);
+            return null;
+          });
+        }
         sides.set(spec, side);
       }
     }
@@ -962,10 +983,12 @@ async function wasmBuildsFor(dir: string, sideRoot: Sides, packages: InstalledPa
   await Promise.all(sides.values());
   return async () => {
     for (const { dir: pkgDir, version, build, side } of found) {
-      if (!existsSyncSafe(join(pkgDir, build.file))) continue;
+      if (build.file && !existsSyncSafe(join(pkgDir, build.file))) continue;
       const target = join(pkgDir, 'node_modules', build.wasm);
-      if (side && !existsSyncSafe(join(target, 'package.json'))) {
-        const sideNm = join(await side, 'node_modules');
+      const sideDir = side && (await side);
+      if (side && !sideDir) continue;
+      if (sideDir && !existsSyncSafe(join(target, 'package.json'))) {
+        const sideNm = join(sideDir, 'node_modules');
         await place(join(sideNm, build.wasm), target);
         // Its own dependencies (lightningcss-wasm's napi-wasm) go inside it.
         for (const entry of await readdir(sideNm, { withFileTypes: true })) {
@@ -974,7 +997,7 @@ async function wasmBuildsFor(dir: string, sideRoot: Sides, packages: InstalledPa
           for (const dep of names) if (dep !== build.wasm) await place(join(sideNm, dep), join(target, 'node_modules', dep));
         }
       }
-      await replaceFile(join(pkgDir, build.file), build.shim);
+      if (build.file && build.shim) await replaceFile(join(pkgDir, build.file), build.shim);
       for (const [file, shim] of Object.entries(build.also ?? {})) await replaceFile(join(pkgDir, file), shim);
       log(`${build.name} ${version}: using ${build.wasm}`);
     }

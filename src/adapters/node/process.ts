@@ -190,6 +190,8 @@ export class NodeProcess {
   readonly failedCommands: { command: string; code: number; stderr: string }[] = [];
   failure: Error | null = null;
   exitCode: number | null = null;
+  /** Called with true once the program exits, false when it has no listener for stop()'s signal. */
+  private exitWaiters: ((exited: boolean) => void)[] = [];
   private worker: Worker;
   private terminated = false;
   private crashes = new BroadcastChannel('sandburg-wasm-thread-crash');
@@ -576,6 +578,29 @@ export class NodeProcess {
     });
   }
 
+  /**
+   * Sends the program a signal, as a terminal's Ctrl-C would, and waits for it to exit (at most
+   * `timeoutMs`): whether it did (not when it has no listener for the signal). Sandburg's next dev
+   * persists Turbopack's cache as SIGTERM stops it. Its runtime keeps running (readCache answers),
+   * until terminate().
+   */
+  stop(signal: 'SIGTERM' | 'SIGINT', timeoutMs: number): Promise<boolean> {
+    if (this.exitCode !== null) return Promise.resolve(true);
+    if (this.terminated || this.failure) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const done = (exited: boolean) => {
+        clearTimeout(timer);
+        resolve(exited);
+      };
+      const timer = setTimeout(() => {
+        this.exitWaiters = this.exitWaiters.filter((w) => w !== done);
+        resolve(false);
+      }, timeoutMs);
+      this.exitWaiters.push(done);
+      this.send({ type: 'signal', name: signal });
+    });
+  }
+
   /** Stops the runtime: requests still waiting, and any sent after, are answered with an error. */
   terminate(): void {
     this.terminated = true;
@@ -667,7 +692,15 @@ export class NodeProcess {
         // Not every request is gone with it: servers of child processes it started keep answering
         // (the runtime answers those of its own servers with an error).
         this.exitCode = m.code;
+        for (const w of this.exitWaiters.splice(0)) w(true);
         if (!this.ports.length) this.fail(new AdapterError('APP', `${this.label} exited with code ${m.code} before it started listening`));
+        break;
+      case 'signal-listeners':
+        // Only a parent runtime's kill() reads them: stop() sends its signal either way.
+        break;
+      case 'signalled':
+        // No listener for stop()'s signal: nothing stops (the runtime is terminated after).
+        for (const w of this.exitWaiters.splice(0)) w(false);
         break;
       case 'response-start':
       case 'response-full': {

@@ -6,7 +6,7 @@
  * and the index of package binaries. The result is the files of node_modules, in memory.
  */
 import semver from 'semver';
-import { emnapiOverrides, emnapiToAlign, NEXT_SWC_WASM, SOURCE_PATCHES, WASM_BUILDS, wasiBindings, wasiPlacements } from '../install-rules.ts';
+import { emnapiOverrides, emnapiToAlign, NEXT_SWC_WASM, SOURCE_PATCHES, WASM_BUILDS, wasiBindings, wasiPlacements, wasmBuildVersion } from '../install-rules.ts';
 import type { Registry } from './registry.ts';
 import { resolveTree, type Placed, type RootPackage } from './resolve.ts';
 
@@ -106,8 +106,11 @@ export async function installInBrowser(parts: BrowserInstallPart[], registry: Re
     for (const p of [...placed]) {
       const build = WASM_BUILDS.find((b) => b.name === p.name && b.applies(p.version));
       if (!build) continue;
+      // Not an optional one (Turbopack's, 146 MB): an install in the page runs Next.js on webpack, as
+      // before, unless the project lists Turbopack's build itself.
+      if (build.optional) continue;
       swaps.push({ p, build });
-      placed.push(...(await isolated(registry, build.wasm, build.wasmVersion ?? p.version, `${p.path}/node_modules/${build.wasm}`)));
+      placed.push(...(await isolated(registry, build.wasm, wasmBuildVersion(build, p.version), `${p.path}/node_modules/${build.wasm}`)));
     }
 
     await mapLimit(placed, CONCURRENCY, async (p) => {
@@ -117,9 +120,11 @@ export async function installInBrowser(parts: BrowserInstallPart[], registry: Re
 
     const encoder = new TextEncoder();
     for (const { p, build } of swaps) {
-      const main = `${prefix}${p.path}/${build.file}`;
-      if (!files.has(main)) continue;
-      files.set(main, encoder.encode(build.shim));
+      if (build.file && build.shim) {
+        const main = `${prefix}${p.path}/${build.file}`;
+        if (!files.has(main)) continue;
+        files.set(main, encoder.encode(build.shim));
+      }
       for (const [file, shim] of Object.entries(build.also ?? {})) files.set(`${prefix}${p.path}/${file}`, encoder.encode(shim));
       log(`${build.name} ${p.version}: using ${build.wasm}`);
     }
