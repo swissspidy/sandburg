@@ -306,24 +306,26 @@ const bundled = require('bundled');
   // What Turbopack's loader asks first (SOURCE_PATCHES).
   const compiled = globalThis[Symbol.for('sandburg.compiledWasm')];
   const sections = (m) => new TextDecoder().decode(WebAssembly.Module.customSections(m, 'x')[0]).slice(0, 1);
-  const a = compiled('/app/node_modules/big/../big/big.wasm');
-  // Not compiled on the side, not a path, not absolute: read as usual.
-  const none = [compiled('/app/node_modules/big/other.wasm'), compiled(42), compiled('node_modules/big/big.wasm')];
+  // Not compiled on the side, not a path, not absolute, not normal: read as usual.
+  const none = [compiled('/app/node_modules/big/other.wasm'), compiled(42), compiled('node_modules/big/big.wasm'), compiled('/app/node_modules/big/../big/big.wasm')];
+  const a = compiled('/app/node_modules/big/big.wasm');
   // A binary the program wrote is not the installed one.
   fs.writeFileSync('/app/node_modules/big/same.wasm', fs.readFileSync('/app/node_modules/big/other.wasm'));
   const written = compiled('/app/node_modules/big/same.wasm');
-  // The binary not read for it is still read as it is installed.
-  const read = fs.readFileSync('/app/node_modules/big/big.wasm', 'latin1');
-  console.log(a instanceof WebAssembly.Module && sections(a), none.every((m) => m === undefined), written, sections(new WebAssembly.Module(fs.readFileSync('/app/node_modules/big/same.wasm'))), read.length, bundled);
+  // big.wasm is not read here: the hook alone reports it read.
+  console.log(a instanceof WebAssembly.Module && sections(a), none.every((m) => m === undefined), written, sections(new WebAssembly.Module(fs.readFileSync('/app/node_modules/big/same.wasm'))), bundled);
   setTimeout(() => {}, 2000);
 })();`,
   };
   // Reported as read all the same: the next run's preload bundle names it, for the page to compile it.
+  const printed = 'p true undefined q from the bundle\n';
   const reported = ({ asked }: { asked: string[] }) => asked.some((a) => a.includes('/read?') && a.includes(encodeURIComponent('f/node_modules/big/big.wasm')));
-  const out = await h.runInstalled(main, big, '/app/main.js', { prefetch: true, prepare: 300, until: reported });
+  const out = await h.runInstalled(main, big, '/app/main.js', { prefetch: true, prepare: 300, until: (state) => state.stdout === printed && reported(state) });
   assert.equal(out.fatal, null);
-  assert.equal(out.stdout, 'p true undefined q 110 from the bundle\n');
+  assert.equal(out.stdout, printed);
   assert.ok(reported(h));
+  // Nothing downloaded big.wasm again for a read.
+  assert.deepEqual(h.asked.filter((a) => a.includes('big.wasm') && !a.includes('/read?') && !a.includes('?side=1')), []);
 });
 
 for (const delay of [300, 1000]) {
