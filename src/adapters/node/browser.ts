@@ -411,7 +411,7 @@ export function createAdapter(): RuntimeAdapter {
         return target ? { proc: p, port: target } : null;
       });
       // A cache restored from an earlier run is stored again only if the run changed it (see dispose).
-      p.run(main, argv, devCache?.digests && !devCache.waitFor ? devCache.dirs : undefined);
+      p.run(main, argv, devCache?.digests ? devCache.dirs : undefined);
       // A dev script may start several servers (an API and the page's dev server): the page's is the app.
       // One program's server is the app, but for a WebSocket-only one (Vite's HMR server in middleware
       // mode), or while another of its processes is still starting (a launcher's page server, #193).
@@ -457,7 +457,15 @@ export function createAdapter(): RuntimeAdapter {
         let cache: CacheSnapshot | null;
         /** Whether the cache is complete: for one that waits (waitFor), its tree settled (every file there, none mid-write, unchanged since the last look). */
         let complete = false;
-        if (waitFor) {
+        // One the run started from (Turbopack's, warm) that it left as it was: nothing to wait for or
+        // store. Its settling took a look, 250 ms and another, then a read of its bytes (36 MB on the
+        // fixture app) to compare with the digests.
+        const unchanged = waitFor && digests && !devCache.stop
+          ? await Promise.race([p.readCache(dirs, { bytes: false, ifChanged: true }).then((c) => c === null), new Promise<false>((r) => setTimeout(() => r(false), 5000))])
+          : false;
+        if (unchanged) {
+          cache = null;
+        } else if (waitFor) {
           // Until the files are there and the tree stops changing (webpack stores its cache after an idle moment),
           // then its bytes, read again until they are of a settled tree: at most 40 s (see settledCache).
           // One that stores its cache as it stops is stopped first (see stop): once it exited, the cache
