@@ -42,6 +42,9 @@ export const nextCachePacks = (dirs: string[]) => [`${dirs[0]}/webpack/client-de
 export const TURBOPACK_CACHE_DIR = '.next/dev/cache/turbopack';
 export const TURBOPACK_CACHE_WAIT = ['*/CURRENT', '*.sst'];
 
+/** The builds of @swissspidy/next-turbopack-wasi whose persistent cache is off (each thread had its own file descriptors). */
+export const TURBOPACK_UNCACHED = ['16.5.0-sandburg.1'];
+
 /**
  * The key of the webpack cache an app keeps of its own (when the seed is for another cache version):
  * derived from the app's own dev-cache key (its install and files), so that only its own runs read it,
