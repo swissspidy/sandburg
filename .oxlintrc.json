@@ -230,6 +230,7 @@
         "src/adapters/node/sw.js",
         "src/adapters/node/ws-shim.js",
         "scripts/**",
+        "docs/research/**",
         "test/**",
         "pages/**",
         "evals/**",
