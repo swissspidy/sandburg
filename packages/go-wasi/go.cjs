@@ -4,8 +4,8 @@
  * `go` for WebAssembly: Go's own cmd/go, built for wasip1, runs `go env`, `go list`, `go mod`,
  * `go version` and the rest under Node.js's WASI. It cannot start processes, which `go build` needs for
  * the compiler and the linker, so this runs `go build` itself: `go list -deps` gives the packages, each
- * one not in the standard library is compiled (bin/compile.wasm), and the program is linked
- * (bin/link.wasm) against the standard library's packages, compiled ahead for wasip1/wasm. A build is
+ * one not in the standard library is compiled (goroot/pkg/tool/wasip1_wasm/compile.wasm), and the
+ * program is linked (link.wasm, beside it) against the standard library's packages, compiled ahead for wasip1/wasm. A build is
  * always for wasip1/wasm, without cgo or assembly in the program's own packages.
  */
 const fs = require('node:fs');
@@ -34,11 +34,11 @@ function toolEnv(extra = {}) {
 }
 
 const modules = new Map();
-/** A tool's compiled module (bin/<name>.wasm.gz), once per process. */
+/** A tool's compiled module (bin/go.wasm.gz, goroot/pkg/tool/wasip1_wasm/<name>.wasm.gz), once per process. */
 function tool(name) {
   let module = modules.get(name);
   if (!module) {
-    module = new WebAssembly.Module(zlib.gunzipSync(fs.readFileSync(path.join(ROOT, 'bin', `${name}.wasm.gz`))));
+    module = new WebAssembly.Module(zlib.gunzipSync(fs.readFileSync(path.join(ROOT, ...(name === 'go' ? ['bin'] : ['goroot', 'pkg', 'tool', 'wasip1_wasm']), `${name}.wasm.gz`))));
     modules.set(name, module);
   }
   return module;

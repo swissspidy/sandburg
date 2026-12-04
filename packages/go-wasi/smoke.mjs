@@ -4,7 +4,7 @@
 // under Node.js's WASI.
 // Usage: node smoke.mjs <package directory or tarball>
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
@@ -52,6 +52,8 @@ try {
   const env = JSON.parse(go(['env', '-json', 'GOROOT', 'GOVERSION', 'GOHOSTOS', 'GOHOSTARCH', 'GOEXE']));
   assert.equal(env.GOHOSTOS, 'wasip1');
   assert.equal(env.GOHOSTARCH, 'wasm');
+  // What Turbopack fingerprints the toolchain by: GOROOT's src, pkg/include and pkg/tool.
+  for (const dir of ['src', 'pkg/include', 'pkg/tool/wasip1_wasm']) assert.ok(existsSync(join(env.GOROOT, dir)), `GOROOT/${dir}`);
   assert.equal(JSON.parse(go(['mod', 'edit', '-json'])).Module.Path, 'example.com/smoke');
 
   // An overlay, as Turbopack gives one: a file that is only in the overlay.

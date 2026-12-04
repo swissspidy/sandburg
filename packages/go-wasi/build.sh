@@ -23,12 +23,16 @@ export GOTOOLCHAIN=local GOFLAGS= CGO_ENABLED=0 GOENV=off GOWORK=off
 cp -R "$goroot" "$work/goroot"
 chmod -R u+w "$work/goroot"
 cp "$here/filelock_other.go" "$work/goroot/src/cmd/go/internal/lockedfile/internal/filelock/filelock_other.go"
-mkdir -p "$out/bin"
+# go in bin/, the compiler and the linker where Go keeps its tools (GOROOT/pkg/tool/<os>_<arch>), which
+# is also what Turbopack fingerprints the toolchain by, with GOROOT/src and GOROOT/pkg/include.
+mkdir -p "$out/bin" "$out/goroot/pkg/tool/wasip1_wasm" "$out/goroot/pkg/include"
 for tool in go compile link; do
-  path=cmd/$tool
-  (cd "$work/goroot/src" && GOROOT="$work/goroot" GOOS=wasip1 GOARCH=wasm "$work/goroot/bin/go" build -trimpath -ldflags=-s -o "$work/$tool.wasm" "./$path")
-  gzip -9 -c "$work/$tool.wasm" > "$out/bin/$tool.wasm.gz"
+  (cd "$work/goroot/src" && GOROOT="$work/goroot" GOOS=wasip1 GOARCH=wasm "$work/goroot/bin/go" build -trimpath -ldflags=-s -o "$work/$tool.wasm" "./cmd/$tool")
+  if [ "$tool" = go ]; then dest="$out/bin"; else dest="$out/goroot/pkg/tool/wasip1_wasm"; fi
+  gzip -9 -c "$work/$tool.wasm" > "$dest/$tool.wasm.gz"
 done
+# No cgo: no C headers. A file, so that the directory is in the package (npm leaves out empty ones).
+echo 'go-wasi builds without cgo: no C headers.' > "$out/goroot/pkg/include/README"
 
 # GOROOT as cmd/go reads it: the standard library's sources (no commands, tests or test data), go.env
 # and VERSION.
