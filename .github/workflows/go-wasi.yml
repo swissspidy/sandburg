@@ -1,0 +1,135 @@
+# Builds @swissspidy/go-wasi (packages/go-wasi): Go's toolchain for wasip1 and a go command that runs it
+# under Node.js's WASI, for one Go release (GO_VERSION below). It tests the package under Node.js
+# (smoke.mjs: go env, list and mod, and go build, whose programs it runs).
+#
+# - On a pull request that changes the package or this workflow: build and test.
+# - On a push to main that changes what goes into the package (the driver, the build scripts, the Go
+#   release): the same, then stage it on npm, as the next build of that release. Its README, its smoke
+#   test or this workflow alone do not make a new build.
+# - workflow_dispatch: build and test. With publish, then stage the package on npm (npm's trusted
+#   publishing, as next-turbopack-wasi.yml stages its package). The package's trusted publisher names
+#   this workflow and the npm-go-wasi environment. A staged version goes public once a maintainer
+#   approves it on npmjs.com: staging never publishes on its own.
+#
+# Versions are <go>-sandburg.<n>, after the newest published build of that release (a build staged and
+# not approved yet is not counted, so approve or reject one before the next is staged).
+name: Go WASI
+
+on:
+  pull_request:
+    paths: ["packages/go-wasi/**", ".github/workflows/go-wasi.yml"]
+  push:
+    branches: [main]
+    paths:
+      - "packages/go-wasi/go.cjs"
+      - "packages/go-wasi/build.sh"
+      - "packages/go-wasi/filelock_other.go"
+      - "packages/go-wasi/package-json.mjs"
+      - "packages/go-wasi/go-version"
+  workflow_dispatch:
+    inputs:
+      package-version:
+        description: The package's version (default <go>-sandburg.<n>, after the newest published build of that release)
+        required: false
+      publish:
+        description: Stage the package on npm after it passes
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: go-wasi-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      PACKAGE_VERSION: ${{ inputs.package-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # The Go release the package is: packages/go-wasi/go-version.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/go-wasi/go-version
+          cache: false
+      - name: Build
+        run: |
+          go="$(go env GOVERSION)"
+          go="${go#go}"
+          [ "$go" = "$(cat packages/go-wasi/go-version)" ] || { echo "::error::go is $go, not $(cat packages/go-wasi/go-version)"; exit 1; }
+          if [ -z "$PACKAGE_VERSION" ]; then
+            # Only a package that is not on npm at all has no builds: any other failed lookup stops here.
+            if ! published="$(npm view @swissspidy/go-wasi versions --json 2>"$RUNNER_TEMP/npm-view.err")"; then
+              if printf '%s' "$published" | grep -q E404 || grep -q E404 "$RUNNER_TEMP/npm-view.err"; then published='[]'; else
+                echo "::error::could not list the published builds: $(cat "$RUNNER_TEMP/npm-view.err")"; exit 1
+              fi
+            fi
+            n="$(printf '%s' "$published" | node -e '
+              const v = JSON.parse(require("fs").readFileSync(0, "utf8") || "[]");
+              const prefix = `${process.argv[1]}-sandburg.`;
+              const ns = [v].flat().filter((s) => s.startsWith(prefix)).map((s) => Number(s.slice(prefix.length))).filter(Number.isInteger);
+              console.log(Math.max(0, ...ns) + 1);' "$go")"
+            PACKAGE_VERSION="$go-sandburg.$n"
+          fi
+          build="${PACKAGE_VERSION#"$go"-sandburg.}"
+          if [ "$build" = "$PACKAGE_VERSION" ] || ! [[ "$build" =~ ^[0-9]+$ ]]; then
+            echo "::error::package version $PACKAGE_VERSION is not $go-sandburg.<n>"; exit 1
+          fi
+          export PACKAGE_VERSION
+          packages/go-wasi/build.sh "$RUNNER_TEMP/package"
+          mkdir "$RUNNER_TEMP/dist"
+          npm pack "$RUNNER_TEMP/package" --pack-destination "$RUNNER_TEMP/dist"
+      # Before the test, so that a package that fails it can be looked at.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-wasi
+          path: ${{ runner.temp }}/dist/*.tgz
+          if-no-files-found: error
+          retention-days: 14
+      # Without the Go that built it: the package's go is the one on PATH (node_modules/.bin).
+      - name: Test
+        run: |
+          rm -rf "$(go env GOROOT)/bin/go"
+          node packages/go-wasi/smoke.mjs "$RUNNER_TEMP"/dist/*.tgz
+
+  publish:
+    name: Stage on npm
+    needs: build
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-go-wasi
+    permissions:
+      id-token: write # npm trusted publishing and provenance
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: go-wasi
+          path: release
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # A tarball (./: npm would read release/x as a GitHub repository): no install, no lifecycle
+      # scripts. Every version is a prerelease (<go>-sandburg.<n>), which npm publishes only with a
+      # tag; a scoped package is private unless published with --access public.
+      - name: Stage
+        run: |
+          npm stage publish ./release/*.tgz --access public --tag latest > stage.log
+          cat stage.log
+          stage_id="$(sed -n 's/.*(staged with id \(.*\))$/\1/p' stage.log)"
+          spec="$(tar -xOzf ./release/*.tgz package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0)); p.name + "@" + p.version')"
+          echo "Staged $spec with dist-tag latest: approve it under Staged Packages on npmjs.com, or with \`npm stage approve ${stage_id:-<stage-id>}\`." >> "$GITHUB_STEP_SUMMARY"

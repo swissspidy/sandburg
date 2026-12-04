@@ -124,7 +124,8 @@
         "scripts/**",
         "test/**",
         "integrations/harbor/fence.mjs",
-        "packages/next-turbopack-wasi/smoke.mjs"
+        "packages/next-turbopack-wasi/smoke.mjs",
+        "packages/go-wasi/smoke.mjs"
       ],
       "rules": {
         "eslint/no-restricted-imports": [
