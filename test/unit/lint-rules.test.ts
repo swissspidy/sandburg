@@ -90,3 +90,48 @@ tester.run('no-write-in-place', rule('no-write-in-place'), {
     { code: `import { rm, writeFile } from 'node:fs/promises'; export async function f(path: string) { if (Math.random()) { await rm(path); } await writeFile(path, ''); }`, errors: 1 },
   ],
 });
+
+tester.run('test-no-fixed-wait', rule('test-no-fixed-wait'), {
+  valid: [
+    // A poll, bounded by its loop.
+    `for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 10));`,
+    `import { setTimeout as sleep } from 'node:timers/promises'; while (!done()) await sleep(25);`,
+    // A yield to the event loop.
+    `await new Promise((r) => setTimeout(r, 0)); await new Promise((r) => setTimeout(r, 1));`,
+    // A backstop raced against the thing itself.
+    `await Promise.race([close(), new Promise((r) => setTimeout(r, 2000))]);`,
+  ],
+  invalid: [
+    { code: `await new Promise((r) => setTimeout(r, 300));`, errors: [{ message: /A fixed wait of 300 ms/ }] },
+    { code: `import { setTimeout as sleep } from 'node:timers/promises'; await sleep(50);`, errors: 1 },
+    { code: `test('x', async () => { await new Promise((resolve) => setTimeout(resolve, 1_500)); });`, errors: 1 },
+  ],
+});
+
+tester.run('test-no-skip', rule('test-no-skip'), {
+  valid: [`test('x', { skip: process.platform !== 'linux' }, () => {});`, `test('x', { skip: !process.env.CI && 'not in CI' }, () => {});`, `test('x', () => {});`],
+  invalid: [
+    { code: `test.skip('x', () => {});`, errors: [{ message: /test\.skip\(\): a test is never skipped/ }] },
+    { code: `it.only('x', () => {});`, errors: 1 },
+    { code: `test('x', { skip: true }, () => {});`, errors: 1 },
+    { code: `test('x', { todo: 'later' }, () => {});`, errors: 1 },
+  ],
+});
+
+tester.run('test-temp-dir', rule('test-temp-dir'), {
+  valid: [`import { tempDir } from './temp-dir.ts'; const dir = tempDir('x-');`],
+  invalid: [
+    { code: `import { mkdtemp } from 'node:fs/promises'; import { tmpdir } from 'node:os';`, errors: 2 },
+    { code: `const { mkdtempSync } = await import('node:fs');`, errors: 1 },
+    { code: `import os from 'node:os'; const d = os.tmpdir();`, errors: 1 },
+  ],
+});
+
+tester.run('test-loopback-listen', rule('test-loopback-listen'), {
+  valid: [`server.listen(0, '127.0.0.1');`, `await host.listen();`, `reference.listen('127.0.0.1', 4000);`],
+  invalid: [
+    { code: `server.listen(3000);`, errors: [{ message: /listen\(0, '127\.0\.0\.1'\)/ }] },
+    { code: `server.listen(0);`, errors: 1 },
+    { code: `server.listen(0, '0.0.0.0');`, errors: 1 },
+  ],
+});

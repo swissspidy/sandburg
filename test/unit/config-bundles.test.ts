@@ -87,6 +87,7 @@ test('a bundle is not kept when a file it was made from is written while it is m
   const bundle = async () => {
     made++;
     // The app writes the file between the bundler's read and the end of the bundle.
+    // oxlint-disable-next-line sandburg/test-no-fixed-wait -- a stub bundler that is slow on purpose, so the app writes during the bundle
     await new Promise((r) => setTimeout(r, 2));
     vfs.write('/app/config/shared.ts', enc(`export default { base: "/${made}/" };`));
     return { code: 'export default { base: "/" };', dependencies: ['config/shared.ts', 'vite.config.ts'] };

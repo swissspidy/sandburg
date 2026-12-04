@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { splitModule } from '../../scripts/split-module.ts';
+import { tempDir } from './temp-dir.ts';
 
 test('split-module moves declarations as they are, with the imports and exports both modules need', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'sandburg-split-'));
+  const dir = tempDir('sandburg-split-');
   try {
     const from = join(dir, 'main.ts');
     const to = join(dir, 'part.ts');

@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
 import { RunState } from '../../src/orchestrator/run-state.ts';
 import { TEXT_MAX, capText } from '../../src/orchestrator/limits.ts';
 import { projectFromFiles } from '../../src/project.ts';
+import { tempDir } from './temp-dir.ts';
 
 const BIG = 50 * 1024 * 1024;
 
@@ -19,7 +19,7 @@ test('capText keeps the first characters and says how many more there were', () 
 });
 
 test('an app that throws, logs and fails a check with 50 MB strings leaves a small result.json', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'sandburg-limits-'));
+  const dir = tempDir('sandburg-limits-');
   try {
     const huge = 'x'.repeat(BIG);
     const run = new RunState('run-1', projectFromFiles({ 'index.html': '<p>hi</p>' }, { name: 'p', path: '/p' }), { name: 'node', version: '1' }, false, 'chromium', true);
@@ -55,7 +55,7 @@ test('an app that throws, logs and fails a check with 50 MB strings leaves a sma
 });
 
 test("result.json records whether the browser ran inside Chromium's OS sandbox", async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'sandburg-sandbox-'));
+  const dir = tempDir('sandburg-sandbox-');
   try {
     for (const sandboxed of [true, false]) {
       const run = new RunState('run-1', projectFromFiles({ 'index.html': '<p>hi</p>' }, { name: 'p', path: '/p' }), { name: 'node', version: '1' }, false, '156.0', sandboxed);

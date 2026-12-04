@@ -1,13 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
-import { join } from 'node:path';
 import type { BrowserContext, Frame } from 'playwright-core';
 import { MAX_DOCUMENTS, RunState, recordDocuments, unwrap } from '../../src/orchestrator/run-state.ts';
 import { AdapterError } from '../../src/host/types.ts';
 import { projectFromFiles } from '../../src/project.ts';
+import { tempDir } from './temp-dir.ts';
 
 // The errors a run reports have one shape: a phase that fails or times out records a
 // SerializedError ({ name, message, code?, stack? }) in its PhaseRecord, and the run's Failure is
@@ -66,7 +65,7 @@ test("the browser's failures are infra; the remaining phases are skipped, in ord
 });
 
 test("a server render error is the dev server's report on the page the run loads: the start's '/' (as the node runtime answers), with or without a trailing slash", async () => {
-  const out = await mkdtemp(join(tmpdir(), 'sandburg-run-'));
+  const out = tempDir('sandburg-run-');
   try {
     /** A run whose app started at `url`, then failed ready while its dev server logged `lines`. */
     const failure = async (url: string, lines: string[]) => {

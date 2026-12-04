@@ -2,7 +2,8 @@
  * Checks the relative links in the README, the other community files (CONTRIBUTING.md, SECURITY.md,
  * CODE_OF_CONDUCT.md) and docs/: each must name a file or directory that is there and, with a
  * #fragment into a Markdown file, one of its headings (as GitHub makes their anchors). Links to other
- * sites are not fetched. test/unit/doc-links.test.ts runs it.
+ * sites are not fetched. It also checks the commands they name (`npm run x`, `node scripts/x.ts`) are
+ * there. test/unit/doc-links.test.ts runs it.
  *
  *   node scripts/doc-links.ts [file.md …]   # default: those files, where they exist, and docs/**\/*.md
  */
@@ -76,10 +77,33 @@ export function brokenLinks(files: string[] = docFiles()): string[] {
   return broken;
 }
 
+/** The docs that tell a contributor (or an agent) what to run in this repository. ADRs are records of
+ * their day, and the user guides' `npm run dev` is the app's: they are not checked for commands. */
+const CONTRIBUTOR_DOCS = ['AGENTS.md', 'CONTRIBUTING.md', 'docs/development.md', 'docs/testing.md', 'docs/architecture.md', '.github/pull_request_template.md'];
+
+/**
+ * Commands the contributor docs name that are not there: `npm run <script>` without that script in package.json,
+ * and `node <file>` or `node --test … <file>` (a repository path) without that file. Code blocks and
+ * inline code both count: that is where commands are written.
+ */
+export function brokenCommands(files: string[] = CONTRIBUTOR_DOCS): string[] {
+  const scripts = Object.keys((JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts);
+  const broken: string[] = [];
+  for (const file of files) {
+    if (!existsSync(join(ROOT, file))) continue;
+    const markdown = readFileSync(join(ROOT, file), 'utf8');
+    for (const m of markdown.matchAll(/\bnpm run ([a-z][\w:-]*)/g)) if (!scripts.includes(m[1])) broken.push(`${file}: npm run ${m[1]} (no such script in package.json)`);
+    for (const m of markdown.matchAll(/\bnode (?:--[\w-]+(?:=\S+)? )*((?:scripts|test|bin|evals|lint)\/[\w./-]+\.(?:ts|js))\b/g))
+      if (!existsSync(join(ROOT, m[1]))) broken.push(`${file}: node ${m[1]} (no such file)`);
+  }
+  return broken;
+}
+
 // Not import.meta.main, which needs Node.js 24.2: the package supports every Node.js 24.
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  const broken = brokenLinks(process.argv.length > 2 ? process.argv.slice(2) : undefined);
+  const files = process.argv.length > 2 ? process.argv.slice(2) : undefined;
+  const broken = [...brokenLinks(files), ...brokenCommands(files ?? undefined)];
   for (const b of broken) console.error(b);
-  console.log(broken.length ? `${broken.length} broken links` : 'no broken links');
+  console.log(broken.length ? `${broken.length} broken links or commands` : 'no broken links or commands');
   process.exitCode = broken.length ? 1 : 0;
 }

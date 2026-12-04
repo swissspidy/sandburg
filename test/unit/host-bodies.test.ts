@@ -5,17 +5,17 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { connect } from 'node:net';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BODY_MAX, HostServer } from '../../src/orchestrator/host-server.ts';
 import type { AdapterDescriptor } from '../../src/types.ts';
+import { tempDir } from './temp-dir.ts';
 
 let root: string;
 let node: typeof import('../../src/adapters/node/index.ts') & typeof import('../../src/adapters/node/dev-cache.ts');
 let host: HostServer;
 before(async () => {
-  root = await mkdtemp(join(tmpdir(), 'sandburg-bodies-'));
+  root = tempDir('sandburg-bodies-');
   process.env.SANDBURG_INSTALL_DIR = join(root, 'installs');
   node = { ...(await import('../../src/adapters/node/index.ts')), ...(await import('../../src/adapters/node/dev-cache.ts')) };
   host = new HostServer();

@@ -128,6 +128,7 @@ test('a popup to an IPv6 literal is refused, and the session goes on running app
         await app.evaluate(() => {
           for (const url of ['https://[::1]/', 'https://[::1]:8443/x', 'https://[0:0:0:0:0:ffff:7f00:1]/']) window.open(url);
         });
+        // oxlint-disable-next-line sandburg/test-no-fixed-wait -- asserts the popups reach no server: no state to poll for
         await new Promise((r) => setTimeout(r, 2000));
       },
     },
@@ -368,6 +369,7 @@ test('a held run (sandburg open) keeps its tab open when a phase before the chec
   void run.finally(() => (settled = true));
   await ready;
   // Past the ready deadline (1 s), the run waits for its window, open, instead of ending.
+  // oxlint-disable-next-line sandburg/test-no-fixed-wait -- asserts the run outlives its ready deadline: no state to poll for
   await new Promise((r) => setTimeout(r, 3000));
   assert.equal(settled, false);
   const browser = (session as unknown as { browser: Browser }).browser;

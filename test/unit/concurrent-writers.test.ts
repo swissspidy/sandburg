@@ -4,12 +4,12 @@
  */
 import { after, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Project } from '../../src/types.ts';
+import { tempDir } from './temp-dir.ts';
 
-const root = mkdtempSync(join(tmpdir(), 'sandburg-concurrent-'));
+const root = tempDir('sandburg-concurrent-');
 process.env.SANDBURG_INSTALL_DIR = join(root, 'installs');
 after(() => rmSync(root, { recursive: true, force: true }));
 

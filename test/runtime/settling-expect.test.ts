@@ -171,6 +171,7 @@ test('once a check beside it passes, the assertion starts no further attempts', 
   const { error } = await timed(() => e({ locator() {}, evaluate() {} } as unknown as Locator).toHaveText('posted'));
   assert.equal(error, null);
   // The assertion's own attempt ends at the floor (500 ms); after it, nothing more is tried.
+  // oxlint-disable-next-line sandburg/test-no-fixed-wait -- asserts nothing more is tried after the floor: no state to poll for
   await new Promise((r) => setTimeout(r, 1_500));
   assert.deepEqual({ attempts, idleCalls }, { attempts: 1, idleCalls: 0 });
 });

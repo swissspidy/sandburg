@@ -16,6 +16,18 @@
  *   of them, and the store. Code that writes into installs writes new files: under a temporary
  *   name, after removing the path in the same block, or with an exclusive flag (`wx`).
  *
+ * And the test rules of docs/testing.md (ADR 0060), on test/:
+ *
+ * - `sandburg/test-no-fixed-wait`: a test waits for the thing, not for a time. A sleep of more than
+ *   1 ms on its own (`await new Promise((r) => setTimeout(r, 50))`, `await sleep(50)`) is refused;
+ *   in a loop it is a poll with a bound, which is allowed. A test that asserts something does NOT
+ *   happen has nothing to poll for: it says so in an `oxlint-disable-next-line` comment.
+ * - `sandburg/test-no-skip`: no `.skip`, `.only` or `.todo`, and no `skip: true`, `only: true` or
+ *   `todo` option. A skip on a condition (`{ skip: process.platform !== 'linux' }`) is allowed.
+ * - `sandburg/test-temp-dir`: unit tests make temporary directories with `tempDir()`
+ *   (test/unit/temp-dir.ts), removed when the file's process exits; not `mkdtemp` or `tmpdir()`.
+ * - `sandburg/test-loopback-listen`: a test's server listens on port 0, on 127.0.0.1.
+ *
  * The rules see one file at a time and follow a path through the `const`s it was built from; a
  * path that arrives as a parameter is checked where it is built. Names are the contract: a key's
  * name says what it is (a digest's name says digest, hash or sha).
@@ -323,7 +335,125 @@ const noWriteInPlace: Rule = {
   },
 };
 
+const numberArg = (n: Node | undefined) => (n?.type === 'Literal' && typeof n.value === 'number' ? n.value : undefined);
+
+/** `node` is in a loop's body, in the function that holds it. */
+function inLoop(node: Node): boolean {
+  for (let p = node.parent; p; p = p.parent) {
+    if (/Function/.test(p.type)) return false;
+    if (/^(For|ForIn|ForOf|While|DoWhile)Statement$/.test(p.type)) return true;
+  }
+  return false;
+}
+
+/** `node`, awaited as a statement of its own: `await x;`. */
+const awaitedAlone = (node: Node) => node.parent?.type === 'AwaitExpression' && node.parent.parent?.type === 'ExpressionStatement';
+
+const testNoFixedWait: Rule = {
+  meta: { type: 'problem', docs: { description: 'A test waits for the thing it waits for, not for a fixed time.' } },
+  create(context) {
+    const sleeps = new Set<string>();
+    const report = (node: Node, ms: number) =>
+      context.report({
+        node,
+        message: `A fixed wait of ${ms} ms: wait for the thing itself (poll for the state in a bounded loop, or have the code say when it is done), or use node:test's mock.timers for a timer the test races against (docs/testing.md). A test that asserts something does not happen says so: // oxlint-disable-next-line sandburg/test-no-fixed-wait -- <why>.`,
+      });
+    return {
+      ImportDeclaration(node: Node) {
+        if (!/^(node:)?timers\/promises$/.test((node.source as Node).value as string)) return;
+        for (const s of node.specifiers as Node[]) if (s.type === 'ImportSpecifier' && (s.imported as Node).name === 'setTimeout') sleeps.add((s.local as Node).name as string);
+      },
+      CallExpression(node: Node) {
+        const callee = node.callee as Node;
+        const args = node.arguments as Node[];
+        if (callee.type === 'Identifier' && sleeps.has(callee.name as string)) {
+          const ms = numberArg(args[0]);
+          if (ms !== undefined && ms > 1 && awaitedAlone(node) && !inLoop(node)) report(node, ms);
+          return;
+        }
+        if (callee.type !== 'Identifier' || callee.name !== 'setTimeout') return;
+        const ms = numberArg(args[1]);
+        if (ms === undefined || ms <= 1 || args[0]?.type !== 'Identifier') return;
+        const executor = node.parent?.type === 'ArrowFunctionExpression' ? node.parent : undefined;
+        const promise = executor?.parent;
+        if (!executor || promise?.type !== 'NewExpression' || (promise.callee as Node).name !== 'Promise') return;
+        if ((executor.params as Node[])[0]?.name !== args[0].name) return;
+        if (awaitedAlone(promise) && !inLoop(promise)) report(node, ms);
+      },
+    };
+  },
+};
+
+const TEST_FNS = new Set(['test', 'it', 'describe', 'suite']);
+
+const testNoSkip: Rule = {
+  meta: { type: 'problem', docs: { description: 'A test is never skipped to make a suite pass, and no .only is committed.' } },
+  create(context) {
+    const report = (node: Node, what: string) =>
+      context.report({ node, message: `${what}: a test is never skipped, left as a todo or focused with only to make a suite pass (docs/testing.md). Fix it; a skip on a condition the machine sets (\`{ skip: process.platform !== 'linux' }\`) is allowed.` });
+    return {
+      CallExpression(node: Node) {
+        const callee = node.callee as Node;
+        if (callee.type === 'MemberExpression' && !callee.computed && (callee.object as Node).type === 'Identifier' && TEST_FNS.has((callee.object as Node).name as string)) {
+          const prop = (callee.property as Node).name as string;
+          if (prop === 'skip' || prop === 'only' || prop === 'todo') return report(node, `${(callee.object as Node).name as string}.${prop}()`);
+        }
+        if (callee.type !== 'Identifier' || !TEST_FNS.has(callee.name as string)) return;
+        for (const arg of node.arguments as Node[]) {
+          if (arg.type !== 'ObjectExpression') continue;
+          for (const p of arg.properties as Node[]) {
+            const key = ((p.key as Node | undefined)?.name ?? (p.key as Node | undefined)?.value) as string | undefined;
+            const value = p.value as Node | undefined;
+            if (key === 'todo' || ((key === 'skip' || key === 'only') && value?.type === 'Literal' && value.value === true)) report(p, `{ ${key} }`);
+          }
+        }
+      },
+    };
+  },
+};
+
+const testTempDir: Rule = {
+  meta: { type: 'problem', docs: { description: 'Unit tests make temporary directories with tempDir(), which removes them when the process exits.' } },
+  create(context) {
+    const check = (node: Node, name: unknown) => {
+      if (name !== 'mkdtemp' && name !== 'mkdtempSync' && name !== 'tmpdir') return;
+      context.report({ node, message: `${name}: unit tests make temporary directories with tempDir() (test/unit/temp-dir.ts), which removes them when the file's process exits, passed or failed.` });
+    };
+    return {
+      ImportSpecifier: (node: Node) => check(node, (node.imported as Node).name ?? (node.imported as Node).value),
+      // const { mkdtempSync } = await import('node:fs'), and os.tmpdir().
+      Property: (node: Node) => node.parent?.type === 'ObjectPattern' && check(node, (node.key as Node | undefined)?.name),
+      MemberExpression: (node: Node) => !node.computed && check(node, (node.property as Node).name),
+    };
+  },
+};
+
+const testLoopbackListen: Rule = {
+  meta: { type: 'problem', docs: { description: "A test's server listens on port 0 (a free port), on 127.0.0.1." } },
+  create(context) {
+    return {
+      CallExpression(node: Node) {
+        const callee = node.callee as Node;
+        if (callee.type !== 'MemberExpression' || callee.computed || (callee.property as Node).name !== 'listen') return;
+        const [port, host] = node.arguments as Node[];
+        const n = numberArg(port);
+        if (n === undefined) return;
+        if (n !== 0 || host?.type !== 'Literal' || host.value !== '127.0.0.1')
+          context.report({ node, message: `listen(${context.sourceCode.getText(port)}${host ? ', ' + context.sourceCode.getText(host) : ''}): a test's server listens on port 0 (the system picks a free port) on 127.0.0.1: listen(0, '127.0.0.1').` });
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: 'sandburg' },
-  rules: { 'cache-key-digest': cacheKeyDigest, 'one-host-server': oneHostServer, 'no-write-in-place': noWriteInPlace },
+  rules: {
+    'cache-key-digest': cacheKeyDigest,
+    'one-host-server': oneHostServer,
+    'no-write-in-place': noWriteInPlace,
+    'test-no-fixed-wait': testNoFixedWait,
+    'test-no-skip': testNoSkip,
+    'test-temp-dir': testTempDir,
+    'test-loopback-listen': testLoopbackListen,
+  },
 };

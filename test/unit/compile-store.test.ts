@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { compiled, compileForRuntime, storeCompiles } from '../../src/adapters/node/compile.ts';
 import { diskCompileStore, sweepCompiles, sweepDevCaches, sweepOtherVersions } from '../../src/adapters/node/compile-store.ts';
+import { tempDir } from './temp-dir.ts';
 
 test('compiles are stored on disk and found by a later process (by the same key)', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-compiled-'));
+  const root = tempDir('sandburg-compiled-');
   try {
     const dir = join(root, 'v1');
     storeCompiles(diskCompileStore(dir));
@@ -30,7 +30,7 @@ test('compiles are stored on disk and found by a later process (by the same key)
 });
 
 test('a process that writes a quarter of the limit sweeps again', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-compiled-'));
+  const root = tempDir('sandburg-compiled-');
   try {
     const dir = join(root, 'v1');
     const store = diskCompileStore(dir, 400);
@@ -45,7 +45,7 @@ test('a process that writes a quarter of the limit sweeps again', async () => {
 });
 
 test('the sweep removes old versions and the oldest compiles beyond the limit', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-sweep-'));
+  const root = tempDir('sandburg-sweep-');
   try {
     const now = Date.now();
     const day = 24 * 3600_000;
@@ -90,7 +90,7 @@ async function until<T>(get: () => Promise<T>, done: (v: T) => boolean): Promise
 }
 
 test('dev caches not written for two weeks go, then the oldest beyond the limit, never one of the last day; transforms of other versions go as compiles do', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-dev-cache-'));
+  const root = tempDir('sandburg-dev-cache-');
   try {
     const now = Date.now();
     const day = 24 * 3600_000;
