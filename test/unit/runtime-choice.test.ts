@@ -61,6 +61,7 @@ test('a Next.js app with a Go handler is unsupported, before anything is install
   assert.match(reason(next({ 'next.config.mjs': 'const goRoutes = true;\nexport default { experimental: { goRoutes } };', 'proxy.go': '' }))!, /^proxy\.go:/);
   assert.match(reason(next({ 'next.config.mjs': 'const goRoutes = true;\nexport default { experimental: { goRoutes, ppr: true } };', 'app/route.go': '' }))!, /^app\/route\.go:/);
   assert.equal(reason(next({ 'next.config.mjs': "import { goRoutes } from './flags.mjs';\nconst { goRoutes, ppr } = flags;\nexport default { experimental: { goRoutes: false }, env: { FLAG: String(goRoutes) } };", 'proxy.go': '' })), null);
+  assert.equal(reason(next({ 'next.config.mjs': 'const goRoutes = false;\nexport default { experimental: { ppr: [0, goRoutes, 1].length > 0, goRoutes: false } };', 'proxy.go': '' })), null);
   // Nor is the setting's text inside a string.
   assert.equal(reason(next({ 'next.config.mjs': 'export default { env: { NOTE: "goRoutes: true" } };', 'proxy.go': '' })), null);
   assert.match(reason(next({ 'apps/web/next.config.mjs': 'export default { experimental: { goRoutes: true } }', 'apps/web/proxy.go': '' }, 'apps/web'))!, /^apps\/web\/proxy\.go:/);
