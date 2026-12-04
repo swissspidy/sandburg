@@ -30,19 +30,20 @@ test('a Next.js app with a Go handler is unsupported, before anything is install
     const probe = getAdapter('node').probe(p);
     return probe.verdict === 'unsupported' ? probe.reason : null;
   };
-  assert.match(reason(next({ 'app/api/hello/route.go': 'package main' }))!, /^app\/api\/hello\/route\.go: Next\.js handlers written in Go/);
-  assert.match(reason(next({ 'src/app/route.go': 'package main' }))!, /^src\/app\/route\.go:/);
+  const goRoutes = { 'next.config.ts': 'export default { experimental: { goRoutes: true } };' };
+  assert.match(reason(next({ ...goRoutes, 'app/api/hello/route.go': 'package main' }))!, /^app\/api\/hello\/route\.go: Next\.js handlers written in Go/);
+  assert.match(reason(next({ ...goRoutes, 'src/app/route.go': 'package main' }))!, /^src\/app\/route\.go:/);
   // An app that lists Go's WebAssembly build runs its Go handlers with it (TURBOPACK_GO).
   const withGo = (dev: Record<string, string>) =>
-    ({ name: 'web', path: '/x', files: { 'package.json': JSON.stringify({ dependencies: { next: '16.5.0' }, devDependencies: dev }), 'app/api/go/route.go': 'package route' }, packageJson: { dependencies: { next: '16.5.0' }, devDependencies: dev }, framework: 'next' }) as unknown as Project;
+    ({ name: 'web', path: '/x', files: { 'package.json': JSON.stringify({ dependencies: { next: '16.5.0' }, devDependencies: dev }), ...goRoutes, 'app/api/go/route.go': 'package route' }, packageJson: { dependencies: { next: '16.5.0' }, devDependencies: dev }, framework: 'next' }) as unknown as Project;
   assert.equal(reason(withGo({ '@swissspidy/go-wasi': '1.24.7-sandburg.1' })), null);
   assert.match(reason(withGo({ 'go-wasi': '1.0.0' }))!, /^app\/api\/go\/route\.go:/);
   // ...through Turbopack: with next dev --webpack, go-wasi has no way in.
-  const webpackGo = { name: 'web', path: '/x', files: { 'package.json': JSON.stringify({ scripts: { dev: 'next dev --webpack' }, dependencies: { next: '16.5.0' }, devDependencies: { '@swissspidy/go-wasi': '1.24.7-sandburg.1' } }), 'app/api/go/route.go': 'package route' }, packageJson: {}, framework: 'next' } as unknown as Project;
+  const webpackGo = { name: 'web', path: '/x', files: { 'package.json': JSON.stringify({ scripts: { dev: 'next dev --webpack' }, dependencies: { next: '16.5.0' }, devDependencies: { '@swissspidy/go-wasi': '1.24.7-sandburg.1' } }), ...goRoutes, 'app/api/go/route.go': 'package route' }, packageJson: {}, framework: 'next' } as unknown as Project;
   assert.match(reason(webpackGo)!, /^app\/api\/go\/route\.go: .*--webpack/);
-  // proxy.go only with experimental.goRoutes: without it, Next.js does not look for one.
-  const goRoutes = { 'next.config.ts': 'export default { experimental: { goRoutes: true } };' };
+  // Only with experimental.goRoutes: without it, Next.js builds neither route.go nor proxy.go.
   assert.match(reason(next({ ...goRoutes, 'proxy.go': 'package main' }))!, /^proxy\.go:/);
+  assert.equal(reason(next({ 'app/api/route.go': 'package main' })), null);
   assert.equal(reason(next({ 'proxy.go': 'package main' })), null);
   assert.equal(reason(next({ 'next.config.ts': 'export default { experimental: { goRoutes: false } };', 'proxy.go': 'package main' })), null);
   // A setting in a comment is not set.
@@ -59,22 +60,22 @@ test('a Next.js app with a Go handler is unsupported, before anything is install
   // Nor is the setting's text inside a string.
   assert.equal(reason(next({ 'next.config.mjs': 'export default { env: { NOTE: "goRoutes: true" } };', 'proxy.go': '' })), null);
   assert.match(reason(next({ 'apps/web/next.config.mjs': 'export default { experimental: { goRoutes: true } }', 'apps/web/proxy.go': '' }, 'apps/web'))!, /^apps\/web\/proxy\.go:/);
-  assert.match(reason(next({ 'apps/web/app/x/route.go': 'package main' }, 'apps/web'))!, /^apps\/web\/app\/x\/route\.go:/);
+  assert.match(reason(next({ 'apps/web/next.config.mjs': 'export default { experimental: { goRoutes: true } }', 'apps/web/app/x/route.go': 'package main' }, 'apps/web'))!, /^apps\/web\/app\/x\/route\.go:/);
   // Go elsewhere is not a handler: a helper package, another workspace package, a proxy.go not at the convention level.
-  assert.equal(reason(next({ 'app/page.tsx': '', 'lib/route.go': 'package lib', 'tools/proxy.go': 'package main', 'app/x/proxy.go': '' })), null);
-  assert.equal(reason(next({ 'apps/api/app/route.go': 'package main' }, 'apps/web')), null);
+  assert.equal(reason(next({ ...goRoutes, 'app/page.tsx': '', 'lib/route.go': 'package lib', 'tools/proxy.go': 'package main', 'app/x/proxy.go': '' })), null);
+  assert.equal(reason(next({ 'apps/web/next.config.mjs': 'export default { experimental: { goRoutes: true } }', 'apps/api/app/route.go': 'package main' }, 'apps/web')), null);
   // Only the app directory Next.js uses: app/ before src/app/, and proxy.go at its level.
   assert.equal(reason(next({ ...goRoutes, 'app/page.tsx': '', 'src/app/api/route.go': 'package main', 'src/proxy.go': 'package main' })), null);
   assert.match(reason(next({ ...goRoutes, 'src/app/page.tsx': '', 'src/proxy.go': 'package main' }))!, /^src\/proxy\.go:/);
   assert.equal(reason(next({ ...goRoutes, 'src/app/page.tsx': '', 'proxy.go': 'package main' })), null);
   // Before Next.js 16.5, route.go is no route (not a page extension); a version that cannot be told counts.
-  assert.equal(reason(next({ 'package.json': '{"dependencies":{"next":"^15.3.0"}}', 'app/api/route.go': 'package main' })), null);
-  assert.equal(reason(next({ 'package.json': '{"devDependencies":{"next":"16.4.2"}}', 'app/api/route.go': 'package main' })), null);
-  assert.match(reason(next({ 'package.json': '{"dependencies":{"next":"^16.5.1"}}', 'app/api/route.go': 'package main' }))!, /^app\/api\/route\.go:/);
-  assert.match(reason(next({ 'package.json': '{"dependencies":{"next":"canary"}}', 'app/api/route.go': 'package main' }))!, /^app\/api\/route\.go:/);
+  assert.equal(reason(next({ 'package.json': '{"dependencies":{"next":"^15.3.0"}}', ...goRoutes, 'app/api/route.go': 'package main' })), null);
+  assert.equal(reason(next({ 'package.json': '{"devDependencies":{"next":"16.4.2"}}', ...goRoutes, 'app/api/route.go': 'package main' })), null);
+  assert.match(reason(next({ 'package.json': '{"dependencies":{"next":"^16.5.1"}}', ...goRoutes, 'app/api/route.go': 'package main' }))!, /^app\/api\/route\.go:/);
+  assert.match(reason(next({ 'package.json': '{"dependencies":{"next":"canary"}}', ...goRoutes, 'app/api/route.go': 'package main' }))!, /^app\/api\/route\.go:/);
   // Private folders (_name) are not routes.
-  assert.equal(reason(next({ 'app/_examples/route.go': 'package main', 'app/api/_lib/x/route.go': '' })), null);
-  assert.match(reason(next({ 'app/(group)/api/route.go': 'package main' }))!, /^app\/\(group\)\/api\/route\.go:/);
+  assert.equal(reason(next({ ...goRoutes, 'app/_examples/route.go': 'package main', 'app/api/_lib/x/route.go': '' })), null);
+  assert.match(reason(next({ ...goRoutes, 'app/(group)/api/route.go': 'package main' }))!, /^app\/\(group\)\/api\/route\.go:/);
 });
 
 test('a Go handler outside a Next.js app is not the Next.js check', () => {
