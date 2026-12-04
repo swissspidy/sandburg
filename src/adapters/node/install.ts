@@ -190,12 +190,19 @@ export class Installer {
   private readonly resolver: Resolver;
   /** Where WebAssembly side installs are kept, and how they are made. */
   private readonly sides: Sides;
+  /** Where newerBuilds is kept, beside the installs. */
+  private readonly buildsFile: string;
+  /** See newerBuilds; read once, then kept up to date by noteBuilds. */
+  private builds: NewerBuilds | null = null;
+  /** Installs whose builds this process has looked for newer ones of (noteBuilds). */
+  private readonly buildsNoted = new Set<string>();
 
   constructor(root: string) {
     this.root = root;
     this.store = join(root, '..', 'store');
     this.resolver = new Resolver(root, ['--package-lock-only', ...INSTALL_FLAGS]);
     this.sides = { root: join(root, '..', 'side-installs'), store: this.store, resolver: this.resolver, recordOf: (dir) => this.recordOf(dir) };
+    this.buildsFile = join(root, '..', 'wasm-builds.json');
     // As npm's resolution picks each package: it is unpacked, and what wasiBindingsFor and
     // wasmBuildsFor will ask about it (whether its napi-rs bindings have a WASI build, the
     // WebAssembly build that replaces it) is under way. Guesses: npm may pick another version.
@@ -248,13 +255,76 @@ export class Installer {
       // Which overrides pin a lockfile's versions (local-packages.ts): absent for every other install.
       ...(pkg.sandburgPins !== undefined && { sandburgPins: pkg.sandburgPins }),
     };
+    // An optional WebAssembly build is the newest when an app is installed, and its install is used
+    // from then on: a newer build seen since (noteBuilds) makes a new install, which has it. Only for
+    // apps that depend on the package it builds themselves (Next.js apps do), so that other installs
+    // keep their keys.
+    const deps = { ...manifest.devDependencies, ...manifest.dependencies };
+    const newer = WASM_BUILDS.filter((b) => b.optional && b.name in deps).flatMap((b) => {
+      const seen = this.newerBuilds()[b.wasm];
+      return seen && Object.keys(seen).length ? [[b.wasm, seen]] : [];
+    });
     const key = createHash('sha256')
       .update(`layout:${LAYOUT_VERSION}\0`)
       .update(JSON.stringify(manifest))
       .update(lock ?? '')
+      .update(newer.length ? `\0builds:${JSON.stringify(newer)}` : '')
       .digest('hex')
       .slice(0, 24);
     return { key, manifest, lock };
+  }
+
+  /**
+   * Builds newer than an install had, by build and version of the package they build (wasm-builds.json):
+   * `{ "@swissspidy/next-turbopack-wasi": { "16.5.0": "16.5.0-sandburg.4" } }`.
+   */
+  private newerBuilds(): NewerBuilds {
+    if (!this.builds) {
+      try {
+        const read = JSON.parse(readFileSync(this.buildsFile, 'utf8')) as unknown;
+        this.builds = read && typeof read === 'object' && !Array.isArray(read) ? (read as NewerBuilds) : {};
+      } catch {
+        this.builds = {};
+      }
+    }
+    return this.builds;
+  }
+
+  /**
+   * Notes a newer optional build than the one install `dir` has of each package it builds (a top-level
+   * one: Next.js's), asking the registry as wasmBuildsFor does, so that the next install of an app
+   * that depends on the package is a new one, with it (see plan). Once per install and process; a
+   * failure leaves things as they are.
+   */
+  private async noteBuilds(key: string, dir: string): Promise<void> {
+    if (this.buildsNoted.has(key)) return;
+    this.buildsNoted.add(key);
+    const version = async (path: string) => {
+      try {
+        return parsePackageJson<{ version?: string }>(await readFile(path, 'utf8')).version ?? null;
+      } catch {
+        return null;
+      }
+    };
+    for (const build of WASM_BUILDS) {
+      if (!build.optional) continue;
+      const pkgDir = join(dir, 'node_modules', build.name);
+      const pkgVersion = await version(join(pkgDir, 'package.json'));
+      if (!pkgVersion || !build.applies(pkgVersion)) continue;
+      // The project's own, which it runs (wasmBuildsFor).
+      if (await version(join(dir, 'node_modules', build.wasm, 'package.json'))) continue;
+      const have = await version(join(pkgDir, 'node_modules', build.wasm, 'package.json'));
+      const newest = await npmViewVersion(`${build.wasm}@${wasmBuildVersion(build, pkgVersion)}`, this.resolver);
+      if (!newest || newest === have || (have && semver.valid(newest) && semver.valid(have) && semver.lte(newest, have))) continue;
+      if (this.newerBuilds()[build.wasm]?.[pkgVersion] === newest) continue;
+      // What another process noted since this one read the file is kept.
+      this.builds = null;
+      const builds = this.newerBuilds();
+      builds[build.wasm] = { ...builds[build.wasm], [pkgVersion]: newest };
+      const tmp = `${this.buildsFile}.tmp-${tmpSuffix()}`;
+      await writeFile(tmp, JSON.stringify(builds, null, 2));
+      await rename(tmp, this.buildsFile).catch(() => rm(tmp, { force: true }));
+    }
   }
 
   /** Whether `project`'s install (plus `extra`) is finished and cached. */
@@ -295,6 +365,8 @@ export class Installer {
         if (this.pending.get(key) === started) this.pending.delete(key);
       });
     }
+    // Meanwhile (it waits on the registry): whether a newer build than the install has came out.
+    pending.then((info) => this.noteBuilds(key, info.dir)).catch(() => {});
     return pending;
   }
 
@@ -882,6 +954,9 @@ export function sideInstall(sides: Sides, manifest: object, flags: string[], log
   }
   return pending;
 }
+/** Newer optional WebAssembly builds than installs had: build → version of the package it builds → build's version. */
+type NewerBuilds = Record<string, Record<string, string>>;
+
 /** Side installs made or being made, by directory. */
 const sideInstalls = new Map<string, Promise<string>>();
 /** Directories of `sideInstalls` whose side install finished, and its record's identity (recordOf). */
@@ -924,8 +999,23 @@ function npmView(spec: string): Promise<string | null> {
     let out = '';
     child.stdout.on('data', (b: Buffer) => (out += b.toString()));
     child.on('error', () => resolve(null));
-    child.on('close', (code) => resolve(code === 0 && out.trim() ? out.trim() : null));
+    child.on('close', (code) => resolve(code === 0 ? viewedVersion(out) : null));
   });
+}
+
+/**
+ * The version `npm view <spec> version --json` printed: a JSON string for one match, an array for a
+ * range several versions match (the newest of them), or null.
+ */
+export function viewedVersion(out: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(out);
+  } catch {
+    return null;
+  }
+  const versions = (Array.isArray(parsed) ? parsed : [parsed]).filter((v): v is string => typeof v === 'string' && semver.valid(v) !== null);
+  return semver.rsort(versions)[0] ?? null;
 }
 
 function existsSyncSafe(path: string): boolean {
@@ -942,8 +1032,10 @@ function existsSyncSafe(path: string): boolean {
  * @swissspidy/next-turbopack-wasi's side install was all of Next.js, React and sharp (its optional
  * builds sent it to npm's CLI): ~11 s of a cold Next.js install.
  */
-function wasmBuild(sides: Sides, build: (typeof WASM_BUILDS)[number], version: string, log: (line: string) => void): Promise<string> {
-  const dependencies = { [build.wasm]: wasmBuildVersion(build, version) };
+function wasmBuild(sides: Sides, build: (typeof WASM_BUILDS)[number], version: string, log: (line: string) => void, exact?: string): Promise<string> {
+  // An optional build by the version the registry named (exact): a side install of its range would be
+  // the one made first, an older build, from then on.
+  const dependencies = { [build.wasm]: exact ?? wasmBuildVersion(build, version) };
   return sideInstall(sides, { name: 'sandburg-wasm-build', private: true, dependencies }, ['--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--no-fund', '--loglevel=error'], log);
 }
 
@@ -962,10 +1054,11 @@ async function wasmBuildsFor(dir: string, sideRoot: Sides, packages: InstalledPa
     if (!at.has(`${location}/node_modules/${build.wasm}`)) {
       const spec = `${build.wasm}@${wasmBuildVersion(build, version)}`;
       // One the registry does not have (or cannot be asked about, offline): the package stays as it is.
-      if (build.optional && !(await npmViewVersion(spec, sideRoot.resolver))) continue;
+      const exact = build.optional ? await npmViewVersion(spec, sideRoot.resolver) : undefined;
+      if (build.optional && !exact) continue;
       side = sides.get(spec) ?? null;
       if (!side) {
-        side = wasmBuild(sideRoot, build, version, log);
+        side = wasmBuild(sideRoot, build, version, log, exact ?? undefined);
         // An optional build that fails to install (the registry named it, but its tarball cannot be
         // fetched: offline with only its metadata cached) leaves the package as it is, as one the
         // registry does not have.
