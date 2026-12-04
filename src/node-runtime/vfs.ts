@@ -200,6 +200,14 @@ export class Vfs {
   }
 
   /**
+   * The file at `path` is an installed one as the host serves it: never written, renamed or read
+   * into memory here (a large one read is held only weakly), so a read gets the host's bytes.
+   */
+  isInstalled(path: string): boolean {
+    return this.files.get(norm(path))?.data === null;
+  }
+
+  /**
    * read() for a reader that would copy the bytes (readFileSync): `own` when they are its own, a large
    * remote file's bytes fetched for this read alone (a WebAssembly binary downloaded on the side,
    * 146 MB for Turbopack's: ~80 ms a copy), which are then not held here either.

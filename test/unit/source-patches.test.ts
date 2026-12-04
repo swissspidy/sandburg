@@ -582,3 +582,39 @@ module.exports = { loadBindings };
   new Function('module', 'let pendingBindings;\n' + patched)(mod);
   assert.deepEqual(await mod.exports.loadBindings(), []);
 });
+
+test("Turbopack's loader takes the runtime's module of its binary without reading it, and outside the runtime reads it as published", () => {
+  // @swissspidy/next-turbopack-wasi/index.cjs, as published (its compile).
+  const source = `const module_ = new WebAssembly.Module(fs.readFileSync(wasmPath));\nmodule.exports = module_;\n`;
+  const path = 'node_modules/next/node_modules/@swissspidy/next-turbopack-wasi/index.cjs';
+  const patch = SOURCE_PATCHES.filter((p) => p.file.test(path));
+  assert.equal(patch.length, 1, path);
+  const patched = source.replace(patch[0].from, patch[0].to);
+  assert.notEqual(patched, source);
+  const empty = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+  const read: string[] = [];
+  const fs = { readFileSync: (file: string) => (read.push(file), empty) };
+  const load = () => {
+    const mod = { exports: null as unknown };
+    new Function('module', 'fs', 'wasmPath', patched)(mod, fs, '/app/b.wasm');
+    return mod.exports;
+  };
+  // Outside the runtime: read and compiled.
+  assert.ok(load() instanceof WebAssembly.Module);
+  assert.deepEqual(read, ['/app/b.wasm']);
+  // In it: the runtime's module, not read; undefined from it, read as before.
+  const hook = Symbol.for('sandburg.compiledWasm');
+  const given = new WebAssembly.Module(empty);
+  const asked: string[] = [];
+  const answers: (WebAssembly.Module | undefined)[] = [given, undefined];
+  (globalThis as Record<symbol, unknown>)[hook] = (file: string) => (asked.push(file), answers.shift());
+  try {
+    assert.equal(load(), given);
+    assert.deepEqual(read, ['/app/b.wasm']);
+    assert.notEqual(load(), given);
+    assert.deepEqual(read, ['/app/b.wasm', '/app/b.wasm']);
+    assert.deepEqual(asked, ['/app/b.wasm', '/app/b.wasm']);
+  } finally {
+    delete (globalThis as Record<symbol, unknown>)[hook];
+  }
+});

@@ -9,7 +9,8 @@ import { traceTransfer } from '../transfer-trace.ts';
 import { ANSWER_HEADER, FILE_CHANNEL_NAME, MAILBOX_BYTES, MAILBOX_HEADER as CHANNEL_MAILBOX_HEADER, MAX_BODY, MAX_FRAME, POST_HEADER } from '../file-channel.ts';
 import { bundleHeader } from '../bundle-format.ts';
 import { SPAWN_HELPER } from './sync-child.ts';
-import { prefetched, thread, installKey, base, preloadUrl, sharedFile, preloaded, shared, loadPreload, compileCache, vfs, pageCompiler, pack, nodeModulesIndex } from './worker.ts';
+import { prefetched, thread, installKey, base, preloadUrl, sharedFile, preloaded, shared, loadPreload, compileCache, vfs, pageCompiler, pack, nodeModulesIndex, projectRoot } from './worker.ts';
+import { norm } from './vfs.ts';
 
 let installedRequests = 0;
 
@@ -200,6 +201,12 @@ function installCompiledModules(): void {
   Object.setPrototypeOf(Module, Native);
   Module.prototype = Native.prototype;
   Object.defineProperty(WebAssembly, 'Module', { value: Module, writable: true, configurable: true, enumerable: false });
+  // The module of an installed binary, for a loader that would read it only to compile it (see
+  // compiledInstalled): undefined to read it as usual.
+  Object.defineProperty(globalThis, Symbol.for('sandburg.compiledWasm'), {
+    value: (path: unknown) => (typeof path === 'string' ? (compiledInstalled(path) ?? undefined) : undefined),
+    configurable: true,
+  });
   // What Next.js awaits before it loads its bindings: the compiles under way, COMPILE_WAIT_MS at most.
   Object.defineProperty(globalThis, Symbol.for('sandburg.wasmCompiled'), {
     value: () => {
@@ -214,6 +221,29 @@ function installCompiledModules(): void {
     },
     configurable: true,
   });
+}
+
+/**
+ * The module compiled of the installed file at `path` (absolute), once compiled, for a loader that
+ * would read the file only to compile it: Turbopack's (`new WebAssembly.Module(fs.readFileSync(…))`,
+ * see SOURCE_PATCHES in adapters/node/install-rules.ts). The read cost a copy of all of it (146 MB,
+ * ~0.09 s of the runtime's thread), and WebAssembly.Module a comparison with the download (~0.07 s)
+ * to know the program had not changed its copy. Here there is no copy: the module is of the very
+ * file the host serves at that path, and only for a file still as the host serves it (Vfs.isInstalled),
+ * so a read would have got the same bytes. The download's memory goes: no read needs it now.
+ */
+function compiledInstalled(file: string): WebAssembly.Module | null {
+  const root = `${projectRoot}/`;
+  if (thread || !file.startsWith('/')) return null;
+  const path = norm(file);
+  if (!path.startsWith(root) || !vfs.isInstalled(path)) return null;
+  const key = `f/${path.slice(root.length)}`;
+  const module = compiledOnSide.get(key)?.module;
+  if (!module) return null;
+  onSide.delete(key);
+  // A read all the same: the next run's preload bundle names the binary, for the page to download and compile it.
+  noteRead(key);
+  return module;
 }
 
 /**

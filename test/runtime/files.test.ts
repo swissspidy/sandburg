@@ -291,6 +291,41 @@ const bundled = require('bundled');
   assert.equal(out.stdout, 'true true true true true 1 TypeError from the bundle\n');
 });
 
+test("installed files: a loader gets the module of an installed binary compiled on the side without reading it, and only while it is as installed", async () => {
+  const wasm = (pad: string) => '\0asm\x01\0\0\0' + '\0' + String.fromCharCode(100) + '\x01x' + pad.repeat(98);
+  const big = {
+    files: { ...install.files, 'node_modules/big/big.wasm': wasm('p'), 'node_modules/big/other.wasm': wasm('q'), 'node_modules/big/same.wasm': wasm('r') },
+    bundled: [...install.bundled, 'node_modules/big/other.wasm'],
+    side: ['node_modules/big/big.wasm', 'node_modules/big/same.wasm'],
+  };
+  const main = {
+    'main.js': `const fs = require('fs');
+const bundled = require('bundled');
+(async () => {
+  await globalThis[Symbol.for('sandburg.wasmCompiled')]();
+  // What Turbopack's loader asks first (SOURCE_PATCHES).
+  const compiled = globalThis[Symbol.for('sandburg.compiledWasm')];
+  const sections = (m) => new TextDecoder().decode(WebAssembly.Module.customSections(m, 'x')[0]).slice(0, 1);
+  const a = compiled('/app/node_modules/big/../big/big.wasm');
+  // Not compiled on the side, not a path, not absolute: read as usual.
+  const none = [compiled('/app/node_modules/big/other.wasm'), compiled(42), compiled('node_modules/big/big.wasm')];
+  // A binary the program wrote is not the installed one.
+  fs.writeFileSync('/app/node_modules/big/same.wasm', fs.readFileSync('/app/node_modules/big/other.wasm'));
+  const written = compiled('/app/node_modules/big/same.wasm');
+  // The binary not read for it is still read as it is installed.
+  const read = fs.readFileSync('/app/node_modules/big/big.wasm', 'latin1');
+  console.log(a instanceof WebAssembly.Module && sections(a), none.every((m) => m === undefined), written, sections(new WebAssembly.Module(fs.readFileSync('/app/node_modules/big/same.wasm'))), read.length, bundled);
+  setTimeout(() => {}, 2000);
+})();`,
+  };
+  // Reported as read all the same: the next run's preload bundle names it, for the page to compile it.
+  const reported = ({ asked }: { asked: string[] }) => asked.some((a) => a.includes('/read?') && a.includes(encodeURIComponent('f/node_modules/big/big.wasm')));
+  const out = await h.runInstalled(main, big, '/app/main.js', { prefetch: true, prepare: 300, until: reported });
+  assert.equal(out.fatal, null);
+  assert.equal(out.stdout, 'p true undefined q 110 from the bundle\n');
+  assert.ok(reported(h));
+});
+
 for (const delay of [300, 1000]) {
   test(`installed files: a file downloaded on the side is downloaded once when the file helper starts ${delay} ms late`, async () => {
     // As on a loaded machine: the helper, prepared before init, spins before it handles a message, so

@@ -530,6 +530,15 @@ export const SOURCE_PATCHES: { file: RegExp; from: string | RegExp; to: string }
     to: "$1$2    await globalThis[Symbol.for('sandburg.wasmCompiled')]?.(); // sandburg: see SOURCE_PATCHES\n",
   },
   {
+    // ...and Turbopack's loader takes that module without reading the binary, which it read only to
+    // compile it: a 146 MB copy, and a comparison with the download to know the copy was unchanged
+    // (compiledInstalled in node-runtime/host-files.ts). Outside the runtime, or for a binary the
+    // program wrote, it reads and compiles the binary as before.
+    file: /(^|\/)node_modules\/@swissspidy\/next-turbopack-wasi\/index\.cjs$/,
+    from: 'new WebAssembly.Module(fs.readFileSync(wasmPath))',
+    to: "(globalThis[Symbol.for('sandburg.compiledWasm')]?.(wasmPath) ?? new WebAssembly.Module(fs.readFileSync(wasmPath))) /* sandburg: see SOURCE_PATCHES */",
+  },
+  {
     // Next.js 16 runs Turbopack unless told otherwise, and Turbopack's WebAssembly build is opt-in
     // (framework.ts): with SWC's WebAssembly build (NEXT_TEST_WASM), no bundler flag means webpack.
     // `--turbopack` stays.

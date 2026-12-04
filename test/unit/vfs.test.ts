@@ -168,3 +168,22 @@ test("a path's listeners hear of its entries' changes, and with recursive of all
   vfs.write('/app/w/top', bytes);
   assert.deepEqual(heard, []);
 });
+
+test('a file is installed until it is written, renamed or read into memory; a large one read is held weakly and stays installed', () => {
+  const vfs = new Vfs((path) => new Uint8Array(path.endsWith('.wasm') ? 8 << 20 : 4));
+  vfs.addRemote('/app/node_modules/a/a.wasm', 8 << 20);
+  vfs.addRemote('/app/node_modules/a/small.js', 4);
+  vfs.addRemote('/app/node_modules/a/b.wasm', 8 << 20);
+  vfs.addRemote('/app/node_modules/a/c.wasm', 8 << 20);
+  assert.equal(vfs.isInstalled('/app/node_modules/a/../a/a.wasm'), true);
+  vfs.read('/app/node_modules/a/a.wasm');
+  assert.equal(vfs.isInstalled('/app/node_modules/a/a.wasm'), true);
+  vfs.read('/app/node_modules/a/small.js');
+  assert.equal(vfs.isInstalled('/app/node_modules/a/small.js'), false);
+  vfs.write('/app/node_modules/a/b.wasm', new Uint8Array(8 << 20));
+  assert.equal(vfs.isInstalled('/app/node_modules/a/b.wasm'), false);
+  vfs.rename('/app/node_modules/a/c.wasm', '/app/node_modules/a/d.wasm');
+  assert.equal(vfs.isInstalled('/app/node_modules/a/d.wasm'), false);
+  assert.equal(vfs.isInstalled('/app/node_modules/a/c.wasm'), false);
+  assert.equal(vfs.isInstalled('/app/node_modules/a'), false);
+});
