@@ -80,9 +80,13 @@ export function bundleFiles(bytes: Uint8Array): [string, Uint8Array, string][] {
  * of the download instead of making it. Only a program's runtime does (not its threads).
  */
 const onSide = new Map<string, { state: Int32Array; shared: SharedArrayBuffer; byPage?: boolean }>();
+/** Files no read will take from a download on the side (see compiledInstalled), by key. */
+const releasedSide = new Set<string>();
 
 function downloadOnSide(mode: string, rel: string, size: number): void {
   if (thread || !installKey) return;
+  // A binary whose module a loader took (compiledInstalled): its download is not needed.
+  if (releasedSide.has(`${mode}/${rel}`)) return;
   // One the page is downloading already (sideFiles in adapters/node/browser.ts), and compiling.
   const byPage = prefetched[`${base}/nm/${installKey}/${mode}/${rel}?side=1`];
   if (byPage) {
@@ -232,15 +236,18 @@ function installCompiledModules(): void {
  * file the host serves at that path, and only for a file still as the host serves it (Vfs.isInstalled),
  * so a read would have got the same bytes. The download's memory goes: no read needs it now.
  */
-function compiledInstalled(file: string): WebAssembly.Module | null {
+function compiledInstalled(path: string): WebAssembly.Module | null {
   const root = `${projectRoot}/`;
-  if (thread || !file.startsWith('/')) return null;
-  const path = norm(file);
-  if (!path.startsWith(root) || !vfs.isInstalled(path)) return null;
+  // Only a normal path: one fs would resolve differently (through a file, say) is read as usual.
+  if (thread || !path.startsWith(root) || norm(path) !== path || !vfs.isInstalled(path)) return null;
   const key = `f/${path.slice(root.length)}`;
   const module = compiledOnSide.get(key)?.module;
   if (!module) return null;
+  // Its download goes, wherever it is: taken for a read (onSide), or still the page's, if the
+  // preload bundle that names it has not been read yet (prefetched; see downloadOnSide).
+  releasedSide.add(key);
   onSide.delete(key);
+  delete prefetched[`${base}/nm/${installKey}/${key}?side=1`];
   // A read all the same: the next run's preload bundle names the binary, for the page to download and compile it.
   noteRead(key);
   return module;
