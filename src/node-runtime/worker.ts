@@ -98,7 +98,7 @@ export let base = '/__sandburg';
 /** What the process's standard input holds (a synchronous child's `input`): fd 0 and process.stdin read it. */
 export let stdinInput: Uint8Array | undefined;
 export let installKey: string | null = null;
-let projectRoot = '/app';
+export let projectRoot = '/app';
 
 /**
  * Installed files come from the host one synchronous request each, or from the install's preload
