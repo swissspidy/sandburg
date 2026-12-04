@@ -92,14 +92,16 @@ function nextGoHandler(files: FileTree, app: string | undefined): string | null 
   const webpack = forcesWebpack(packageJson);
   if (dependsOn(GO_WASI, packageJson) && !webpack) return null;
   const rels = Object.keys(files).filter((p) => p.startsWith(root)).map((p) => p.slice(root.length));
-  // Next.js reads app/ and pages/ at the root, else in src/, and proxy.go beside them.
+  // Next.js reads app/ and pages/ at the root, else in src/, and proxy.go beside them; it builds
+  // neither route.go nor proxy.go without experimental.goRoutes (a route.go answers 500 saying so).
   const has = (dir: string) => rels.some((p) => p.startsWith(dir));
   const level = !has('app/') && !has('pages/') && (has('src/app/') || has('src/pages/')) ? 'src/' : '';
   const route = new RegExp(`^${level}app/(?:[^_/][^/]*/)*route\\.go$`);
   // Comments left out (a line comment does not start after a colon: not a URL's //).
   const config = (p: string) => codeOnly(String(files[`${root}${p}`]));
   const goRoutes = rels.some((p) => /^next\.config\.[cm]?[jt]s$/.test(p) && /\bgoRoutes\s*:\s*(?!false\b)[^\s,}]/.test(config(p)));
-  const found = rels.find((p) => route.test(p) || (goRoutes && p === `${level}proxy.go`));
+  if (!goRoutes) return null;
+  const found = rels.find((p) => route.test(p) || p === `${level}proxy.go`);
   if (found === undefined) return null;
   return webpack && dependsOn(GO_WASI, packageJson)
     ? `${root}${found}: Next.js handlers written in Go (route.go, proxy.go) are built by Turbopack, and this app runs next dev with --webpack: drop --webpack to use ${GO_WASI}`
