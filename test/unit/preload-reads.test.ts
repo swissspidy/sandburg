@@ -84,3 +84,16 @@ test('a large file the helper downloads on the side is not read until a run says
   assert.equal((await report(key, ['f/node_modules/p/package.json']))?.status, 204);
   assert.ok((await preloadEntries(key)).includes('f:node_modules/p/package.json'));
 });
+
+test("a side download never empties the read list (that would mean no run said what it read)", async () => {
+  const lone = 'f'.repeat(24);
+  mkdirSync(join(root, 'installs', lone, 'node_modules/p'), { recursive: true });
+  writeFileSync(join(root, 'installs', lone, 'node_modules/p/big.wasm'), 'w');
+  writeFileSync(join(root, 'installs', lone, 'node_modules/p/a.js'), 'module.exports = 1;');
+  grantReads(lone, Promise.resolve('s-own'));
+  await new Promise((r) => setImmediate(r));
+  assert.equal((await report(lone, ['f/node_modules/p/big.wasm']))?.status, 204);
+  assert.equal((await request(`/__sandburg/nm/${lone}/f/node_modules/p/big.wasm`, { side: '1' }))?.status, 200);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(await preloadEntries(lone), ['f:node_modules/p/big.wasm']);
+});

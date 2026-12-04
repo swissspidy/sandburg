@@ -119,7 +119,8 @@ async function markRead(key: string, entries: string[], sandbox: string | undefi
 async function unmarkRead(key: string, entry: string, sandbox: string | undefined): Promise<void> {
   if (!sandbox || !readers.get(key)?.has(sandbox)) return;
   const read = await readList(key);
-  if (read.delete(entry)) markDirty(`${key}-read`);
+  // Never the last entry: an empty list would mean no run said what it read (every file loaded, see preloadEntries).
+  if (read.size > 1 && read.delete(entry)) markDirty(`${key}-read`);
 }
 
 /** A file a runtime asked for: loaded (recordLoad), and read if the runtime's sandbox is one of the install's (markRead). */
