@@ -558,3 +558,27 @@ test("Next.js' webpack cache stores only in a seed run, or in an app's run when 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Next.js waits for the runtime's compile of its WebAssembly bindings before it loads them (CommonJS and ESM), and nothing outside the runtime", async () => {
+  // next/dist/build/swc/index.js 16.5, as published (the start of loadBindings' promise).
+  const source = `async function loadBindings(useWasmBinary = false) {
+    pendingBindings = new Promise(async (resolve, reject)=>{
+        let attempts = [];
+        resolve(attempts);
+    });
+    return pendingBindings;
+}
+module.exports = { loadBindings };
+`;
+  for (const path of ['node_modules/next/dist/build/swc/index.js', 'node_modules/next/dist/esm/build/swc/index.js']) {
+    const patch = SOURCE_PATCHES.filter((p) => p.file.test(path));
+    assert.equal(patch.length, 1, path);
+    const out = source.replace(patch[0].from, patch[0].to);
+    assert.match(out, /pendingBindings = new Promise\(async \(resolve, reject\)=>\{\n\s+await globalThis\[Symbol\.for\('sandburg\.wasmCompiled'\)\]\?\.\(\);/);
+  }
+  // Without the runtime's hook it goes on as published.
+  const mod = { exports: {} as { loadBindings(): Promise<unknown> } };
+  const patched = source.replace(SOURCE_PATCHES.find((p) => p.file.test('node_modules/next/dist/build/swc/index.js'))!.from, SOURCE_PATCHES.find((p) => p.file.test('node_modules/next/dist/build/swc/index.js'))!.to);
+  new Function('module', 'let pendingBindings;\n' + patched)(mod);
+  assert.deepEqual(await mod.exports.loadBindings(), []);
+});

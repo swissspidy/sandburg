@@ -134,6 +134,7 @@ interface HostInstall {
     resolved: Record<string, string>;
     lockfile: boolean;
     preload?: string | null;
+    sideFiles?: string[];
     filesBundle?: string | null;
     devCache?: {
         key: string;

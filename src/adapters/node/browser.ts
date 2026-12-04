@@ -27,6 +27,8 @@ export interface HostInstall {
    */
   /** The bundle of files earlier runs of this install loaded (see index.ts), or null. */
   preload?: string | null;
+  /** Installed files the preload bundle only names, which the page downloads as it starts the runtime (see sideFiles in preload.ts). */
+  sideFiles?: string[];
   /** A bundle of project files to start with (the Next.js seed cache, see index.ts), or null. */
   filesBundle?: string | null;
   /** Dev servers' caches from an earlier run (Vite's pre-bundled dependencies), and where they live. */
@@ -353,6 +355,7 @@ export function createAdapter(): RuntimeAdapter {
         installKey: host.key,
         preload: host.preload ?? null,
         filesBundle: host.filesBundle ?? null,
+        sideFiles: host.sideFiles,
         compileCache: host.compileCache ?? null,
         compileAhead: frameworkInfo(ctx.framework)?.node?.compileAhead,
         nodeModules,
