@@ -59,9 +59,12 @@ with `patches/v<version>.patch`, and stops unless the release's tag names the co
 `patches/v<version>.commit`. The build uses the checkout's nightly Rust with panics set to unwind,
 so a Turbopack task that panics reports an error instead of ending the dev server. It then writes the
 package. The [Next.js Turbopack WASI workflow](../../.github/workflows/next-turbopack-wasi.yml) runs the
-build and tests the package with `smoke.mjs`. A run started by hand with `publish` set also stages it
-on npm; a maintainer then approves the stage (under Staged Packages on npmjs.com, or with
-`npm stage approve <id>`) before the version is public.
+build and tests the package with `smoke.mjs`. A change to what goes into the package (a patch, the
+loader, the build scripts) that lands on `main` also stages the package on npm, as the next build of
+the newest patched release, and so does a run started by hand with `publish` set. A maintainer then
+approves the stage (under Staged Packages on npmjs.com, or with `npm stage approve <id>`) before the
+version is public. Sandburg's E2E test runs the newest published build of its fixture's release, so
+a new build needs no change there.
 
 The patch fixes three things the WebAssembly build needs, and sets the defaults above:
 

@@ -3,11 +3,17 @@
 # (smoke.mjs: next dev --turbopack serves a page and a route handler, and an edit).
 #
 # - On a pull request that changes the package or this workflow: build and test at the newest
-#   release with a patch (BUILD_NEXT below).
+#   release with a patch (the newest patches/v<version>.patch).
+# - On a push to main that changes what goes into the package (a patch, the loader, the build
+#   scripts): the same, then stage it on npm, as the next build of that release. Its README, its
+#   smoke test or this workflow alone do not make a new build.
 # - workflow_dispatch: build and test the given release. With publish, then stage the package on npm
 #   (npm's trusted publishing, as release.yml stages sandburg). The package's trusted publisher names
 #   this workflow and the npm-next-turbopack-wasi environment. A staged version goes public once a
-#   maintainer approves it on npmjs.com.
+#   maintainer approves it on npmjs.com: staging never publishes on its own.
+#
+# A build's version is the one after the newest published build of its release: a build staged and
+# not approved yet is not counted, so approve (or reject) one before the next is staged.
 #
 # Versions are <next>-sandburg.<n>. latest is the newest build of the newest patched release; a build
 # of an older release gets next-<version>, so latest never moves back.
@@ -16,6 +22,14 @@ name: Next.js Turbopack WASI
 on:
   pull_request:
     paths: ["packages/next-turbopack-wasi/**", ".github/workflows/next-turbopack-wasi.yml"]
+  push:
+    branches: [main]
+    paths:
+      - "packages/next-turbopack-wasi/patches/**"
+      - "packages/next-turbopack-wasi/*.cjs"
+      - "packages/next-turbopack-wasi/wasi-*.mjs"
+      - "packages/next-turbopack-wasi/build.sh"
+      - "packages/next-turbopack-wasi/package-json.mjs"
   workflow_dispatch:
     inputs:
       next:
@@ -32,11 +46,9 @@ on:
 permissions: {}
 
 concurrency:
+  # Pushes to main one after another: each counts the builds the one before published.
   group: next-turbopack-wasi-${{ github.ref }}-${{ inputs.next }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  BUILD_NEXT: "16.5.0"
 
 jobs:
   build:
@@ -65,7 +77,8 @@ jobs:
       - name: Build
         id: build
         run: |
-          if [ "$NEXT_VERSION" = unset ]; then NEXT_VERSION="$BUILD_NEXT"; fi
+          newest="$(ls packages/next-turbopack-wasi/patches/ | sed -n 's/^v\(.*\)\.patch$/\1/p' | sort -V | tail -n1)"
+          if [ "$NEXT_VERSION" = unset ]; then NEXT_VERSION="$newest"; fi
           if [ -z "$PACKAGE_VERSION" ]; then
             # The build after the newest published one of this release: a build is never labelled as
             # an earlier one (Sandburg tells builds apart by version, TURBOPACK_UNCACHED).
@@ -89,7 +102,6 @@ jobs:
           export PACKAGE_VERSION
           # The stage takes one dist-tag: latest for the newest release with a patch here, else
           # next-<version>, so that latest never moves back.
-          newest="$(ls packages/next-turbopack-wasi/patches/ | sed -n 's/^v\(.*\)\.patch$/\1/p' | sort -V | tail -n1)"
           if [ "$NEXT_VERSION" = "$newest" ]; then tag=latest; else tag="next-$NEXT_VERSION"; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           packages/next-turbopack-wasi/build.sh "$NEXT_VERSION" "$RUNNER_TEMP/package"
@@ -108,7 +120,7 @@ jobs:
   publish:
     name: Stage on npm
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm-next-turbopack-wasi

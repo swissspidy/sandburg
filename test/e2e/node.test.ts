@@ -749,12 +749,25 @@ for (const [parent, server] of Object.entries(crashCases)) {
   });
 }
 
+/**
+ * The newest published build of @swissspidy/next-turbopack-wasi for Next.js `next`: dist-tag latest
+ * when it is that release's, else next-<release>. A build the workflow stages and a maintainer
+ * approves is what this test runs next, without a change here.
+ */
+async function newestTurbopackWasi(next: string): Promise<string> {
+  const res = await fetch('https://registry.npmjs.org/-/package/@swissspidy%2fnext-turbopack-wasi/dist-tags', { signal: AbortSignal.timeout(30_000) });
+  const tags = (await res.json()) as Record<string, string>;
+  const version = [tags.latest, tags[`next-${next}`]].find((v) => v?.startsWith(`${next}-sandburg.`));
+  assert.ok(version, `no build of @swissspidy/next-turbopack-wasi for Next.js ${next}: ${JSON.stringify(tags)}`);
+  return version;
+}
+
 test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next dev with Turbopack, HMR included, and its next run starts from Turbopack's cache", async () => {
   const dir = fixture('next-app-router');
   const plain = await loadProject(dir);
   const pkg = JSON.parse(String(plain.files['package.json'])) as { dependencies: Record<string, string> };
   assert.equal(pkg.dependencies.next, '16.5.0', 'the package below is built for this release');
-  pkg.dependencies['@swissspidy/next-turbopack-wasi'] = '16.5.0-sandburg.2';
+  pkg.dependencies['@swissspidy/next-turbopack-wasi'] = await newestTurbopackWasi(pkg.dependencies.next);
   const project = projectFromFiles({ ...plain.files, 'package.json': JSON.stringify(pkg, null, 2) }, { name: 'next-turbopack-wasi', path: 'next-turbopack-wasi' });
   const own = ((await import(`${dir}/checks.spec.ts`)) as { default: Checks }).default;
   const hmr = ((await import(`${dir}/hmr.spec.ts`)) as { default: Checks }).default;
