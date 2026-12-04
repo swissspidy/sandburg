@@ -86,6 +86,22 @@ index f3ee9317..f7c00350 100644
      let mut path = env::temp_dir();
      path.push(format!("next-panic-{:x}.log", rand::random::<u128>()));
      path
+diff --git a/turbopack/crates/turbo-tasks-fs/src/disk.rs b/turbopack/crates/turbo-tasks-fs/src/disk.rs
+index 7a3db3d7..d046f851 100644
+--- a/turbopack/crates/turbo-tasks-fs/src/disk.rs
++++ b/turbopack/crates/turbo-tasks-fs/src/disk.rs
+@@ -1443,6 +1443,11 @@ impl FileSystem for DiskFileSystem {
+ 
+                         fn write_file(path: &Path, file: &File) -> io::Result<()> {
+                             let write = |output: &mut std::fs::File| {
++                                // On WASI, io::copy writes 8 KiB at a time, and every write is a
++                                // call to the host: a file's bytes in one write instead.
++                                #[cfg(target_os = "wasi")]
++                                std::io::Write::write_all(output, &file.content().to_bytes())?;
++                                #[cfg(not(target_os = "wasi"))]
+                                 std::io::copy(&mut file.read(), output)?;
+                                 #[cfg(unix)]
+                                 output.set_permissions(file.meta.permissions.into())?;
 diff --git a/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs b/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs
 index 47d1b8b9..35eedb1c 100644
 --- a/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs

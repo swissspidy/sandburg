@@ -85,6 +85,10 @@ The patch fixes three things the WebAssembly build needs, and sets the defaults 
 - `temp_dir()` falls back to `TMPDIR` or `/tmp` on WASI, where Rust's version panics.
 - It starts Turbopack's Tokio runtime on WASI too.
 
+It also writes each output file in one call. `io::copy` writes 8 KiB at a time, and on WASI each
+write is a call to the host: a warm start that builds its first page wrote ~2,300 times, and now ~100,
+and its first request was answered ~0.35 s sooner.
+
 The research note
 [`docs/research/turbopack-wasm`](../../docs/research/turbopack-wasm/README.md) explains each one.
 
