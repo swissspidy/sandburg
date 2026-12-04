@@ -80,3 +80,4 @@ Each decision, with its status, as its own header gives them (a new ADR adds its
 | [0074](0074-browser-runtime-export.md) | The browser runtime as a subpath export; Playwright an optional peer dependency | Accepted |
 | [0075](0075-serve.md) | `sandburg serve`: a project in your own browser, outside the sandbox | Accepted |
 | [0076](0076-corpus-generated-not-committed.md) | The fidelity corpus is generated where it is needed, not committed | Accepted |
+| [0077](0077-webassembly-programs.md) | WebAssembly programs in child_process | Accepted |

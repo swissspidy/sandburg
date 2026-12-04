@@ -117,6 +117,12 @@ export interface ThreadInit {
     sync?: SharedArrayBuffer;
     /** What its stdin reads (spawnSync's `input`). */
     stdin?: Uint8Array;
+    /**
+     * Its stdin is the parent's pipe: it reads what the parent writes, until the parent ends it
+     * ({ type: 'stdin' } messages). Only for a WebAssembly program (wasi-program.ts) so far; another
+     * child's stdin is empty, as before.
+     */
+    stdinPipe?: boolean;
   };
   /** A thread (at any depth) of the app's own process, not of a child process (see WASM_CRASH_CHANNEL). */
   mainProcess?: boolean;
@@ -214,6 +220,8 @@ export type ToWorker =
   | { type: 'request-cancel'; id: number }
   /** A message for the program (with init.ipc): process.on('message'). */
   | { type: 'message'; data: unknown }
+  /** What the parent wrote to a child's stdin (with init.process.stdinPipe); null when it ended it. */
+  | { type: 'stdin'; data: Uint8Array | null }
   /** A WebSocket from the app frame to a virtual server (see websocket.ts). */
   /** Writes a project file, as an editor would (file watchers see the change). */
   | { type: 'write-file'; path: string; content: string }

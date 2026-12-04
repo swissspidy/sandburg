@@ -349,7 +349,7 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
   if (!wasiChildThread() && Object.keys(msg.nodeModules ?? {}).some((rel) => WASI_PACKAGE_JSON.test(rel))) warmRuntimes(msg.base, WARM_RUNTIMES);
 
   const child = thread?.process;
-  proc = createProcess({ cwd: msg.cwd, env: { NODE_ENV: 'development', HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin', TMPDIR: '/tmp', ...msg.env }, argv: ['/usr/local/bin/node'], write, send: msg.ipc || child?.ipc ? (data) => post({ type: 'message', data }) : undefined, stdin: child?.stdin });
+  proc = createProcess({ cwd: msg.cwd, env: { NODE_ENV: 'development', HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin', TMPDIR: '/tmp', ...msg.env }, argv: ['/usr/local/bin/node'], write, send: msg.ipc || child?.ipc ? (data) => post({ type: 'message', data }) : undefined, stdin: child?.stdin, stdinPipe: child?.stdinPipe });
   stdinInput = child?.stdin;
   // A child process (a thread init with its process) too; not a worker thread, whose process is its parent's.
   if (!thread || child) reportSignalListeners(proc);
@@ -1013,6 +1013,7 @@ self.addEventListener('message', (e: MessageEvent<ToWorker>) => {
     proc.emit('disconnect');
   }
   else if (msg.type === 'message') proc?.emit('message', msg.data);
+  else if (msg.type === 'stdin') (proc?.stdin as { push(chunk: Uint8Array | null): void } | undefined)?.push(msg.data && Buffer.from(msg.data));
   else if (msg.type === 'signal') signal(msg.name);
   else if (msg.type === 'wt-message') {
     adoptMailboxes(e.ports, msg.mailboxes);
