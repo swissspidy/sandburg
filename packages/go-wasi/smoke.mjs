@@ -105,6 +105,12 @@ try {
 
   go(['build', `-overlay=${join(dir, 'overlay.json')}`, '-mod=readonly', '-buildvcs=false', '-trimpath', '-o', join(dir, 'program'), '.']);
   assert.equal(runWasm(join(dir, 'program'), ['smoke']), 'hello smoke wasip1 wasm default 1 2\n');
+  // A replacement inside the package's own directory still records the logical file name with -trimpath.
+  mkdirSync(join(dir, 'app/where/.gen'), { recursive: true });
+  writeFileSync(join(dir, 'app/where/.gen/main.go'), 'package main\n\nimport (\n\t"fmt"\n\t"runtime"\n)\n\nfunc main() {\n\t_, file, _, _ := runtime.Caller(0)\n\tfmt.Println(file)\n}\n');
+  writeFileSync(join(dir, 'where.json'), JSON.stringify({ Replace: { 'where/main.go': join(dir, 'app/where/.gen/main.go') } }));
+  go(['build', `-overlay=${join(dir, 'where.json')}`, '-trimpath', '-o', join(dir, 'where'), './where']);
+  assert.equal(runWasm(join(dir, 'where')), 'example.com/smoke/where/main.go\n');
   // Quoted -ldflags, and -gcflags for one package (not main, which uses generics).
   go(['build', "-ldflags=-X 'main.message=hello world'", '-gcflags=example.com/smoke/greet=-lang=go1.17', '-o', join(dir, 'program'), '.']);
   assert.equal(runWasm(join(dir, 'program'), ['flags']), 'hello flags wasip1 wasm hello world 1 2\n');

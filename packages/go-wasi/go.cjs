@@ -312,8 +312,11 @@ function build(args) {
       // Source file names as the compiler records them: a file from the overlay under its own name,
       // and with -trimpath, the package's directory as its import path.
       const shown = trimpath ? (pkg.Module ? path.posix.join(pkg.Module.Path, path.relative(pkg.Module.Dir, pkg.Dir).split(path.sep).join('/')) : pkg.ImportPath) : pkg.Dir;
-      const rewrites = trimpath ? [`${pkg.Dir}=>${shown}`] : [];
+      // The compiler applies the first rewrite that matches, so replaced
+      // files come before the package directory (as go build orders them).
+      const rewrites = [];
       for (const file of pkg.GoFiles) if (replace(path.join(pkg.Dir, file)) !== path.join(pkg.Dir, file)) rewrites.push(`${replace(path.join(pkg.Dir, file))}=>${trimpath ? path.posix.join(shown, file) : path.join(pkg.Dir, file)}`);
+      if (trimpath) rewrites.push(`${pkg.Dir}=>${shown}`);
       if (rewrites.length) compileArgs.push('-trimpath', rewrites.join(';'));
       if (pkg.EmbedPatterns?.length) {
         fs.writeFileSync(path.join(dir, 'embedcfg'), JSON.stringify(embedConfig(pkg, replace)));
