@@ -6,7 +6,8 @@
  * (ThreadHost.relay). CLIs relaunch themselves this way, e.g. with `--conditions=development`.
  * Other commands (`shell: true`, sh -c, npm scripts, package binaries such as `vite` or `tsx`) run
  * in the runtime's shell (shell.ts), whose programs are all Node programs; git or a C compiler
- * cannot run in the browser, and such a command exits with 127.
+ * cannot run in the browser, and such a command exits with 127. A WebAssembly program (wasip1) given
+ * by its path runs through a launcher that is the child's Node program (wasi-program.ts, ADR 0077).
  *
  * execSync, spawnSync and execFileSync run the same commands while this thread blocks: the shell
  * runs here, synchronously, and each Node program it starts (or the one given) runs in a child
@@ -24,6 +25,7 @@ import { devScriptRunning, shellStepsAhead } from './process-tree.ts';
 import { serveSyncChild, syncChannel, type SyncEnd } from './sync-child.ts';
 import type { ThreadInit, ToWorker } from './messages.ts';
 import { NODE_VALUE_FLAGS } from './names.ts';
+import { isWasm, wasiLauncher } from './wasi-program.ts';
 
 const notSupported = (what: string) => Object.assign(new Error(`${what} is not available in the browser runtime`), { code: 'ENOSYS', errno: -38 });
 
@@ -195,11 +197,13 @@ export function createChildProcess(host: ChildProcessHost) {
     const cwd = options.cwd ? host.resolvePath(options.cwd instanceof URL ? decodeURIComponent(options.cwd.pathname) : String(options.cwd)) : host.cwd();
     const env = Object.fromEntries(Object.entries(options.env ?? host.env()).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])) as Record<string, string>;
     const common = { argv, cwd, env, stdio };
-    if (options.shell || !isNode(argv[0] ?? '', options.execPath ?? execPath)) {
+    // A WebAssembly program (wasi-program.ts) runs its launcher as the child's Node program.
+    const wasm = options.shell ? null : wasmProgram(argv[0] ?? '', cwd);
+    if (!wasm && (options.shell || !isNode(argv[0] ?? '', options.execPath ?? execPath))) {
       // A shell command line (spawn(cmd, { shell: true }), exec) is the command as written; otherwise quote the arguments.
       return { ...common, kind: 'shell', script: options.shell ? argv.join(' ') : argv.map(shellQuote).join(' ') };
     }
-    const cmd = parseNodeArgs(argv.slice(1));
+    const cmd: NodeCommand = wasm ? { execArgv: [], evalCode: `(${wasiLauncher})(require)`, script: null, args: [wasm, ...args], version: false } : parseNodeArgs(argv.slice(1));
     if (cmd.version) {
       cmd.evalCode = 'console.log(process.version)';
       cmd.script = null;
@@ -234,9 +238,22 @@ export function createChildProcess(host: ChildProcessHost) {
       main,
       // process.argv[1]: none for node -e (as in Node), `-` or none for a program from stdin.
       ...(cmd.evalCode !== null ? { evalAs: script === undefined ? '[eval]' : '[stdin]', script: script ?? null } : {}),
-      process: { cwd, execArgv, conditions, preload: preload.map((p) => (p.startsWith('.') ? `${cwd}/${p}` : p)), ipc: stdio.includes('ipc') },
+      process: { cwd, execArgv, conditions, preload: preload.map((p) => (p.startsWith('.') ? `${cwd}/${p}` : p)), ipc: stdio.includes('ipc'), ...(wasm && stdio[0] === 'pipe' && stdin === undefined ? { stdinPipe: true } : {}) },
     };
     return { ...common, kind: 'node', init };
+  }
+
+  /** The WebAssembly program a command names (a path, not a name to look up): its absolute path, or null. */
+  function wasmProgram(command: string, cwd: string): string | null {
+    if (!command.includes('/')) return null;
+    const path = command.startsWith('/') ? command : `${cwd}/${command}`.replace(/\/\.\//g, '/');
+    try {
+      const vfs = host.vfs();
+      if (vfs.kind(path) !== 'file') return null;
+      return isWasm(vfs.read(path).subarray(0, 4)) ? path : null;
+    } catch {
+      return null;
+    }
   }
 
   class ChildProcess extends EventEmitter {
@@ -277,7 +294,24 @@ export function createChildProcess(host: ChildProcessHost) {
       const out = (fd: 1 | 2) => (stdio[fd] === 'pipe' ? new Readable({ read() {} }) : null);
       this.stdout = out(1);
       this.stderr = out(2);
-      this.stdin = stdio[0] === 'pipe' ? new Writable({ write: (_c, _e, cb) => cb() }) : null;
+      // A child whose stdin is the pipe (init.process.stdinPipe) gets what is written; another's is dropped.
+      const toStdin = (data: Uint8Array | null) => this.worker?.postMessage({ type: 'stdin', data } satisfies ToWorker);
+      // Its end once: when the pipe ends, or is destroyed without ending.
+      let stdinEnded = false;
+      const endStdin = () => {
+        if (!stdinEnded) toStdin(null);
+        stdinEnded = true;
+      };
+      this.stdin =
+        stdio[0] !== 'pipe'
+          ? null
+          : init.process!.stdinPipe
+            ? new Writable({
+                write: (chunk: Uint8Array, _e, cb) => (toStdin(new Uint8Array(chunk)), cb()),
+                final: (cb) => (endStdin(), cb()),
+                destroy: (error, cb) => (endStdin(), cb(error)),
+              })
+            : new Writable({ write: (_c, _e, cb) => cb() });
       this.stdio = [this.stdin, this.stdout, this.stderr];
       for (const s of [this.stdout, this.stderr]) if (s && options.encoding && options.encoding !== 'buffer') s.setEncoding(options.encoding as BufferEncoding);
       let stderrTail = '';
