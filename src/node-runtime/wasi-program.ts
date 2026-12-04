@@ -10,7 +10,8 @@
  * it). The worker blocks in the program, so its calls that wait (stdin, a socket) are synchronous
  * requests to the process's thread, answered through shared memory:
  * - stdin: what the child's stdin receives, until it ends (Next.js ends a Go route by closing it).
- * - With SANDBURG_WASI_LISTEN=1, a listening socket, fd $SANDBURG_LISTEN_FD, behind an HTTP server
+ * - With SANDBURG_WASI_LISTEN=1, a listening socket, fd $SANDBURG_LISTEN_FD (above any file the program
+ *   opens), behind an HTTP server
  *   on port $SANDBURG_LISTEN_PORT (Go: net.FileListener(os.NewFile(fd, …))). The runtime's HTTP is
  *   message-level, so each request reaches the program as one connection carrying HTTP/1.1 bytes,
  *   with Connection: close, and its reply is parsed when it closes the connection.
@@ -30,6 +31,10 @@ export function wasiLauncher(load: (id: string) => unknown): void {
   const [file, ...args] = process.argv.slice(1);
   const EAGAIN = 6;
   const EBADF = 8;
+  // Sockets' fds are far above the files the program opens (WASI hands out the lowest free fd).
+  const SOCKETS = 0x40000000;
+  // What one reply carries: a read asks for at most this much, and the rest stays queued.
+  const READ_MAX = (1 << 20) - 1024;
   // The worker's request: ctl[0] is 0 while it waits, 1 once the reply is in `data`.
   const ctl = new Int32Array(new SharedArrayBuffer(8));
   const data = new SharedArrayBuffer(1 << 20);
@@ -54,7 +59,8 @@ export function wasiLauncher(load: (id: string) => unknown): void {
   interface Conn { input: Buffer[]; output: Buffer[]; closed: boolean; done(raw: Buffer): void }
   const conns = new Map<number, Conn>();
   const accepted: Conn[] = [];
-  let nextFd = 100;
+  let nextFd = SOCKETS + 1;
+  let listenerClosed = false;
   let waiting: (() => void) | null = null;
   const wake = () => {
     const w = waiting;
@@ -71,6 +77,12 @@ export function wasiLauncher(load: (id: string) => unknown): void {
   });
 
   const respond = (res: import('http').ServerResponse, method: string, raw: Buffer) => {
+    // Interim responses (1xx, such as 103 Early Hints) come before the final one.
+    while (/^HTTP\/1\.[01] 1\d\d /.test(raw.subarray(0, 16).toString('latin1'))) {
+      const end = raw.indexOf('\r\n\r\n');
+      if (end < 0) break;
+      raw = raw.subarray(end + 4);
+    }
     const head = raw.indexOf('\r\n\r\n');
     if (head < 0) {
       res.writeHead(502);
@@ -106,11 +118,12 @@ export function wasiLauncher(load: (id: string) => unknown): void {
   const ready = (sub: { type: string; fd?: number }) => {
     if (sub.type !== 'read') return true;
     if (sub.fd === 0) return stdin.length > 0 || stdinEnded;
-    if (sub.fd === listenFd) return accepted.length > 0;
+    if (sub.fd === listenFd) return accepted.length > 0 || listenerClosed;
     // A connection has its whole request from the start, then its end.
     return true;
   };
-  const take = (chunks: Buffer[], max: number) => {
+  const take = (chunks: Buffer[], asked: number) => {
+    const max = Math.min(asked, READ_MAX);
     const all = Buffer.concat(chunks);
     chunks.length = 0;
     if (all.length > max) chunks.push(all.subarray(max));
@@ -118,14 +131,13 @@ export function wasiLauncher(load: (id: string) => unknown): void {
   };
 
   const listen = process.env.SANDBURG_WASI_LISTEN === '1';
-  // fds 0-2 are stdio and 3 is the preopened `/`: the socket is the next one.
-  const listenFd = listen ? 4 : -1;
+  const listenFd = listen ? SOCKETS : -1;
   const start = (port: number | null) => {
     const env: Record<string, string> = { ...(process.env as Record<string, string>), PWD: process.cwd() };
     delete env.SANDBURG_WASI_LISTEN;
     if (port !== null) Object.assign(env, { SANDBURG_LISTEN_FD: String(listenFd), SANDBURG_LISTEN_PORT: String(port) });
-    const worker = new Worker(`(${wasiWorker})(require)`, { eval: true, workerData: { ctl: ctl.buffer, data, file, args, env, listenFd } });
-    worker.on('message', (m: { op: string; fd?: number; max?: number; bytes?: Uint8Array; code?: number; subs?: { i: number; type: string; fd?: number; ms?: number }[] }) => {
+    const worker = new Worker(`(${wasiWorker})(require)`, { eval: true, workerData: { ctl: ctl.buffer, data, file, args, env, listenFd, sockets: SOCKETS } });
+    worker.on('message', (m: { op: string; fd?: number; how?: number; max?: number; bytes?: Uint8Array; code?: number; subs?: { i: number; type: string; fd?: number; ms?: number }[] }) => {
       switch (m.op) {
         case 'exit':
           return process.exit(m.code);
@@ -133,6 +145,7 @@ export function wasiLauncher(load: (id: string) => unknown): void {
           if (stdin.length) return reply({ errno: 0 }, take(stdin, m.max!));
           return stdinEnded ? reply({ errno: 0 }, new Uint8Array(0)) : reply({ errno: EAGAIN });
         case 'accept': {
+          if (listenerClosed) return reply({ errno: EBADF });
           const conn = accepted.shift();
           if (!conn) return reply({ errno: EAGAIN });
           const fd = nextFd++;
@@ -153,8 +166,15 @@ export function wasiLauncher(load: (id: string) => unknown): void {
         }
         case 'shutdown':
         case 'close': {
+          if (m.fd === listenFd) {
+            // Requests not accepted yet get no answer from the program.
+            if (m.op === 'close') listenerClosed = true;
+            for (const conn of listenerClosed ? accepted.splice(0) : []) conn.done(Buffer.alloc(0));
+            return reply({ errno: 0 });
+          }
           const conn = conns.get(m.fd!);
-          if (conn && !conn.closed) {
+          // The reply is complete once the program stops sending (shutdown's SHUT_WR, 2) or closes.
+          if (conn && !conn.closed && (m.op === 'close' || (m.how! & 2) !== 0)) {
             conn.closed = true;
             conn.done(Buffer.concat(conn.output));
           }
@@ -163,8 +183,15 @@ export function wasiLauncher(load: (id: string) => unknown): void {
         }
         case 'poll': {
           const fds = m.subs!.filter((s) => s.type !== 'clock');
-          const clock = m.subs!.find((s) => s.type === 'clock');
-          const now = () => fds.filter(ready).map((s) => s.i);
+          const start = Date.now();
+          const clocks = m.subs!.filter((s) => s.type === 'clock').map((s) => ({ i: s.i, at: start + Math.max(0, s.ms!) }));
+          // The ready descriptors, and every clock that is due.
+          const now = () => {
+            const t = Date.now();
+            const fired = clocks.filter((c) => c.at <= t).map((c) => c.i);
+            const list = fds.filter(ready).map((s) => s.i);
+            return list.length || fired.length ? list.concat(fired) : [];
+          };
           if (now().length) return reply({ ready: now() });
           let timer: ReturnType<typeof timers.setTimeout> | undefined;
           const finish = (list: number[]) => {
@@ -172,7 +199,7 @@ export function wasiLauncher(load: (id: string) => unknown): void {
             waiting = null;
             reply({ ready: list });
           };
-          if (clock) timer = timers.setTimeout(() => finish(now().concat(clock.i)), Math.max(0, clock.ms!));
+          if (clocks.length) timer = timers.setTimeout(() => finish(now()), Math.max(0, Math.min(...clocks.map((c) => c.at)) - Date.now()));
           const check = () => {
             const list = now();
             if (list.length) finish(list);
@@ -199,7 +226,18 @@ export function wasiLauncher(load: (id: string) => unknown): void {
         for (let i = 0; i < req.rawHeaders.length; i += 2) if (!/^(connection|transfer-encoding|content-length|keep-alive)$/i.test(req.rawHeaders[i])) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
         lines.push('Connection: close');
         if (payload.length || !/^(GET|HEAD)$/.test(req.method!)) lines.push(`Content-Length: ${payload.length}`);
-        accepted.push({ input: [Buffer.from(`${lines.join('\r\n')}\r\n\r\n`), payload], output: [], closed: false, done: (raw) => respond(res, req.method!, raw) });
+        if (listenerClosed) {
+          res.writeHead(502);
+          res.end();
+          return;
+        }
+        const conn: Conn = { input: [Buffer.from(`${lines.join('\r\n')}\r\n\r\n`), payload], output: [], closed: false, done: (raw) => respond(res, req.method!, raw) };
+        accepted.push(conn);
+        // A client that goes away before the program accepts its request: drop the request.
+        res.on('close', () => {
+          const i = accepted.indexOf(conn);
+          if (i >= 0) accepted.splice(i, 1);
+        });
         wake();
       });
     });
@@ -212,7 +250,7 @@ export function wasiLauncher(load: (id: string) => unknown): void {
     const { WASI } = load('node:wasi') as typeof import('wasi');
     const fs = load('fs') as typeof import('fs');
     const { Buffer } = load('buffer') as typeof import('buffer');
-    const { ctl: ctlBuffer, data, file, args, env, listenFd } = workerData as { ctl: SharedArrayBuffer; data: SharedArrayBuffer; file: string; args: string[]; env: Record<string, string>; listenFd: number };
+    const { ctl: ctlBuffer, data, file, args, env, listenFd, sockets } = workerData as { ctl: SharedArrayBuffer; data: SharedArrayBuffer; file: string; args: string[]; env: Record<string, string>; listenFd: number; sockets: number };
     const ctl = new Int32Array(ctlBuffer);
     const request = (msg: object) => {
       Atomics.store(ctl, 0, 0);
@@ -228,7 +266,7 @@ export function wasiLauncher(load: (id: string) => unknown): void {
     const base = (wasi as unknown as { wasiImport: Record<string, (...a: number[]) => number> }).wasiImport;
     let memory: WebAssembly.Memory;
     const view = () => new DataView(memory.buffer);
-    const isSocket = (fd: number) => fd === listenFd || fd >= 100;
+    const isSocket = (fd: number) => fd >= sockets;
     // The listening socket starts out non-blocking, as wasmtime's preopened sockets do: Go polls only an fd
     // whose flags say so (os.NewFile). A program that blocks in accept clears the flag (Rust: set_nonblocking(false)).
     const nonBlocking = new Set<number>(listenFd >= 0 ? [listenFd] : []);
@@ -276,8 +314,8 @@ export function wasiLauncher(load: (id: string) => unknown): void {
           return r.errno!;
         }
       },
-      sock_shutdown(fd) {
-        return request({ op: 'shutdown', fd }).errno!;
+      sock_shutdown(fd, how) {
+        return isSocket(fd) ? request({ op: 'shutdown', fd, how }).errno! : base.sock_shutdown(fd, how);
       },
       fd_close(fd) {
         return isSocket(fd) ? request({ op: 'close', fd }).errno! : base.fd_close(fd);
@@ -321,7 +359,13 @@ export function wasiLauncher(load: (id: string) => unknown): void {
           if (tag === 0) {
             const timeout = v.getBigUint64(p + 24, true);
             const absolute = v.getUint16(p + 40, true) & 1;
-            const ms = absolute ? Number(timeout / 1000000n) - Date.now() : Number(timeout / 1000000n);
+            let ms = Number(timeout / 1000000n);
+            if (absolute) {
+              // An absolute deadline is on the clock the program chose (realtime, monotonic, ...): read
+              // that clock as the program does, into the first event's slot, which is written below.
+              base.clock_time_get(v.getUint32(p + 16, true), 0n as never, out);
+              ms = Number((timeout - view().getBigUint64(out, true)) / 1000000n);
+            }
             subs.push({ i, type: 'clock', ms });
           } else subs.push({ i, type: tag === 1 ? 'read' : 'write', fd: v.getUint32(p + 16, true) });
         }

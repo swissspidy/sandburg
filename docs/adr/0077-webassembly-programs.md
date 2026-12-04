@@ -29,12 +29,13 @@ the runtime's `node:wasi`, `worker_threads` and `Atomics.wait` are enough to hos
   shared memory: stdin, a socket, and `poll_oneoff` on them. Stdout and stderr are written as they come,
   not a line at a time as `node:wasi`'s print does.
 - **Stdin is the parent's pipe.** A WebAssembly child spawned with `stdio[0]: 'pipe'` reads what the
-  parent writes until the parent ends it (`ThreadInit.process.stdinPipe`, `{ type: 'stdin' }`
-  messages). Next.js stops a Go route by closing its stdin. A Node child's stdin stays empty, as before:
+  parent writes until the parent ends (or destroys) it (`ThreadInit.process.stdinPipe`, `{ type: 'stdin' }`
+  messages). A synchronous child's stdin is its `input`, as a Node child's is. Next.js stops a Go route by closing its stdin. A Node child's stdin stays empty, as before:
   a program that reads its stdin to the end would wait for a parent that never ends it.
 - **A listening socket, opt-in.** With `SANDBURG_WASI_LISTEN=1` the launcher listens on a free port with
-  `http.createServer` and gives the program fd 4 as a listening socket (`SANDBURG_LISTEN_FD`,
-  `SANDBURG_LISTEN_PORT`). It starts out non-blocking, as wasmtime's preopened sockets do, because Go
+  `http.createServer` and gives the program a listening socket (`SANDBURG_LISTEN_FD`,
+  `SANDBURG_LISTEN_PORT`). Sockets' fds start at 2^30, far above the files the program opens: WASI
+  hands out the lowest free fd, so a socket at fd 4 would have taken the first file's. It starts out non-blocking, as wasmtime's preopened sockets do, because Go
   polls only an fd whose flags say so; a program that blocks in `accept` clears the flag. The runtime's
   HTTP is message-level (a local `http.request` is handed to the `http.Server`; a `net` server gets no
   requests from the page), so each request reaches the program as one connection carrying HTTP/1.1

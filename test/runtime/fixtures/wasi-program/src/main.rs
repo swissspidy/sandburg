@@ -2,7 +2,7 @@
 //!   args <code>   prints its arguments, $GREETING and the file names in /app, exits with <code>
 //!   cat           copies stdin to stdout until stdin ends, then prints "stdin ended"
 //!   serve         answers HTTP on the listening socket in $SANDBURG_LISTEN_FD (port $SANDBURG_LISTEN_PORT)
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::net::TcpListener;
 use std::os::wasi::io::FromRawFd;
 
@@ -29,8 +29,15 @@ fn main() {
             let listener = unsafe { TcpListener::from_raw_fd(fd) };
             // The socket starts out non-blocking: accept here waits.
             listener.set_nonblocking(false).unwrap();
+            // A file opened while the socket is open (the program itself) gets an fd of its own: WASI
+            // hands out the lowest free one.
+            let mut held = std::fs::File::open(&args[0]).unwrap();
             println!("serving on {}", std::env::var("SANDBURG_LISTEN_PORT").unwrap());
             for stream in listener.incoming() {
+                let mut magic = [0u8; 4];
+                held.rewind().unwrap();
+                held.read_exact(&mut magic).unwrap();
+                let held = if &magic == b"\0asm" { "wasm" } else { "other" };
                 let mut stream = stream.unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut line = String::new();
@@ -46,7 +53,7 @@ fn main() {
                 reader.read_exact(&mut body).unwrap();
                 drop(reader);
                 let text = format!("{} {}", line.trim(), String::from_utf8_lossy(&body));
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-From: wasi\r\nContent-Length: {}\r\n\r\n{}", text.len(), text).unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-From: wasi\r\nX-Held: {held}\r\nContent-Length: {}\r\n\r\n{}", text.len(), text).unwrap();
             }
         }
         _ => {

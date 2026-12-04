@@ -238,7 +238,7 @@ export function createChildProcess(host: ChildProcessHost) {
       main,
       // process.argv[1]: none for node -e (as in Node), `-` or none for a program from stdin.
       ...(cmd.evalCode !== null ? { evalAs: script === undefined ? '[eval]' : '[stdin]', script: script ?? null } : {}),
-      process: { cwd, execArgv, conditions, preload: preload.map((p) => (p.startsWith('.') ? `${cwd}/${p}` : p)), ipc: stdio.includes('ipc'), ...(wasm && stdio[0] === 'pipe' ? { stdinPipe: true } : {}) },
+      process: { cwd, execArgv, conditions, preload: preload.map((p) => (p.startsWith('.') ? `${cwd}/${p}` : p)), ipc: stdio.includes('ipc'), ...(wasm && stdio[0] === 'pipe' && stdin === undefined ? { stdinPipe: true } : {}) },
     };
     return { ...common, kind: 'node', init };
   }
@@ -296,13 +296,20 @@ export function createChildProcess(host: ChildProcessHost) {
       this.stderr = out(2);
       // A child whose stdin is the pipe (init.process.stdinPipe) gets what is written; another's is dropped.
       const toStdin = (data: Uint8Array | null) => this.worker?.postMessage({ type: 'stdin', data } satisfies ToWorker);
+      // Its end once: when the pipe ends, or is destroyed without ending.
+      let stdinEnded = false;
+      const endStdin = () => {
+        if (!stdinEnded) toStdin(null);
+        stdinEnded = true;
+      };
       this.stdin =
         stdio[0] !== 'pipe'
           ? null
           : init.process!.stdinPipe
             ? new Writable({
                 write: (chunk: Uint8Array, _e, cb) => (toStdin(new Uint8Array(chunk)), cb()),
-                final: (cb) => (toStdin(null), cb()),
+                final: (cb) => (endStdin(), cb()),
+                destroy: (error, cb) => (endStdin(), cb(error)),
               })
             : new Writable({ write: (_c, _e, cb) => cb() });
       this.stdio = [this.stdin, this.stdout, this.stderr];

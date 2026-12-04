@@ -40,6 +40,8 @@ test('child_process runs a WebAssembly program: its arguments, environment, file
           const result = {};
           result.args = await run('/app/program.wasm', ['args', '3', 'two words'], { env: { GREETING: 'hello' } });
           result.cat = await run('./tool', ['cat'], { cwd: '/app' }, 'piped in\\n');
+          const sync = cp.spawnSync('/app/program.wasm', ['cat'], { input: 'sync in\\n', encoding: 'utf8', timeout: 20000 });
+          result.sync = { code: sync.status, stdout: sync.stdout };
           const server = cp.spawn('/app/program.wasm', ['serve'], { env: { ...process.env, SANDBURG_WASI_LISTEN: '1' } });
           const port = await new Promise((resolve) => server.stdout.on('data', (d) => {
             const m = /serving on (\\d+)/.exec(String(d));
@@ -49,7 +51,7 @@ test('child_process runs a WebAssembly program: its arguments, environment, file
             const req = http.request({ hostname: '127.0.0.1', port, method, path }, (res) => {
               let text = '';
               res.on('data', (d) => (text += d));
-              res.on('end', () => resolve({ status: res.statusCode, from: res.headers['x-from'], text }));
+              res.on('end', () => resolve({ status: res.statusCode, from: res.headers['x-from'], held: res.headers['x-held'], text }));
             });
             req.on('error', reject);
             req.end(body);
@@ -72,7 +74,10 @@ test('child_process runs a WebAssembly program: its arguments, environment, file
     stderr: 'to stderr\n',
   });
   assert.deepEqual(result.cat, { code: 0, stdout: 'piped in\nstdin ended\n', stderr: '' });
-  assert.deepEqual(result.get, { status: 200, from: 'wasi', text: 'GET /hello?x=1 HTTP/1.1 ' });
-  assert.deepEqual(result.post, { status: 200, from: 'wasi', text: 'POST /echo HTTP/1.1 a body' });
+  // spawnSync's input is all of its stdin.
+  assert.deepEqual(result.sync, { code: 0, stdout: 'sync in\nstdin ended\n' });
+  // The program reads a file it keeps open beside the listening socket.
+  assert.deepEqual(result.get, { status: 200, from: 'wasi', held: 'wasm', text: 'GET /hello?x=1 HTTP/1.1 ' });
+  assert.deepEqual(result.post, { status: 200, from: 'wasi', held: 'wasm', text: 'POST /echo HTTP/1.1 a body' });
   assert.equal(result.killed, 'SIGTERM');
 });
