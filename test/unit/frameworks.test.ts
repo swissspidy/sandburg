@@ -94,7 +94,7 @@ test("SvelteKit: an empty .svelte-kit/tsconfig.json beside a config that extends
 test("Next.js: Turbopack's WebAssembly build when the install has it, as Next.js 16 defaults to; else webpack on SWC's", () => {
   const env = FRAMEWORKS.next.node!.env!;
   const webpack = { NEXT_TEST_WASM: '1', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' };
-  const turbopack = { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, NEXT_TURBOPACK_WASI_FS: 'main', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' };
+  const turbopack = { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, NEXT_TURBOPACK_WASI_FS: 'main', __NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN: '1', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' };
   const app = { dependencies: { next: '16.5.0' }, scripts: { dev: 'next dev' } };
   // No build for its next (none published, or offline): webpack.
   assert.deepEqual(env(app, { 'node_modules/next/package.json': 1 }), webpack);

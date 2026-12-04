@@ -163,9 +163,11 @@ export const FRAMEWORKS: Record<Exclude<Framework, 'unknown'>, FrameworkInfo> = 
        * and no NEXT_TEST_WASM, which would mean webpack (see SOURCE_PATCHES in install-rules.ts). Its
        * threads' file descriptors are the main thread's (NEXT_TURBOPACK_WASI_FS=main): a thread's file
        * system calls are answered by its parent, which could not while it waited on a file server.
+       * Stopped (SIGTERM, see devCache.stop), it persists its cache before it exits
+       * (__NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN: project.shutdown() instead of onExit()).
        */
       env: (pkg, installed) => ({
-        ...(nextTurbopack(pkg, installed) ? { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, NEXT_TURBOPACK_WASI_FS: 'main' } : { NEXT_TEST_WASM: '1' }),
+        ...(nextTurbopack(pkg, installed) ? { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, NEXT_TURBOPACK_WASI_FS: 'main', __NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN: '1' } : { NEXT_TEST_WASM: '1' }),
         __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true',
       }),
       /** next dev's server chunks (.next/server before Next.js 16). */

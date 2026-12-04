@@ -394,8 +394,11 @@ async function hostInstall(project: Project, log: (line: string) => void, option
     devCache = { ...devCache, files: await readDevCache(cacheKey, cacheDirs) };
   }
   if (devCache.key === cacheKey) devCache.token = write(cacheKey, cacheDirs);
-  // Turbopack writes its cache once it is idle for a moment: the run waits for a committed one.
-  if (turbopackCache) devCache.waitFor = TURBOPACK_CACHE_WAIT;
+  // Turbopack writes its cache once it is idle for a moment (2 s), or as it stops: the run waits for a
+  // committed one. A run without a cache of its own stops it (devCache.stop), which stores it at once;
+  // one that started from its cache does not: stopping stores a new snapshot each time (and it is
+  // sent again), where the run's idle moments store what it compiled anew.
+  if (turbopackCache) devCache = { ...devCache, waitFor: TURBOPACK_CACHE_WAIT, ...(own.count ? {} : { stop: true }) };
   if (keep) devCache.keep = keep;
   grantReads(key, options?.sandbox);
   // The program's entry, from which a never-run install's prefetch starts (see preloadUrl).

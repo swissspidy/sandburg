@@ -38,6 +38,12 @@ export interface HostInstall {
     digests?: Record<string, string>;
     /** Files to wait for before the cache is saved (a seed run: webpack stores its cache when idle). */
     waitFor?: string[];
+    /**
+     * The dev server stores its cache as it stops (next dev on Turbopack: project.shutdown()): the run
+     * stops it with SIGTERM before it waits for the cache, which is then complete as it exits, instead
+     * of once the server was idle long enough to store it (Turbopack's 2 s).
+     */
+    stop?: boolean;
     /** The run's capability to store the cache under `key`, once (see cacheWrites in index.ts). */
     token?: string;
     /**
@@ -71,6 +77,8 @@ const BACKEND_PREFIX = /^\/__sandburg_backend\/(\d+)(\/[^?]*)?(\?.*)?$/;
  * instantiates the package's WebAssembly while the program waits: one each.
  */
 const RUNTIME_ENV = { NAPI_RS_ASYNC_WORK_POOL_SIZE: '1' };
+/** How long a dev server that stores its cache as it stops (devCache.stop) has to stop before its cache is waited for as before. */
+const STOP_TIMEOUT_MS = 10_000;
 
 /** Its dev command's options from the framework's entry (FRAMEWORKS' node.devCommand), or none. */
 function devCommandOptions(framework: Framework, command: string, argv: string[]): { execArgv: string[]; argv: string[] } {
@@ -85,6 +93,9 @@ const next = require('next');
 const port = 3000;
 const turbopack = !!process.env.__INTERNAL_CUSTOM_TURBOPACK_BINDINGS;
 const app = next({ dev: true, dir: process.cwd(), hostname: 'localhost', port, webpack: !turbopack, turbopack });
+// As next dev stops on SIGTERM: Turbopack persists its cache first (__NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN),
+// which the run stops it for (devCache.stop).
+process.once('SIGTERM', () => app.close().finally(() => process.exit(143)));
 app
   .prepare()
   .then(() => {
@@ -446,7 +457,10 @@ export function createAdapter(): RuntimeAdapter {
         if (waitFor) {
           // Until the files are there and the tree stops changing (webpack stores its cache after an idle moment),
           // then its bytes, read again until they are of a settled tree: at most 40 s (see settledCache).
-          const settled = await settledCache(waitFor, (bytes, timeoutMs) => look(bytes, false, timeoutMs));
+          // One that stores its cache as it stops is stopped first (see stop): once it exited, the cache
+          // is complete, and two looks in a row tell. One that did not exit in time is waited for as before.
+          const stopped = devCache.stop ? await p.stop('SIGTERM', STOP_TIMEOUT_MS) : false;
+          const settled = await settledCache(waitFor, (bytes, timeoutMs) => look(bytes, false, timeoutMs), stopped ? { intervalMs: 0 } : undefined);
           cache = settled.cache ?? null;
           complete = !!cache;
           if (settled.why) unstored(settled.why);
