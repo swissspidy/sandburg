@@ -190,6 +190,14 @@ export class RuntimeHarness {
   private held: (() => void)[] | null = null;
   /** File channels still to fail, as a connection does before it opens (runInstalled's dropChannels). */
   private dropChannels = 0;
+  /** Installed files whose next request the host fails (503), as a busy or restarting host can (runInstalled's failOnce). */
+  private failing = new Set<string>();
+
+  /** Whether this request for an installed file is one the host fails, once (see failing). */
+  private failsOnce(path: string): boolean {
+    const m = /^\/__sandburg\/nm\/[0-9a-f]{24}\/[ft]\/(.+)$/.exec(path);
+    return !!m && this.failing.delete(decodeURIComponent(m[1]));
+  }
   /** Requests to /__test/hold-closed waiting for more of /__test/hold's responses to close. */
   private holdWaiters = new Set<() => void>();
   /** Requests /__test/count took (all but those reading the count), by its `key`. */
@@ -265,6 +273,10 @@ export class RuntimeHarness {
       const body = this.installed(url.pathname);
       if (body || url.pathname.startsWith('/__sandburg/nm/')) {
         this.asked.push(`http ${url.pathname}${url.search}`);
+        if (this.failsOnce(url.pathname)) {
+          res.writeHead(503);
+          return res.end('busy');
+        }
         // A report of what a run read, or a note that a file sent ahead was, as the host takes them (src/adapters/node/index.ts).
         if (/^\/__sandburg\/nm\/[0-9a-f]{24}\/read$/.test(url.pathname) || url.searchParams.get('used') === '1') {
           res.writeHead(204);
@@ -409,6 +421,7 @@ export class RuntimeHarness {
         this.asked.push(`ws ${r.path}${query ? `?${query}` : ''}`);
         if (r.query.get('used') === '1') return { status: 204, body: '' };
         if (r.path === '/__sandburg/compile') return compileAnswer(await r.body(), r.query);
+        if (this.failsOnce(r.path)) return { status: 503, body: 'busy' };
         const body = this.installed(r.path);
         const ahead = body && r.query.get('ahead') === '1' ? (r.path.includes('/t/') ? this.pushed(r.path) : this.ahead(r.path, r.query.get('until'))) : null;
         return ahead ? { status: 207, body: ahead } : body ? { status: 200, body } : null;
@@ -491,14 +504,16 @@ export class RuntimeHarness {
    * `prepare`: the page prepares the runtime that long before its init message, as a host page does.
    * `helperDelay`: its file helper then spins that long before it handles a message (one slow to start).
    * `dropChannels`: that many of the run's file channels fail before they open (their connection is closed).
+   * `failOnce`: installed files (paths in node_modules) whose first request the host fails with 503.
    * `asked` records what the host was asked for.
    */
-  runInstalled(files: Record<string, string>, install: Install, main: string, options: { prefetch?: boolean; compileAhead?: string[]; prepare?: number; helperDelay?: number; holdChannel?: boolean; dropChannels?: number; until?: (state: RunState) => boolean } = {}) {
+  runInstalled(files: Record<string, string>, install: Install, main: string, options: { prefetch?: boolean; compileAhead?: string[]; prepare?: number; helperDelay?: number; holdChannel?: boolean; dropChannels?: number; failOnce?: string[]; until?: (state: RunState) => boolean } = {}) {
     this.install = install;
     this.asked = [];
     this.release();
     if (options.holdChannel) this.held = [];
     this.dropChannels = options.dropChannels ?? 0;
+    this.failing = new Set(options.failOnce);
     const nodeModules = Object.fromEntries(Object.entries(install.files).map(([rel, text]) => [rel, Buffer.byteLength(text)]));
     const extra = { installKey: INSTALL_KEY, nodeModules, preload: `/__sandburg/preload/${INSTALL_KEY}/${'b'.repeat(16)}`, prefetch: !!options.prefetch, ...(options.compileAhead ? { compileAhead: options.compileAhead } : {}), ...(options.prepare ? { prepare: options.prepare } : {}), ...(options.helperDelay ? { helperDelay: options.helperDelay } : {}) };
     return this.until(this.page.evaluate(([f, m, e]) => (window as unknown as { runNode: Function }).runNode(f, m, [], e), [files, main, extra] as const) as Promise<{
