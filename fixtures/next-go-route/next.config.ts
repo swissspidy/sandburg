@@ -1,5 +1,6 @@
 import type { NextConfig } from 'next';
 
-const nextConfig: NextConfig = {};
+// Go route handlers (route.go) are experimental in Next.js 16.5.
+const nextConfig: NextConfig = { experimental: { goRoutes: true } };
 
 export default nextConfig;
