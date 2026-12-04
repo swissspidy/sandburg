@@ -95,7 +95,7 @@ const turbopack = !!process.env.__INTERNAL_CUSTOM_TURBOPACK_BINDINGS;
 const app = next({ dev: true, dir: process.cwd(), hostname: 'localhost', port, webpack: !turbopack, turbopack });
 // As next dev stops on SIGTERM: Turbopack persists its cache first (__NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN),
 // which the run stops it for (devCache.stop).
-process.once('SIGTERM', () => app.close().finally(() => process.exit(143)));
+process.once('SIGTERM', () => app.close().then(() => process.exit(143), () => process.exit(1)));
 app
   .prepare()
   .then(() => {
@@ -459,7 +459,8 @@ export function createAdapter(): RuntimeAdapter {
           // then its bytes, read again until they are of a settled tree: at most 40 s (see settledCache).
           // One that stores its cache as it stops is stopped first (see stop): once it exited, the cache
           // is complete, and two looks in a row tell. One that did not exit in time is waited for as before.
-          const stopped = devCache.stop ? await p.stop('SIGTERM', STOP_TIMEOUT_MS) : false;
+          // Its exit with 143 says it closed (a close that failed exits with 1).
+          const stopped = devCache.stop ? (await p.stop('SIGTERM', STOP_TIMEOUT_MS)) && p.exitCode === 143 : false;
           const settled = await settledCache(waitFor, (bytes, timeoutMs) => look(bytes, false, timeoutMs), stopped ? { intervalMs: 0 } : undefined);
           cache = settled.cache ?? null;
           complete = !!cache;

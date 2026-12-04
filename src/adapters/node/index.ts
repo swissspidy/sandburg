@@ -337,10 +337,11 @@ async function hostInstall(project: Project, log: (line: string) => void, option
   const proxy = project.framework === 'next' ? [] : frontendProxy(project.files);
   const cacheKey = devCacheKey(project, key);
   const turbopack = project.framework === 'next' && nextTurbopack(project.packageJson, await installer.index(info.key).catch(() => ({})));
-  // Not with a build whose persistent cache is off (one the app lists itself; the install adds the
-  // newest): the run would wait for a cache it never writes.
-  const listed = info.resolved[NEXT_TURBOPACK_WASI];
-  const turbopackCache = turbopack && !(listed && TURBOPACK_UNCACHED.includes(listed));
+  // Not with a build whose persistent cache is off (an older one the app lists itself, in dependencies
+  // or devDependencies; the install adds the newest): the run would wait for a cache it never writes.
+  // The build that runs is the app's own, else the one inside next: its version as installed.
+  const runs = turbopack ? await turbopackBuildVersion(info.dir) : null;
+  const turbopackCache = turbopack && !(runs && TURBOPACK_UNCACHED.includes(runs));
   const cacheDirs = [...parts.flatMap((p) => DEV_CACHE_DIRS.map((d) => (p.dir ? `${p.dir}/${d}` : d))), ...(turbopackCache ? [TURBOPACK_CACHE_DIR] : [])];
   const compiles = {
     key: cacheKey,
@@ -475,3 +476,16 @@ export const node: AdapterDescriptor = {
     warmCompiler();
   },
 };
+
+/** The installed version of the Turbopack build an install runs (the app's own first, as Next.js resolves it), or null. */
+async function turbopackBuildVersion(dir: string): Promise<string | null> {
+  for (const at of [`node_modules/${NEXT_TURBOPACK_WASI}`, `node_modules/next/node_modules/${NEXT_TURBOPACK_WASI}`]) {
+    try {
+      const { version } = parsePackageJson<{ version?: unknown }>(await readFile(join(dir, at, 'package.json'), 'utf8'));
+      if (typeof version === 'string') return version;
+    } catch {
+      // not there
+    }
+  }
+  return null;
+}
