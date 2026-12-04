@@ -32,7 +32,7 @@ import { extraDependencies } from './install-rules.ts';
 import { installer, devCacheRoot } from './installs.ts';
 import { COMPILER } from './compile-cache.ts';
 import { DEV_CACHE_DIRS, devCacheKey, compileWrites, TOKEN_TTL_MS, SOURCE_BODY_MAX, issueCacheWrite, issueCompileWrite, granted, readDevCache, cacheDigests, compileCache, compileKeys, readableCaches, cacheBundle, takeCacheWrite, writeDevCache } from './dev-cache.ts';
-import { markDirty, recordLoad, readList, prefetchers, preloadUrl, preloadBundle } from './preload.ts';
+import { markDirty, recordLoad, readList, prefetchers, preloadUrl, preloadBundle, sideFiles } from './preload.ts';
 import { readAhead, pushAhead } from './read-ahead.ts';
 import { nextRouter, viteSeedCache, nextSeedCache, nextCachePacks, nextOwnCacheKey, TURBOPACK_CACHE_DIR, TURBOPACK_CACHE_WAIT, TURBOPACK_UNCACHED } from './seeds.ts';
 import { DISPOSE_PHASE_MS } from './cache-settle.ts';
@@ -404,6 +404,7 @@ async function hostInstall(project: Project, log: (line: string) => void, option
   grantReads(key, options?.sandbox);
   // The program's entry, from which a never-run install's prefetch starts (see preloadUrl).
   const entry = start && 'main' in start ? { main: start.main } : project.framework === 'next' ? { require: 'next' } : {};
+  const preload = await preloadUrl(key, entry);
   return {
     key,
     index: await installer.index(key),
@@ -414,7 +415,8 @@ async function hostInstall(project: Project, log: (line: string) => void, option
     devCache,
     filesBundle,
     compileCache: compiles,
-    preload: await preloadUrl(key, entry),
+    preload,
+    sideFiles: preload ? await sideFiles(key, preload) : [],
     ...workspaceInfo({ ...plan, links: others.links }),
   };
 }

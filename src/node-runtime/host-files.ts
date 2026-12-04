@@ -78,17 +78,134 @@ export function bundleFiles(bytes: Uint8Array): [string, Uint8Array, string][] {
  * downloads them into shared memory as soon as the bundle is read, and a read waits for what is left
  * of the download instead of making it. Only a program's runtime does (not its threads).
  */
-const onSide = new Map<string, { state: Int32Array; shared: SharedArrayBuffer }>();
+const onSide = new Map<string, { state: Int32Array; shared: SharedArrayBuffer; byPage?: boolean }>();
 
 function downloadOnSide(mode: string, rel: string, size: number): void {
-  if (thread || !digester || !installKey) return;
+  if (thread || !installKey) return;
+  // One the page is downloading already (sideFiles in adapters/node/browser.ts), and compiling.
+  const byPage = prefetched[`${base}/nm/${installKey}/${mode}/${rel}?side=1`];
+  if (byPage) {
+    onSide.set(`${mode}/${rel}`, { state: new Int32Array(byPage, 0, 2), shared: byPage, byPage: true });
+    if (rel.endsWith('.wasm')) compiledEntry(`${mode}/${rel}`);
+    return;
+  }
+  if (!digester) return;
   try {
     const shared = new SharedArrayBuffer(8 + size);
     onSide.set(`${mode}/${rel}`, { state: new Int32Array(shared, 0, 2), shared });
-    nativeWorkerPost.call(digester.worker, { fetch: new URL(`${base}/nm/${installKey}/${mode}/${rel}?side=1`, workerHref).href, shared });
+    const compiled = rel.endsWith('.wasm') ? compileOnSide(`${mode}/${rel}`) : undefined;
+    nativeWorkerPost.call(digester.worker, { fetch: new URL(`${base}/nm/${installKey}/${mode}/${rel}?side=1`, workerHref).href, shared, compiled }, { transfer: compiled ? [compiled] : [] });
   } catch {
     onSide.delete(`${mode}/${rel}`);
   }
+}
+
+/**
+ * WebAssembly binaries downloaded on the side, compiled by the helper (or the page) as they
+ * download: by file, the module once it is compiled (null until then, or if it did not compile),
+ * and the bytes it was compiled of, known once the program reads the file (the download's shared
+ * memory, which the program never has: it reads a copy). Programs compile such a binary
+ * synchronously as they load it (`new WebAssembly.Module(fs.readFileSync(…))`: napi-rs' loaders,
+ * wasm-bindgen's), which takes the runtime's thread for all of it: Turbopack's 146 MB, ~0.7 s,
+ * against ~0.3 s for the helper's, which also starts as the download does. The runtime's
+ * WebAssembly.Module answers with the helper's module for exactly the same bytes, and Next.js waits
+ * for it before it loads its bindings (sandburgWasmCompiled, see SOURCE_PATCHES in
+ * adapters/node/install-rules.ts).
+ */
+const compiledOnSide = new Map<string, CompiledEntry>();
+const COMPILE_WAIT_MS = 3000;
+type CompiledEntry = { module: WebAssembly.Module | null; bytes: Uint8Array | null; done: Promise<void>; settle(module: unknown): void };
+
+/** The entry of the binary at `key` (`f/<path>`), made on first use: by the runtime's download, or the page's answer. */
+function compiledEntry(key: string): CompiledEntry {
+  let entry = compiledOnSide.get(key);
+  if (entry) return entry;
+  let resolve!: () => void;
+  const made: CompiledEntry = {
+    module: null,
+    bytes: null,
+    done: new Promise<void>((r) => (resolve = r)),
+    settle(module) {
+      if (module instanceof WebAssembly.Module) made.module = module;
+      resolve();
+    },
+  };
+  compiledOnSide.set(key, made);
+  installCompiledModules();
+  return made;
+}
+
+/** A port for the helper's module of the binary at `key` (see the fetch message of DIGEST_HELPER). */
+function compileOnSide(key: string): MessagePort | undefined {
+  if (compiledOnSide.has(key)) return undefined;
+  const entry = compiledEntry(key);
+  const pair = new NativeMessageChannel();
+  pair.port1.onmessage = ({ data }: MessageEvent<WebAssembly.Module | null>) => {
+    pair.port1.close();
+    entry.settle(data);
+  };
+  return pair.port2;
+}
+
+/**
+ * The page's modules of the binaries it downloads (init.sideCompiled), as { rel, module }: waited
+ * for from the start, as the program may load its bindings before it has read the preload bundle
+ * that names them.
+ */
+export function useSideCompiled(port: MessagePort): void {
+  const prefix = `${base}/nm/${installKey}/f/`;
+  for (const url of Object.keys(prefetched)) if (url.startsWith(prefix) && url.endsWith('.wasm?side=1')) compiledEntry(`f/${url.slice(prefix.length, -'?side=1'.length)}`);
+  port.onmessage = ({ data }: MessageEvent<{ rel: string; module: WebAssembly.Module | null }>) => compiledEntry(`f/${data.rel}`).settle(data.module);
+}
+
+/** Whether two byte ranges are the same, compared 4 bytes at a time where both are aligned for it. */
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let i = 0;
+  if (a.byteOffset % 4 === 0 && b.byteOffset % 4 === 0) {
+    const words = a.length >>> 2;
+    const wa = new Uint32Array(a.buffer, a.byteOffset, words);
+    const wb = new Uint32Array(b.buffer, b.byteOffset, words);
+    for (; i < words; i++) if (wa[i] !== wb[i]) return false;
+    i = words << 2;
+  }
+  for (; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+let modulesInstalled = false;
+function installCompiledModules(): void {
+  if (modulesInstalled) return;
+  modulesInstalled = true;
+  const Native = WebAssembly.Module;
+  const compiled = (source: unknown): WebAssembly.Module | null => {
+    const bytes = ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : source instanceof ArrayBuffer || source instanceof SharedArrayBuffer ? new Uint8Array(source) : null;
+    if (!bytes) return null;
+    // A module only for the very bytes it was compiled of: a program may change its copy, or read another binary of the same size.
+    for (const entry of compiledOnSide.values()) if (entry.module && entry.bytes && sameBytes(entry.bytes, bytes)) return entry.module;
+    return null;
+  };
+  const Module = function Module(this: unknown, source: BufferSource) {
+    if (!new.target) throw new TypeError("WebAssembly.Module must be invoked with 'new'");
+    return compiled(source) ?? new Native(source);
+  } as unknown as typeof WebAssembly.Module;
+  Object.setPrototypeOf(Module, Native);
+  Module.prototype = Native.prototype;
+  Object.defineProperty(WebAssembly, 'Module', { value: Module, writable: true, configurable: true, enumerable: false });
+  // What Next.js awaits before it loads its bindings: the compiles under way, COMPILE_WAIT_MS at most.
+  Object.defineProperty(globalThis, Symbol.for('sandburg.wasmCompiled'), {
+    value: () => {
+      // The program's timer, which keeps it alive while it waits (the helper's answer does not).
+      return new Promise<void>((resolve) => {
+        const timer = globalThis.setTimeout(resolve, COMPILE_WAIT_MS);
+        void Promise.all([...compiledOnSide.values()].map((e) => e.done)).then(() => {
+          globalThis.clearTimeout(timer);
+          resolve();
+        });
+      });
+    },
+    configurable: true,
+  });
 }
 
 /**
@@ -102,9 +219,16 @@ function downloadedOnSide(key: string): Uint8Array | null {
   const side = onSide.get(key);
   if (!side) return null;
   onSide.delete(key);
+  // The page's download (prefetchBundle: 0 under way, 1 done, 2 failed), waited for SIDE_WAIT_MS at
+  // most: then the file is requested as any other, whatever becomes of that download.
+  if (side.byPage) {
+    const deadline = performance.now() + SIDE_WAIT_MS;
+    for (let now = performance.now(); now < deadline && Atomics.load(side.state, 0) === 0; now = performance.now()) Atomics.wait(side.state, 0, 0, deadline - now);
+    return Atomics.load(side.state, 0) === 1 ? sideBytes(key, side.shared) : null;
+  }
   const running = !!digester && Atomics.load(digester.state, 1) === 1;
   if (!running && Atomics.compareExchange(side.state, 0, 0, 3) === 0) return null;
-  const deadline = performance.now() + 60_000;
+  const deadline = performance.now() + SIDE_WAIT_MS;
   for (let now = performance.now(); now < deadline; now = performance.now()) {
     const state = Atomics.load(side.state, 0);
     if (state !== 0 && state !== 4) break;
@@ -113,7 +237,18 @@ function downloadedOnSide(key: string): Uint8Array | null {
   // Still not started when the wait ran out: taken, so a helper that starts later does not download it too.
   Atomics.compareExchange(side.state, 0, 0, 3);
   if (Atomics.load(side.state, 0) !== 1) return null;
-  return new Uint8Array(side.shared, 8, Atomics.load(side.state, 1)).slice();
+  return sideBytes(key, side.shared);
+}
+
+/** How long a read waits for a download on the side before it requests the file itself. */
+const SIDE_WAIT_MS = 60_000;
+
+/** A downloaded file's bytes, a copy for the program; a binary being compiled keeps the download's own (see compiledOnSide). */
+function sideBytes(key: string, shared: SharedArrayBuffer): Uint8Array {
+  const bytes = new Uint8Array(shared, 8, Atomics.load(new Int32Array(shared, 0, 2), 1));
+  const compiling = compiledOnSide.get(key);
+  if (compiling) compiling.bytes = bytes;
+  return bytes.slice();
 }
 
 export function syncGet(url: string, binary: boolean): { status: number; body: Uint8Array | string } {
@@ -398,10 +533,14 @@ const handle = async ({ data }, from = 'root') => {
   if (data.hello) return Atomics.store(state, 1, 1);
   if (data.fetch) {
     // Unless the runtime took the file itself first (3); 4 while downloading (see downloadedOnSide).
-    if (Atomics.compareExchange(state, 0, 0, 4) !== 0) return;
+    if (Atomics.compareExchange(state, 0, 0, 4) !== 0) return data.compiled?.postMessage(null);
+    // A WebAssembly binary is compiled once downloaded (compiled as it downloaded, it took longer), and
+    // the module goes to the runtime on its port (see compileOnSide): null if it does not compile.
+    let compiling = null;
     try {
       const res = await fetch(data.fetch);
       const body = new Uint8Array(await res.arrayBuffer());
+      if (data.compiled && res.ok) compiling = WebAssembly.compile(body).catch(() => null);
       if (!res.ok || body.length + 8 > data.shared.byteLength) throw new Error(String(res.status));
       new Uint8Array(data.shared, 8).set(body);
       Atomics.store(state, 1, body.length);
@@ -409,7 +548,9 @@ const handle = async ({ data }, from = 'root') => {
     } catch {
       Atomics.store(state, 0, 2);
     }
-    return Atomics.notify(state, 0);
+    Atomics.notify(state, 0);
+    if (data.compiled) data.compiled.postMessage(compiling ? await compiling : null);
+    return;
   }
   try {
     new Uint8Array(data.shared, 8, 32).set(new Uint8Array(await crypto.subtle.digest('SHA-256', data.bytes)));

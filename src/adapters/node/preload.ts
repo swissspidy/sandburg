@@ -219,6 +219,17 @@ export async function preloadUrl(key: string, start: { main?: string; require?: 
 }
 
 /**
+ * The files a bundle (by its URL, preloadUrl) only names, for the runtime to download on the side
+ * (see buildBundle): the page downloads them as it starts the runtime (sideFiles in browser.ts).
+ */
+export async function sideFiles(key: string, url: string): Promise<string[]> {
+  const entries = issuedBundles.get(`${key}/${url.slice(url.lastIndexOf('/') + 1)}`);
+  if (!entries) return [];
+  const index = await installer.index(key);
+  return entries.filter((e) => e.startsWith('f:') && (index[e.slice(2)] ?? 0) > PRELOAD_FILE_MAX).map((e) => e.slice(2));
+}
+
+/**
  * The latest bundles, built or being built, of the installs used last (every runtime of a run asks
  * for its install's; tens of MB each, so only a few are kept).
  */

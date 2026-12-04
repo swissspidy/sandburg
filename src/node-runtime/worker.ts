@@ -34,7 +34,7 @@ import { NATIVE_TRANSFORM, createNativeTransform } from './native-transform.ts';
 import { CONFIG_BUNDLES, createConfigBundles } from './config-bundles.ts';
 import { patchBase64Url, patchUtf8, patchHashCopy, patchBase64 } from './buffer-patches.ts';
 import { COMPILE_POST_MAX } from '../file-channel.ts';
-import { readBundle, prefetchedBody, bundleFiles, syncGet, compilesLoaded, loadCompiles, requestSync, startDigester, prepareDigester, dropPreparedDigester, shareChannel, useChannel, shareSpawner, useSpawner, spawnSyncRuntime, helperStarting, releaseSpawner, digestOf, digestWhenWritten, writtenDigest, ASK_FIRST, compileInPage, connectPageCompiler, installedFile, postViaChannel, postSync } from './host-files.ts';
+import { readBundle, prefetchedBody, bundleFiles, syncGet, compilesLoaded, loadCompiles, requestSync, startDigester, prepareDigester, dropPreparedDigester, shareChannel, useChannel, shareSpawner, useSpawner, spawnSyncRuntime, helperStarting, releaseSpawner, digestOf, digestWhenWritten, writtenDigest, ASK_FIRST, compileInPage, connectPageCompiler, installedFile, postViaChannel, postSync, useSideCompiled } from './host-files.ts';
 import { buildBuiltins } from './builtins.ts';
 import { compileAhead, compileWhenWritten, compiledAhead } from './compile-ahead.ts';
 import { netConns, netMessage, nestedPorts, nestedSockets, loopbackReply, relayFromNested, forwardRequest, forgetNested, unannounce, loopbackServersGone, cancelForwarded, forwardBody } from './peers.ts';
@@ -293,6 +293,7 @@ function init(msg: Extract<ToWorker, { type: 'init' }>) {
   // The main runtime's, before the project's files are written (some may be in node_modules).
   nodeModulesWrites = thread ? msg.nodeModulesWrites : trackNodeModulesWrites(vfs, msg.cwd, msg.nodeModules);
   nodeModulesIndex = msg.nodeModules;
+  if (msg.sideCompiled) useSideCompiled(msg.sideCompiled);
   for (const [path, content] of Object.entries(msg.files)) {
     const abs = `${msg.cwd}/${path}`;
     vfs.mkdir(abs.slice(0, abs.lastIndexOf('/')) || '/', true);
