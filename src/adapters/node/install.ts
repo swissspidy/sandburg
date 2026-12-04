@@ -845,7 +845,8 @@ export function sideInstall(sides: Sides, manifest: object, flags: string[], log
         // As an install: npm resolves (in the resolver's worker, beside others: these are small), the
         // store unpacks; npm installs what the store does not handle.
         const force = flags.includes('--force');
-        if (installsOffline() || !(await sides.resolver.resolve(tmp, log, { force, small: true }))) await runNpm(['install', '--package-lock-only', ...flags], tmp, log);
+        const legacyPeerDeps = flags.includes('--legacy-peer-deps');
+        if (installsOffline() || !(await sides.resolver.resolve(tmp, log, { force, legacyPeerDeps, small: true }))) await runNpm(['install', '--package-lock-only', ...flags], tmp, log);
         // Registry packages only, as an install's tree (doInstall): a binding's own dependencies are
         // nobody's choice, and a git or directory one would run its prepare script on the host.
         const resolvedLock = await readFile(join(tmp, 'package-lock.json'), 'utf8').catch(() => null);
@@ -935,10 +936,15 @@ function existsSyncSafe(path: string): boolean {
   }
 }
 
-/** The side install of a package's WebAssembly build (one per build and version: see sideInstall). */
+/**
+ * The side install of a package's WebAssembly build (one per build and version: see sideInstall).
+ * Without its peers: the build goes inside the package it replaces, whose install has them. With them,
+ * @swissspidy/next-turbopack-wasi's side install was all of Next.js, React and sharp (its optional
+ * builds sent it to npm's CLI): ~11 s of a cold Next.js install.
+ */
 function wasmBuild(sides: Sides, build: (typeof WASM_BUILDS)[number], version: string, log: (line: string) => void): Promise<string> {
   const dependencies = { [build.wasm]: wasmBuildVersion(build, version) };
-  return sideInstall(sides, { name: 'sandburg-wasm-build', private: true, dependencies }, ['--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], log);
+  return sideInstall(sides, { name: 'sandburg-wasm-build', private: true, dependencies }, ['--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--no-fund', '--loglevel=error'], log);
 }
 
 async function wasmBuildsFor(dir: string, sideRoot: Sides, packages: InstalledPackage[], log: (line: string) => void): Promise<() => Promise<void>> {

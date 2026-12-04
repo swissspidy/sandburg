@@ -145,6 +145,35 @@ test('the resolver writes the lockfile npm does, and reads ahead only what npm r
   }
 });
 
+test('with legacyPeerDeps, the resolver leaves out peers, as npm --legacy-peer-deps does', async () => {
+  const { mkdir, writeFile, readFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { Resolver } = await import('../../src/adapters/node/resolver.ts');
+  const reg = await registry();
+  const env = { npm_config_registry: process.env.npm_config_registry, npm_config_cache: process.env.npm_config_cache };
+  try {
+    const root = tempDir('sandburg-resolver-peers-');
+    process.env.npm_config_registry = reg.url;
+    process.env.npm_config_cache = join(root, 'npm-cache');
+    const flags = ['--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'];
+    const resolver = new Resolver(join(root, 'resolver'), flags);
+    const locations = async (name: string, legacyPeerDeps: boolean) => {
+      const dir = join(root, name);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ name, private: true, dependencies: { app: '^1.0.0' } }));
+      assert.equal(await resolver.resolve(dir, () => {}, { legacyPeerDeps, small: true }), true);
+      return Object.keys((JSON.parse(await readFile(join(dir, 'package-lock.json'), 'utf8')) as { packages: object }).packages).sort();
+    };
+    // app peers on tool (and optionally on extra); its dependency lib comes either way.
+    assert.deepEqual(await locations('with-peers', false), ['', 'node_modules/app', 'node_modules/leaf', 'node_modules/lib', 'node_modules/tool']);
+    assert.deepEqual(await locations('without-peers', true), ['', 'node_modules/app', 'node_modules/leaf', 'node_modules/lib']);
+  } finally {
+    Object.assign(process.env, env);
+    for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k];
+    await reg.close();
+  }
+});
+
 test('a directory that is gone fails its resolution, and only its own: the next ones resolve and read ahead as before', async () => {
   const { mkdir, writeFile, readFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
