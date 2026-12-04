@@ -19,7 +19,7 @@ import { UnsupportedDependencyError, unsupportedDependency } from './spec-guard.
 import { withGitPackages } from './git-packages.ts';
 import { NODE_VERSION } from '../../node-runtime/version.ts';
 import type { AdapterDescriptor, HostInstallOptions, HostRequest, HostResponse, Project } from '../../types.ts';
-import { frameworkInfo, parsePackageJson } from '../../framework.ts';
+import { frameworkInfo, parsePackageJson, usesNextTurbopackWasi } from '../../framework.ts';
 import { offlineInstall } from './npm-cli.ts';
 import { compiled, compileForRuntime, projectHasTopLevelAwait, storeCompiles, warmCompiler, type CompileKind } from './compile.ts';
 import { TRANSFORM_VERSION, tmpSuffix, type InstallInfo } from './install.ts';
@@ -332,7 +332,9 @@ async function hostInstall(project: Project, log: (line: string) => void, option
   const own = await devCacheDigests(cacheKey, cacheDirs);
   let devCache: NonNullable<HostInstall['devCache']> = { key: cacheKey, dirs: cacheDirs, files: {} };
   let keep: NonNullable<HostInstall['devCache']>['keep'];
-  if (project.framework === 'next') {
+  // Not for an app on Turbopack (usesNextTurbopackWasi): the seed is a webpack cache, and its run
+  // would compete with the app for the CPU.
+  if (project.framework === 'next' && !usesNextTurbopackWasi(project.packageJson)) {
     const seed = await nextSeedCache(info.resolved, nextRouter(project), options, log);
     if (seed && options?.seed) {
       // The seed run keeps its webpack cache under the shared key.

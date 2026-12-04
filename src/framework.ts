@@ -106,7 +106,7 @@ function nextGoHandler(files: FileTree, app: string | undefined): string | null 
 export const NEXT_TURBOPACK_WASI = '@swissspidy/next-turbopack-wasi';
 
 /** Whether a package.json lists NEXT_TURBOPACK_WASI. */
-function usesNextTurbopackWasi(pkg: PackageJson | null | undefined): boolean {
+export function usesNextTurbopackWasi(pkg: PackageJson | null | undefined): boolean {
   return !!(pkg?.dependencies?.[NEXT_TURBOPACK_WASI] ?? pkg?.devDependencies?.[NEXT_TURBOPACK_WASI]);
 }
 

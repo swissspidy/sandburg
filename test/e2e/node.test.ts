@@ -757,16 +757,33 @@ test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next
   const own = ((await import(`${dir}/checks.spec.ts`)) as { default: Checks }).default;
   const hmr = ((await import(`${dir}/hmr.spec.ts`)) as { default: Checks }).default;
   let scripts: string[] = [];
-  const result = await session.run(project, {
-    outDir,
-    checks: {
-      ...own,
-      ...hmr,
-      'the page is built by Turbopack': async ({ app }) => {
-        scripts = await app.locator('script[src]').evaluateAll((els) => els.map((e) => e.getAttribute('src') ?? ''));
+  // No webpack seed: the run neither starts from one nor keeps a webpack cache of its own.
+  const hosts: { filesBundle: string | null; devCache?: { keep?: unknown } }[] = [];
+  const hostInstall = node.hostInstall!;
+  node.hostInstall = async (p, log, options) => {
+    const host = await hostInstall.call(node, p, log, options);
+    if (p.name === project.name) hosts.push(host as (typeof hosts)[number]);
+    return host;
+  };
+  let result;
+  try {
+    result = await session.run(project, {
+      outDir,
+      checks: {
+        ...own,
+        ...hmr,
+        'the page is built by Turbopack': async ({ app }) => {
+          scripts = await app.locator('script[src]').evaluateAll((els) => els.map((e) => e.getAttribute('src') ?? ''));
+        },
       },
-    },
-  });
+    });
+  } finally {
+    node.hostInstall = hostInstall;
+  }
+  assert.equal(hosts.length, 1);
+  assert.equal(hosts[0].devCache?.keep, undefined);
+  const seedKeys = [...(await nextSeeds()).keys()].map((file) => file.slice(file.lastIndexOf('/') + 1, -'.json'.length));
+  assert.ok(!seedKeys.some((key) => hosts[0].filesBundle?.includes(key)), String(hosts[0].filesBundle));
   assert.equal(result.status, 'passed', JSON.stringify(result.failure ?? result.checks.filter((c) => c.status !== 'passed'), null, 2));
   // Turbopack's chunks and its HMR client; webpack's runtime chunk is webpack.js.
   assert.ok(scripts.some((src) => /\/_next\/static\/chunks\/turbopack-/.test(src)), scripts.join('\n'));
