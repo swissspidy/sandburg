@@ -26,13 +26,22 @@ for (let i = 0; i < workerData.calls; i++) {
 parentPort.postMessage({ right, local: wasiImport.clock_time_get() });
 `;
 
-/** The server's WASI: fd_read answers the sum of its arguments, fd_seek checks that an i64 came as a BigInt. */
+/**
+ * The server's WASI: fd_read answers the sum of its arguments, fd_seek its thread's id (its fd) if its
+ * offset is a BigInt, exactly the one that thread sends next (iteration << 33: the high word counts).
+ */
 function server() {
   let calls = 0;
+  const seeks = new Map<number, number>();
   const wasi = {
     wasiImport: {
       fd_read: (a: unknown, b: unknown) => (calls++, (a as number) + (b as number)),
-      fd_seek: (fd: unknown, offset: unknown) => (calls++, typeof offset === 'bigint' && offset % (1n << 33n) === 0n ? fd : -1),
+      fd_seek: (fd: unknown, offset: unknown) => {
+        calls++;
+        const i = seeks.get(fd as number) ?? 0;
+        seeks.set(fd as number, i + 1);
+        return offset === BigInt(i) << 33n ? fd : -1;
+      },
     },
   };
   return { wasi, calls: () => calls };

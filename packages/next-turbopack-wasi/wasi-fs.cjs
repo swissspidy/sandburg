@@ -174,14 +174,18 @@ function answer(wasi, { ctl, args }) {
   Atomics.notify(ctl, STATE);
 }
 
-/** Answers every call waiting in the channel; whether there was one. */
-function answerAll(wasi, slots) {
+/**
+ * Answers the calls waiting in the channel, from slot `from` on, stopping after a call once
+ * performance.now() passes `until`; whether it answered one.
+ */
+function answerAll(wasi, slots, from = 0, until = Infinity) {
   let answered = false;
-  for (const slot of slots) {
-    if (Atomics.load(slot.ctl, STATE) === 1) {
-      answer(wasi, slot);
-      answered = true;
-    }
+  for (let n = 0; n < SLOTS; n++) {
+    const slot = slots[(from + n) % SLOTS];
+    if (Atomics.load(slot.ctl, STATE) !== 1) continue;
+    answer(wasi, slot);
+    answered = true;
+    if (performance.now() > until) break;
   }
   return answered;
 }
@@ -213,17 +217,20 @@ const SLICE_MS = 8;
 exports.serveAsync = (wasi, channel) => {
   const { bell, slots } = views(channel);
   const yieldTask = typeof setImmediate === 'function' ? setImmediate : (fn) => setTimeout(() => fn(), 0);
+  let from = 0;
   const next = () => {
     const start = performance.now();
     let idleSince = -1;
     for (;;) {
       const rung = Atomics.load(bell, DOORBELL);
-      const now = performance.now();
-      if (answerAll(wasi, slots)) {
+      // From the next slot each pass, so that a pass cut short leaves no slot behind for long.
+      from = (from + 1) % SLOTS;
+      if (answerAll(wasi, slots, from, start + SLICE_MS)) {
         idleSince = -1;
-        if (now - start > SLICE_MS) return void yieldTask(next);
+        if (performance.now() - start > SLICE_MS) return void yieldTask(next);
         continue;
       }
+      const now = performance.now();
       if (idleSince < 0) idleSince = now;
       if (now - idleSince < LINGER_MS && now - start < SLICE_MS) continue;
       const wait = Atomics.waitAsync(bell, DOORBELL, rung);
