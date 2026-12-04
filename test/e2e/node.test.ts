@@ -16,6 +16,7 @@ import { loadProject, projectFromFiles } from '../../src/project.ts';
 import { createHash } from 'node:crypto';
 import { node } from '../../src/adapters/node/index.ts';
 import { TRANSFORM_VERSION } from '../../src/adapters/node/install.ts';
+import { TURBOPACK_CACHE_DIR, TURBOPACK_CACHE_WAIT } from '../../src/adapters/node/seeds.ts';
 import { NODE_VERSION } from '../../src/node-runtime/version.ts';
 import type { Checks } from '../../src/index.ts';
 
@@ -39,7 +40,8 @@ async function nextSeeds(): Promise<Map<string, string[]>> {
     const text = await readFile(join(dir, name), 'utf8').catch(() => null);
     if (text === null) continue;
     const paths = Object.keys(JSON.parse(text) as object);
-    if (paths.some((p) => p.startsWith('.next/'))) seeds.set(join(dir, name), paths);
+    // Webpack's cache, not Turbopack's (an app on it keeps .next/dev/cache/turbopack with its own dev cache).
+    if (paths.some((p) => /^\.next\/(dev\/)?cache\/webpack\//.test(p))) seeds.set(join(dir, name), paths);
   }
   return seeds;
 }
@@ -747,18 +749,18 @@ for (const [parent, server] of Object.entries(crashCases)) {
   });
 }
 
-test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next dev with Turbopack, HMR included", async () => {
+test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next dev with Turbopack, HMR included, and its next run starts from Turbopack's cache", async () => {
   const dir = fixture('next-app-router');
   const plain = await loadProject(dir);
   const pkg = JSON.parse(String(plain.files['package.json'])) as { dependencies: Record<string, string> };
   assert.equal(pkg.dependencies.next, '16.5.0', 'the package below is built for this release');
-  pkg.dependencies['@swissspidy/next-turbopack-wasi'] = '16.5.0-sandburg.1';
+  pkg.dependencies['@swissspidy/next-turbopack-wasi'] = '16.5.0-sandburg.2';
   const project = projectFromFiles({ ...plain.files, 'package.json': JSON.stringify(pkg, null, 2) }, { name: 'next-turbopack-wasi', path: 'next-turbopack-wasi' });
   const own = ((await import(`${dir}/checks.spec.ts`)) as { default: Checks }).default;
   const hmr = ((await import(`${dir}/hmr.spec.ts`)) as { default: Checks }).default;
   let scripts: string[] = [];
   // No webpack seed: the run neither starts from one nor keeps a webpack cache of its own.
-  const hosts: { filesBundle: string | null; devCache?: { keep?: unknown } }[] = [];
+  const hosts: { filesBundle: string | null; devCache?: { key: string; dirs: string[]; waitFor?: string[]; keep?: unknown } }[] = [];
   const hostInstall = node.hostInstall!;
   node.hostInstall = async (p, log, options) => {
     const host = await hostInstall.call(node, p, log, options);
@@ -766,6 +768,7 @@ test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next
     return host;
   };
   let result;
+  let again;
   try {
     result = await session.run(project, {
       outDir,
@@ -777,11 +780,17 @@ test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next
         },
       },
     });
+    // The first run kept Turbopack's cache (it waits for it at the end): the next starts from it.
+    again = await session.run(project, { outDir, checks: own });
   } finally {
     node.hostInstall = hostInstall;
   }
-  assert.equal(hosts.length, 1);
+  assert.equal(hosts.length, 2);
   assert.equal(hosts[0].devCache?.keep, undefined);
+  assert.ok(hosts[0].devCache?.dirs.includes(TURBOPACK_CACHE_DIR), JSON.stringify(hosts[0].devCache));
+  assert.deepEqual(hosts[0].devCache?.waitFor, TURBOPACK_CACHE_WAIT);
+  assert.equal(again.status, 'passed', JSON.stringify(again.failure ?? again.checks.filter((c) => c.status !== 'passed'), null, 2));
+  assert.equal(hosts[1].filesBundle, `/__sandburg/dev-cache/${hosts[1].devCache?.key}/bundle`);
   const seedKeys = [...(await nextSeeds()).keys()].map((file) => file.slice(file.lastIndexOf('/') + 1, -'.json'.length));
   assert.ok(!seedKeys.some((key) => hosts[0].filesBundle?.includes(key)), String(hosts[0].filesBundle));
   assert.equal(result.status, 'passed', JSON.stringify(result.failure ?? result.checks.filter((c) => c.status !== 'passed'), null, 2));
