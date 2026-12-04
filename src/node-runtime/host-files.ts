@@ -882,11 +882,19 @@ export function installedFile(rel: string): Uint8Array | null {
     return at ? pack.bytes.slice(at[0], at[0] + at[1]) : null;
   }
   const url = `${base}/nm/${installKey}/f/${rel}`;
-  let res = syncGet(url, true);
+  // A dropped connection: a synchronous XMLHttpRequest throws (NetworkError) instead of answering status 0.
+  const get = (read: () => { status: number; body: Uint8Array | string }) => {
+    try {
+      return read();
+    } catch {
+      return { status: 0, body: new Uint8Array(0) };
+    }
+  };
+  let res = get(() => syncGet(url, true));
   // An installed file the host did not answer for (a dropped request, a busy host: status 0 or 5xx)
   // is not a missing one: asked once more over HTTP, and an error if that fails too, where taking it
   // for missing made a thread's require of an installed package fail with MODULE_NOT_FOUND.
-  if (res.status !== 200 && res.status !== 404) res = httpSync(url, true);
+  if (res.status !== 200 && res.status !== 404) res = get(() => httpSync(url, true));
   if (res.status === 200) return res.body as Uint8Array;
   if (res.status === 404) return null;
   throw Object.assign(new Error(`EIO: i/o error, the host did not answer for node_modules file '${rel}' (status ${res.status})`), { code: 'EIO', errno: -5 });
