@@ -42,7 +42,9 @@ test('child_process runs a WebAssembly program: its arguments, environment, file
           result.cat = await run('./tool', ['cat'], { cwd: '/app' }, 'piped in\\n');
           const sync = cp.spawnSync('/app/program.wasm', ['cat'], { input: 'sync in\\n', encoding: 'utf8', timeout: 20000 });
           result.sync = { code: sync.status, stdout: sync.stdout };
-          const server = cp.spawn('/app/program.wasm', ['serve'], { env: { ...process.env, SANDBURG_WASI_LISTEN: '1' } });
+          // It imports sock_accept: it gets a listening socket without asking (SANDBURG_WASI_LISTEN), as
+          // a Go route that Next.js starts does.
+          const server = cp.spawn('/app/program.wasm', ['serve']);
           const port = await new Promise((resolve) => server.stdout.on('data', (d) => {
             const m = /serving on (\\d+)/.exec(String(d));
             if (m) resolve(Number(m[1]));

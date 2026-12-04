@@ -10,8 +10,9 @@
  * it). The worker blocks in the program, so its calls that wait (stdin, a socket) are synchronous
  * requests to the process's thread, answered through shared memory:
  * - stdin: what the child's stdin receives, until it ends (Next.js ends a Go route by closing it).
- * - With SANDBURG_WASI_LISTEN=1, a listening socket, fd $SANDBURG_LISTEN_FD (above any file the program
- *   opens), behind an HTTP server
+ * - For a program that accepts connections (it imports wasi's sock_accept, as a Go program that serves
+ *   HTTP does), or any with SANDBURG_WASI_LISTEN=1 (=0: none), a listening socket,
+ *   fd $SANDBURG_LISTEN_FD (above any file the program opens), behind an HTTP server
  *   on port $SANDBURG_LISTEN_PORT (Go: net.FileListener(os.NewFile(fd, …))). The runtime's HTTP is
  *   message-level, so each request reaches the program as one connection carrying HTTP/1.1 bytes,
  *   with Connection: close, and its reply is parsed when it closes the connection.
@@ -130,7 +131,29 @@ export function wasiLauncher(load: (id: string) => unknown): void {
     return all.subarray(0, max);
   };
 
-  const listen = process.env.SANDBURG_WASI_LISTEN === '1';
+  /** Whether the module imports wasi's sock_accept: whether it can accept connections at all. */
+  const acceptsConnections = (bytes: Uint8Array) => {
+    let at = 8;
+    const leb = () => {
+      let value = 0;
+      for (let shift = 0; ; shift += 7) {
+        const byte = bytes[at++];
+        value += (byte & 0x7f) * 2 ** shift;
+        if (!(byte & 0x80) || at >= bytes.length) return value;
+      }
+    };
+    const name = new TextEncoder().encode('sock_accept');
+    while (at < bytes.length) {
+      const id = bytes[at++];
+      const size = leb();
+      // The import section (2): the names it lists include the function's.
+      if (id === 2) return Buffer.from(bytes.buffer, bytes.byteOffset + at, Math.min(size, bytes.length - at)).includes(name);
+      at += size;
+    }
+    return false;
+  };
+  const listenVar = process.env.SANDBURG_WASI_LISTEN;
+  const listen = listenVar === '1' || (listenVar !== '0' && acceptsConnections((load('fs') as typeof import('fs')).readFileSync(file)));
   const listenFd = listen ? SOCKETS : -1;
   const start = (port: number | null) => {
     const env: Record<string, string> = { ...(process.env as Record<string, string>), PWD: process.cwd() };

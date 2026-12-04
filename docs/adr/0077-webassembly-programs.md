@@ -32,7 +32,9 @@ the runtime's `node:wasi`, `worker_threads` and `Atomics.wait` are enough to hos
   parent writes until the parent ends (or destroys) it (`ThreadInit.process.stdinPipe`, `{ type: 'stdin' }`
   messages). A synchronous child's stdin is its `input`, as a Node child's is. Next.js stops a Go route by closing its stdin. A Node child's stdin stays empty, as before:
   a program that reads its stdin to the end would wait for a parent that never ends it.
-- **A listening socket, opt-in.** With `SANDBURG_WASI_LISTEN=1` the launcher listens on a free port with
+- **A listening socket, for a program that can accept connections.** When the program imports
+  WASI's `sock_accept` (the launcher looks in its import section), or with `SANDBURG_WASI_LISTEN=1`,
+  the launcher listens on a free port with
   `http.createServer` and gives the program a listening socket (`SANDBURG_LISTEN_FD`,
   `SANDBURG_LISTEN_PORT`). Sockets' fds start at 2^30, far above the files the program opens: WASI
   hands out the lowest free fd, so a socket at fd 4 would have taken the first file's. It starts out non-blocking, as wasmtime's preopened sockets do, because Go
@@ -40,8 +42,10 @@ the runtime's `node:wasi`, `worker_threads` and `Atomics.wait` are enough to hos
   HTTP is message-level (a local `http.request` is handed to the `http.Server`; a `net` server gets no
   requests from the page), so each request reaches the program as one connection carrying HTTP/1.1
   bytes, with `Connection: close`, and its reply is parsed when the program closes the connection.
-  Without the variable nothing listens, so a program such as `go env` registers no server that a run
-  could take for the app's.
+  Go links only the imports a program reaches, so a Go route (net/http) gets a socket, and a tool such
+  as Turbopack's Go parser does not: it registers no server that a run could take for the app's.
+  `SANDBURG_WASI_LISTEN=0` turns the socket off. (Next.js starts a Go route with the app's
+  environment, which has no reason to set the variable.)
 - The launcher is source text (`` `(${wasiLauncher})(require)` ``): it must not use this module's scope
   or the bundle's `Buffer`, and loads modules through its parameter.
 
