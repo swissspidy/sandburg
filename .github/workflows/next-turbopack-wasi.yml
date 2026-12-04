@@ -69,7 +69,12 @@ jobs:
           if [ -z "$PACKAGE_VERSION" ]; then
             # The build after the newest published one of this release: a build is never labelled as
             # an earlier one (Sandburg tells builds apart by version, TURBOPACK_UNCACHED).
-            published="$(npm view @swissspidy/next-turbopack-wasi versions --json 2>/dev/null)" || published='[]'
+            # Only a package that is not on npm at all has no builds: any other failed lookup stops here.
+            if ! published="$(npm view @swissspidy/next-turbopack-wasi versions --json 2>"$RUNNER_TEMP/npm-view.err")"; then
+              if printf '%s' "$published" | grep -q E404 || grep -q E404 "$RUNNER_TEMP/npm-view.err"; then published='[]'; else
+                echo "::error::could not list the published builds: $(cat "$RUNNER_TEMP/npm-view.err")"; exit 1
+              fi
+            fi
             n="$(printf '%s' "$published" | node -e '
               const v = JSON.parse(require("fs").readFileSync(0, "utf8") || "[]");
               const prefix = `${process.argv[1]}-sandburg.`;
