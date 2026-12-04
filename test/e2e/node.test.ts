@@ -750,16 +750,21 @@ for (const [parent, server] of Object.entries(crashCases)) {
 }
 
 /**
- * The newest published build of @swissspidy/next-turbopack-wasi for Next.js `next`: dist-tag latest
- * when it is that release's, else next-<release>. A build the workflow stages and a maintainer
- * approves is what this test runs next, without a change here.
+ * The newest published build of @swissspidy/next-turbopack-wasi for Next.js `next`: the highest
+ * <next>-sandburg.<n> among its published versions (a staged build is not one until it is approved).
+ * Not a dist-tag: latest moves to a newer release's build, which leaves no tag on this release's. A
+ * build the workflow stages and a maintainer approves is what this test runs next, without a change here.
  */
 async function newestTurbopackWasi(next: string): Promise<string> {
-  const res = await fetch('https://registry.npmjs.org/-/package/@swissspidy%2fnext-turbopack-wasi/dist-tags', { signal: AbortSignal.timeout(30_000) });
-  const tags = (await res.json()) as Record<string, string>;
-  const version = [tags.latest, tags[`next-${next}`]].find((v) => v?.startsWith(`${next}-sandburg.`));
-  assert.ok(version, `no build of @swissspidy/next-turbopack-wasi for Next.js ${next}: ${JSON.stringify(tags)}`);
-  return version;
+  const res = await fetch('https://registry.npmjs.org/@swissspidy%2fnext-turbopack-wasi', { headers: { accept: 'application/vnd.npm.install-v1+json' }, signal: AbortSignal.timeout(30_000) });
+  assert.ok(res.ok, `the registry answered ${res.status} for @swissspidy/next-turbopack-wasi`);
+  const { versions } = (await res.json()) as { versions: Record<string, unknown> };
+  const prefix = `${next}-sandburg.`;
+  const builds = Object.keys(versions)
+    .filter((v) => v.startsWith(prefix) && /^\d+$/.test(v.slice(prefix.length)))
+    .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)));
+  assert.ok(builds.length, `no build of @swissspidy/next-turbopack-wasi for Next.js ${next}: ${Object.keys(versions).join(', ')}`);
+  return builds.at(-1)!;
 }
 
 test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next dev with Turbopack, HMR included, and its next run starts from Turbopack's cache", async () => {
