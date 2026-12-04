@@ -86,7 +86,11 @@ function svelteKitTsconfigStubs(files: FileTree): Record<string, string> {
  */
 function nextGoHandler(files: FileTree, app: string | undefined): string | null {
   const root = app ? `${app.replace(/\/+$/, '')}/` : '';
-  if (nextBefore('16.5', files[`${root}package.json`]) || dependsOn(GO_WASI, files[`${root}package.json`])) return null;
+  const packageJson = files[`${root}package.json`];
+  if (nextBefore('16.5', packageJson)) return null;
+  // go-wasi serves Go only through Turbopack (TURBOPACK_GO): an app that forces webpack still has none.
+  const webpack = forcesWebpack(packageJson);
+  if (dependsOn(GO_WASI, packageJson) && !webpack) return null;
   const rels = Object.keys(files).filter((p) => p.startsWith(root)).map((p) => p.slice(root.length));
   // Next.js reads app/ and pages/ at the root, else in src/, and proxy.go beside them.
   const has = (dir: string) => rels.some((p) => p.startsWith(dir));
@@ -96,7 +100,10 @@ function nextGoHandler(files: FileTree, app: string | undefined): string | null 
   const config = (p: string) => codeOnly(String(files[`${root}${p}`]));
   const goRoutes = rels.some((p) => /^next\.config\.[cm]?[jt]s$/.test(p) && /\bgoRoutes\s*:\s*(?!false\b)[^\s,}]/.test(config(p)));
   const found = rels.find((p) => route.test(p) || (goRoutes && p === `${level}proxy.go`));
-  return found === undefined ? null : `${root}${found}: Next.js handlers written in Go (route.go, proxy.go) need the Go toolchain: add ${GO_WASI} (Go built for WebAssembly) to the app's devDependencies`;
+  if (found === undefined) return null;
+  return webpack && dependsOn(GO_WASI, packageJson)
+    ? `${root}${found}: Next.js handlers written in Go (route.go, proxy.go) are built by Turbopack, and this app runs next dev with --webpack: drop --webpack to use ${GO_WASI}`
+    : `${root}${found}: Next.js handlers written in Go (route.go, proxy.go) need the Go toolchain: add ${GO_WASI} (Go built for WebAssembly) to the app's devDependencies`;
 }
 
 /**
@@ -128,8 +135,23 @@ function dependsOn(name: string, packageJson: FileContent | undefined): boolean 
  */
 export function nextTurbopack(pkg: PackageJson | null | undefined, installed: Record<string, number>): boolean {
   const has = `node_modules/next/node_modules/${NEXT_TURBOPACK_WASI}/package.json` in installed || `node_modules/${NEXT_TURBOPACK_WASI}/package.json` in installed;
+  return has && !runsWebpack(pkg);
+}
+
+/** Whether the script the app is started with (dev, else start, and what it runs) passes `--webpack`. */
+function runsWebpack(pkg: PackageJson | null | undefined): boolean {
   const scripts = pkg?.scripts ?? {};
-  return has && !scriptsRun(scripts, scripts.dev !== undefined ? 'dev' : 'start').some((s) => /(?:^|\s)--webpack(?:\s|$)/.test(s));
+  return scriptsRun(scripts, scripts.dev !== undefined ? 'dev' : 'start').some((s) => /(?:^|\s)--webpack(?:\s|$)/.test(s));
+}
+
+/** runsWebpack, from a package.json's text. */
+function forcesWebpack(packageJson: FileContent | undefined): boolean {
+  if (typeof packageJson !== 'string') return false;
+  try {
+    return runsWebpack(parsePackageJson<PackageJson>(packageJson));
+  } catch {
+    return false;
+  }
 }
 
 /** A package script and the scripts it runs (`npm run x`, `pnpm x`, `yarn run x`, `bun run x`), each once. */

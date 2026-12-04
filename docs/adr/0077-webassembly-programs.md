@@ -67,7 +67,9 @@ the runtime's `node:wasi`, `worker_threads` and `Atomics.wait` are enough to hos
   descriptors the parent opened, such as a file that captures its output. Go's WebAssembly build
   (`@swissspidy/go-wasi`) uses this for `go list`.
 - Next.js Go routes run in an app that lists `@swissspidy/go-wasi` (framework.ts). Turbopack runs
-  that package's `go` (`TURBOPACK_GO`) through `child_process` (the patched Turbopack's host exec), and
+  that package's `go` (`TURBOPACK_GO`) through `child_process` (the host exec in
+  `@swissspidy/next-turbopack-wasi` 16.5.0-sandburg.6 and later; earlier builds can't run it), and
   the route it builds is a wasip1 program that the launcher serves. A source patch lets Next.js accept
-  a wasip1/wasm route, where it checks for the host's platform. The first build of a route takes about
+  a wasip1/wasm route, where it checks for the host's platform. Only Turbopack builds Go routes, so an
+  app that runs `next dev --webpack` is still turned away. The first build of a route takes about
   25 s in the browser; after that, a request takes milliseconds.

@@ -94,6 +94,12 @@ export function createWasi(fs: unknown, write: (stream: 'stdout' | 'stderr', tex
           new DataView(this.memory.buffer).setUint32(read, n, true);
           return 0;
         },
+        // Once the program closes one, it is the base's again, which answers EBADF for it.
+        fd_close: (fd: number) => {
+          const result = base.fd_close(fd);
+          if (result === 0) delete to[fd];
+          return result;
+        },
       };
     }
 

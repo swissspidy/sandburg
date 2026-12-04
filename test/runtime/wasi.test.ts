@@ -99,8 +99,11 @@ test("stdin is non-blocking to a program that reads its flags (Go), and node:was
           result.flags = await new Promise((resolve) => {
             const child = cp.spawn('/app/program.wasm', ['flags']);
             let stdout = '';
-            child.stdout.on('data', (d) => (stdout += d));
-            setTimeout(() => child.stdin.end('late\\n'), 300);
+            // Input only once the program has seen an empty stdin, however long its start takes.
+            child.stdout.on('data', (d) => {
+              stdout += d;
+              if (stdout.includes('would block') && child.stdin.writable) child.stdin.end('late\\n');
+            });
             child.on('exit', (code) => resolve({ code, stdout }));
           });
           // As in Node, the program's output goes to the descriptor given.
