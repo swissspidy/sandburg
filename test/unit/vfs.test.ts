@@ -42,6 +42,32 @@ test('an installed file is fetched once; a large one again only after its reader
   assert.equal(fetched.length, 3);
 });
 
+test("a large installed file's bytes fetched for one read alone are that reader's own, held neither here nor by the next reader", () => {
+  const handed = new WeakSet<Uint8Array>();
+  const vfs = new Vfs((path) => {
+    const data = new Uint8Array(path.endsWith('.wasm') ? 8 << 20 : 100).fill(7);
+    if (!path.includes('kept')) handed.add(data);
+    return data;
+  }, (data) => handed.has(data));
+  vfs.addRemote('/app/node_modules/b/b.wasm', 8 << 20);
+  vfs.addRemote('/app/node_modules/b/kept.wasm', 8 << 20);
+  vfs.addRemote('/app/node_modules/b/small.js', 100);
+
+  const first = vfs.readOwn('/app/node_modules/b/b.wasm');
+  assert.equal(first.own, true);
+  first.data[0] = 1;
+  const second = vfs.readOwn('/app/node_modules/b/b.wasm');
+  assert.notEqual(second.data, first.data, 'fetched again: the first reader may change its bytes');
+  assert.equal(second.data[0], 7);
+  // read() keeps holding a large file weakly, as before, and so hands it to no one.
+  assert.equal(vfs.read('/app/node_modules/b/b.wasm'), vfs.readOwn('/app/node_modules/b/b.wasm').data);
+  assert.equal(vfs.readOwn('/app/node_modules/b/b.wasm').own, false);
+
+  // Bytes the source holds too (a shared bundle's), and small files (kept for the run), are never the reader's.
+  assert.equal(vfs.readOwn('/app/node_modules/b/kept.wasm').own, false);
+  assert.equal(vfs.readOwn('/app/node_modules/b/small.js').own, false);
+});
+
 test('a large installed file written over with the bytes it had is no change to a tracked directory', () => {
   const vfs = new Vfs(() => new Uint8Array(8 << 20).fill(7));
   vfs.addRemote('/app/node_modules/.cache/x/big.bin', 8 << 20);

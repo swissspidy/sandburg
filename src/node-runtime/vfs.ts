@@ -76,6 +76,8 @@ export class Vfs {
   /** watchPath's listeners by the path they watch, so a change is told only to those of the paths above it. */
   private pathWatchers = new Map<string, Set<PathWatcher>>();
   private fetchRemote: (path: string) => Uint8Array;
+  /** Whether fetched bytes were made for that one read alone, so its reader may keep them (see readOwn). */
+  private handedOver: (data: Uint8Array) => boolean;
   /** Directories whose files are tracked (see track()), and whether one of them changed since. */
   private tracked: string[] | null = null;
   private trackedDirty = false;
@@ -85,8 +87,9 @@ export class Vfs {
    */
   private trackedBefore = new Map<string, Uint8Array | null>();
 
-  constructor(fetchRemote: (path: string) => Uint8Array) {
+  constructor(fetchRemote: (path: string) => Uint8Array, handedOver: (data: Uint8Array) => boolean = () => false) {
     this.fetchRemote = fetchRemote;
+    this.handedOver = handedOver;
   }
 
   /** Registers a remote file (fetched on first read). */
@@ -193,20 +196,31 @@ export class Vfs {
   }
 
   read(path: string): Uint8Array {
+    return this.readOwn(path, false).data;
+  }
+
+  /**
+   * read() for a reader that would copy the bytes (readFileSync): `own` when they are its own, a large
+   * remote file's bytes fetched for this read alone (a WebAssembly binary downloaded on the side,
+   * 146 MB for Turbopack's: ~80 ms a copy), which are then not held here either.
+   */
+  readOwn(path: string, take = true): { data: Uint8Array; own: boolean } {
     path = norm(path);
     const f = this.files.get(path);
     if (!f) throw new FsError(this.dirs.has(path) ? 'EISDIR' : 'ENOENT', 'open', path);
     if (this.reads && this.reads.size < READS_MAX && path.startsWith(this.readsUnder) && !/\/node_modules\//.test(path)) this.reads.add(path.slice(this.readsUnder.length));
-    if (f.data) return f.data;
+    if (f.data) return { data: f.data, own: false };
     // A remote file is an installed one, which the host serves the same each time: a large one
     // (a WebAssembly binary, read once to compile it: swc's 29 MB, beside its compiled code) is
     // fetched again if read once its reader let go of it, rather than kept for the run.
     const kept = f.weak?.deref();
-    if (kept) return kept;
+    if (kept) return { data: kept, own: false };
     const data = this.fetchRemote(path);
-    if (data.length >= KEEP_REMOTE_BELOW) f.weak = new WeakRef(data);
-    else f.data = data;
-    return data;
+    if (data.length >= KEEP_REMOTE_BELOW) {
+      if (take && this.handedOver(data)) return { data, own: true };
+      f.weak = new WeakRef(data);
+    } else f.data = data;
+    return { data, own: false };
   }
 
   write(path: string, data: Uint8Array, append = false): void {

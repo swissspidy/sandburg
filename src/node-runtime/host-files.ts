@@ -257,8 +257,14 @@ function sideBytes(key: string, shared: SharedArrayBuffer): Uint8Array {
   const compiling = compiledOnSide.get(key);
   // Kept only for a module that is, or may yet be, compiled of them.
   if (compiling && (compiling.module || !compiling.settled)) compiling.bytes = bytes;
-  return bytes.slice();
+  const copy = bytes.slice();
+  handedOver.add(copy);
+  return copy;
 }
+
+/** Bytes made for the one read that asked for them (sideBytes' copies), held by no one else: the reader may keep them (Vfs.readOwn). */
+const handedOver = new WeakSet<Uint8Array>();
+export const handedOverBytes = (data: Uint8Array): boolean => handedOver.has(data);
 
 export function syncGet(url: string, binary: boolean): { status: number; body: Uint8Array | string } {
   if (preloadUrl && installKey && url.startsWith(`${base}/nm/${installKey}/`)) {

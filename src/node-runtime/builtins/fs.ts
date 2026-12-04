@@ -228,9 +228,11 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
       throw e;
     }
   }
+  /** A Buffer of what was read: a copy, unless the bytes are the reader's own (Vfs.readOwn). */
+  const ownBuffer = ({ data, own }: { data: Uint8Array; own: boolean }): Buffer => (own ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data));
   function readFileSync(p: PathLike | number, o?: EncOpt): string | Buffer {
     // Standard input: what is left of it, then it is at its end.
-    const buf = p === 0 ? Buffer.from(stdinLeft()) : typeof p === 'number' ? readRest(p) : Buffer.from(vfs.read(abs(p)));
+    const buf = p === 0 ? Buffer.from(stdinLeft()) : typeof p === 'number' ? readRest(p) : ownBuffer(vfs.readOwn(abs(p)));
     if (p === 0) stdinRead += buf.length;
     const e = enc(o);
     return e ? buf.toString(e) : buf;

@@ -125,6 +125,9 @@ export class RemoteVfs extends Vfs {
   override read(path: string): Uint8Array {
     return this.call('read', [path]) as Uint8Array;
   }
+  override readOwn(path: string): { data: Uint8Array; own: boolean } {
+    return { data: this.read(path), own: false };
+  }
   override write(path: string, data: Uint8Array, append = false): void {
     this.call('write', [path, data, append]);
   }
