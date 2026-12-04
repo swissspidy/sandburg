@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Installer } from '../../src/adapters/node/install.ts';
+import { Installer, viewedVersion } from '../../src/adapters/node/install.ts';
 import type { Project } from '../../src/types.ts';
 import { tempDir } from './temp-dir.ts';
 
@@ -41,4 +41,10 @@ test('no file, an empty or a broken one: the keys are as before', () => {
     writeFileSync(join(root, 'wasm-builds.json'), body);
     assert.equal(keyOf(installs, next), plain, body);
   }
+});
+
+test("npm view's JSON output is read as the version it names: the newest when a range matches several", () => {
+  assert.equal(viewedVersion('"16.5.0-sandburg.4"\n'), '16.5.0-sandburg.4');
+  assert.equal(viewedVersion('[\n  "16.5.0-sandburg.2",\n  "16.5.0-sandburg.10",\n  "16.5.0-sandburg.4"\n]\n'), '16.5.0-sandburg.10');
+  for (const out of ['', 'not json', '[]', '{}', '"latest"', '42']) assert.equal(viewedVersion(out), null, out);
 });

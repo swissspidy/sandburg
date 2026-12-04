@@ -999,8 +999,23 @@ function npmView(spec: string): Promise<string | null> {
     let out = '';
     child.stdout.on('data', (b: Buffer) => (out += b.toString()));
     child.on('error', () => resolve(null));
-    child.on('close', (code) => resolve(code === 0 && out.trim() ? out.trim() : null));
+    child.on('close', (code) => resolve(code === 0 ? viewedVersion(out) : null));
   });
+}
+
+/**
+ * The version `npm view <spec> version --json` printed: a JSON string for one match, an array for a
+ * range several versions match (the newest of them), or null.
+ */
+export function viewedVersion(out: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(out);
+  } catch {
+    return null;
+  }
+  const versions = (Array.isArray(parsed) ? parsed : [parsed]).filter((v): v is string => typeof v === 'string' && semver.valid(v) !== null);
+  return semver.rsort(versions)[0] ?? null;
 }
 
 function existsSyncSafe(path: string): boolean {
