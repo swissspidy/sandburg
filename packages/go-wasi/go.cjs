@@ -34,11 +34,11 @@ function toolEnv(extra = {}) {
 }
 
 const modules = new Map();
-/** A tool's compiled module (bin/go.wasm.gz, goroot/pkg/tool/wasip1_wasm/<name>.wasm.gz), once per process. */
+/** A tool's compiled module (bin/go.wasm, goroot/pkg/tool/wasip1_wasm/<name>.wasm), once per process. */
 function tool(name) {
   let module = modules.get(name);
   if (!module) {
-    module = new WebAssembly.Module(zlib.gunzipSync(fs.readFileSync(path.join(ROOT, ...(name === 'go' ? ['bin'] : ['goroot', 'pkg', 'tool', 'wasip1_wasm']), `${name}.wasm.gz`))));
+    module = new WebAssembly.Module(fs.readFileSync(path.join(ROOT, ...(name === 'go' ? ['bin'] : ['goroot', 'pkg', 'tool', 'wasip1_wasm']), `${name}.wasm`)));
     modules.set(name, module);
   }
   return module;
