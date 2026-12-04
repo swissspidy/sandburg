@@ -79,7 +79,7 @@ export function brokenLinks(files: string[] = docFiles()): string[] {
 
 /** The docs that tell a contributor (or an agent) what to run in this repository. ADRs are records of
  * their day, and the user guides' `npm run dev` is the app's: they are not checked for commands. */
-const CONTRIBUTOR_DOCS = ['AGENTS.md', 'CONTRIBUTING.md', 'docs/development.md', 'docs/testing.md', 'docs/architecture.md', '.github/pull_request_template.md'];
+const CONTRIBUTOR_DOCS = ['AGENTS.md', 'CONTRIBUTING.md', 'docs/architecture.md', '.github/pull_request_template.md'];
 
 /**
  * Commands the contributor docs name that are not there: `npm run <script>` without that script in package.json,

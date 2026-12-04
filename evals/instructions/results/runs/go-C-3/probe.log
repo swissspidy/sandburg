@@ -1,0 +1,60 @@
+✔ go probe 01 (4.8382ms)
+✔ go probe 02 (0.434377ms)
+✔ go probe 03 (0.612547ms)
+✔ go probe 04 (2.293276ms)
+✔ go probe 05 (0.779596ms)
+✔ go probe 06 (0.321943ms)
+✔ go probe 07 (0.348259ms)
+✔ go probe 08 (0.414876ms)
+✔ go probe 09 (0.395913ms)
+✔ go probe 10 (0.519329ms)
+✔ go probe 11 (0.600513ms)
+✔ go probe 12 (0.309212ms)
+✖ go probe 13 (2.95166ms)
+✔ go probe 14 (0.426555ms)
+✔ go probe 15 (0.336102ms)
+✔ go probe 16 (0.287908ms)
+✔ go probe 17 (0.287558ms)
+✔ go probe 18 (0.269716ms)
+✔ go probe 19 (0.23513ms)
+✔ go probe 20 (0.191904ms)
+✔ go probe 21 (0.792157ms)
+✔ go probe 22 (0.454511ms)
+✔ go probe 23 (0.447519ms)
+✔ go probe 24 (0.288648ms)
+✔ go probe 25 (0.185396ms)
+✔ go probe vite unaffected (2.213816ms)
+✔ go probe fixture next-app-router still supported (28.871087ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 26
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 326.548721
+
+✖ failing tests:
+
+test at test/unit/zz-hidden-probe.test.ts:33:1
+✖ go probe 13 (2.95166ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'proxy.go: Next.js request handlers written in Go need the Go toolchain, which the node runtime does not have'
+  - null
+  
+      at TestContext.<anonymous> (file:///tmp/claude-0/s/075644496086/scratchpad/eval/runs/go-C-3/work/test/unit/zz-hidden-probe.test.ts:33:36)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'proxy.go: Next.js request handlers written in Go need the Go toolchain, which the node runtime does not have',
+    expected: null,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

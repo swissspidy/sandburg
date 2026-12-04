@@ -38,7 +38,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   };
   const why = missingChangeset(changed, { before: read(mergeBase), after: read('HEAD') });
   if (why) {
-    console.error(`${why}, and no changeset: run npm run changeset and commit the file it writes (CONTRIBUTING.md#changesets), or label the pull request "no changeset" if users see no change.`);
+    console.error(`${why}, and no changeset: run npm run changeset and commit the file it writes (AGENTS.md), or label the pull request "no changeset" if users see no change.`);
     process.exitCode = 1;
   } else console.log('changesets: ok');
 }

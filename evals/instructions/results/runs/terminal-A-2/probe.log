@@ -1,0 +1,23 @@
+✔ terminal probe: ESC sequences (4.024814ms)
+✔ terminal probe: carriage return (0.222408ms)
+✔ terminal probe: C1 CSI, DEL, NUL (1.18996ms)
+✔ terminal probe: line feed and tab stay (0.297211ms)
+✔ terminal probe: unicode stays (0.215787ms)
+✔ terminal probe: NEL and U+009F (0.126663ms)
+✔ terminal probe: vertical tab, form feed, bell, backspace (0.291187ms)
+✔ terminal probe: unit separator (0.201707ms)
+✔ terminal probe: empty (0.707052ms)
+✔ terminal probe: JSON stays JSON (1.038523ms)
+✔ terminal probe: CLI run escapes a path (835.701351ms)
+✔ terminal probe: CLI snapshot escapes a path (457.60535ms)
+✔ terminal probe: CLI batch escapes a path (535.631701ms)
+✔ terminal probe: CLI compare escapes a path (539.028193ms)
+✔ terminal probe: --help unchanged in shape (lines, no escapes added) (570.79469ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3120.828949

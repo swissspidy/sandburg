@@ -16,7 +16,7 @@
  *   of them, and the store. Code that writes into installs writes new files: under a temporary
  *   name, after removing the path in the same block, or with an exclusive flag (`wx`).
  *
- * And the test rules of docs/testing.md (ADR 0060), on test/:
+ * And the test rules (ADR 0060), on test/:
  *
  * - `sandburg/test-no-fixed-wait`: a test waits for the thing, not for a time. A sleep of more than
  *   1 ms on its own (`await new Promise((r) => setTimeout(r, 50))`, `await sleep(50)`) is refused;
@@ -356,7 +356,7 @@ const testNoFixedWait: Rule = {
     const report = (node: Node, ms: number) =>
       context.report({
         node,
-        message: `A fixed wait of ${ms} ms: wait for the thing itself (poll for the state in a bounded loop, or have the code say when it is done), or use node:test's mock.timers for a timer the test races against (docs/testing.md). A test that asserts something does not happen says so: // oxlint-disable-next-line sandburg/test-no-fixed-wait -- <why>.`,
+        message: `A fixed wait of ${ms} ms: wait for the thing itself (poll for the state in a bounded loop, or have the code say when it is done), or use node:test's mock.timers for a timer the test races against (ADR 0060). A test that asserts something does not happen says so: // oxlint-disable-next-line sandburg/test-no-fixed-wait -- <why>.`,
       });
     return {
       ImportDeclaration(node: Node) {
@@ -390,7 +390,7 @@ const testNoSkip: Rule = {
   meta: { type: 'problem', docs: { description: 'A test is never skipped to make a suite pass, and no .only is committed.' } },
   create(context) {
     const report = (node: Node, what: string) =>
-      context.report({ node, message: `${what}: a test is never skipped, left as a todo or focused with only to make a suite pass (docs/testing.md). Fix it; a skip on a condition the machine sets (\`{ skip: process.platform !== 'linux' }\`) is allowed.` });
+      context.report({ node, message: `${what}: a test is never skipped, left as a todo or focused with only to make a suite pass (ADR 0060). Fix it; a skip on a condition the machine sets (\`{ skip: process.platform !== 'linux' }\`) is allowed.` });
     return {
       CallExpression(node: Node) {
         const callee = node.callee as Node;

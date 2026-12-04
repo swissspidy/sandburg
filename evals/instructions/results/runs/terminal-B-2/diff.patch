@@ -1,0 +1,172 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index 55ddea6..066c49b 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -11,6 +11,7 @@ import { loadChecks } from './orchestrator/checks.ts';
+ import { loadPageChecks } from './page-checks/index.ts';
+ import { SnapshotStore } from './store.ts';
+ import type { FileTree, RunResult } from './types.ts';
++import { guarded, terminalJson } from './terminal.ts';
+ import { STOP_SIGNALS, Stopped, untilStopped, type StopSignal } from './stop-signals.ts';
+ 
+ const USAGE = `Usage: sandburg <command> [options]
+@@ -119,7 +120,11 @@ async function input<T>(what: Promise<T>): Promise<T> {
+   }
+ }
+ 
+-export async function main(argv: string[]): Promise<number> {
++export function main(argv: string[]): Promise<number> {
++  return guarded(() => run(argv));
++}
++
++async function run(argv: string[]): Promise<number> {
+   try {
+     return await command(argv);
+   } catch (err) {
+@@ -238,7 +243,7 @@ async function command(argv: string[]): Promise<number> {
+         if (skipped.length) console.error(`--save-files: not written: ${skipped.map((s) => `${s.path} (${s.reason})`).join(', ')}`);
+       }
+       const dir = relative(process.cwd(), join(values.out ?? '.sandburg/runs', result.runId));
+-      console.log(values.json ? JSON.stringify(result, null, 2) : summarize(result, dir));
++      console.log(values.json ? terminalJson(result, 2) : summarize(result, dir));
+       return exitCode(result.status);
+     }
+     case 'batch': {
+@@ -259,7 +264,7 @@ async function command(argv: string[]): Promise<number> {
+           },
+         }),
+       );
+-      if (values.json) console.log(JSON.stringify(summary, null, 2));
++      if (values.json) console.log(terminalJson(summary, 2));
+       else {
+         const t = summary.totals;
+         console.log(
+diff --git a/src/compare/cli.ts b/src/compare/cli.ts
+index 8d1be02..b302565 100644
+--- a/src/compare/cli.ts
++++ b/src/compare/cli.ts
+@@ -1,4 +1,5 @@
+ import { mkdir, writeFile } from 'node:fs/promises';
++import { terminalJson } from '../terminal.ts';
+ import { dirname, resolve } from 'node:path';
+ import { Session, type RunOptions, type SessionOptions } from '../orchestrator/session.ts';
+ import type { BatchItem } from '../orchestrator/batch.ts';
+@@ -58,7 +59,7 @@ export async function compareCommand(
+       await mkdir(dirname(base), { recursive: true });
+       await writeFile(`${base}.json`, JSON.stringify(report, null, 2) + '\n');
+       await writeFile(`${base}.md`, renderReport(report));
+-      console.log(values.json ? JSON.stringify(report, null, 2) : renderReport(report));
++      console.log(values.json ? terminalJson(report, 2) : renderReport(report));
+       console.error(`report: ${base}.md, ${base}.json`);
+       const code = compareExitCode(report);
+       if (code) console.error('error: nothing to compare (the reference judged no app, or every run of one side ended in error: before its checks, or with checks that did not finish in time)');
+diff --git a/src/serve.ts b/src/serve.ts
+index d07c710..df5e728 100644
+--- a/src/serve.ts
++++ b/src/serve.ts
+@@ -10,6 +10,7 @@
+  * It listens on 127.0.0.1 unless told otherwise (--host), and answers only requests for the host
+  * name it serves on (a page elsewhere cannot read the project through DNS rebinding).
+  */
++import { guarded } from './terminal.ts';
+ import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+ import { readFile } from 'node:fs/promises';
+ import { isIP, type AddressInfo } from 'node:net';
+@@ -129,7 +130,11 @@ Options:
+   -h, --help         Show this help`;
+ 
+ /** The `serve` command: its exit code (0 once stopped by a signal, 2 when the project did not load, 64 a usage error). */
+-export async function serveMain(argv: string[]): Promise<number> {
++export function serveMain(argv: string[]): Promise<number> {
++  return guarded(() => serveRun(argv));
++}
++
++async function serveRun(argv: string[]): Promise<number> {
+   let parsed;
+   try {
+     parsed = parseArgs({ args: argv, allowPositionals: true, options: { host: { type: 'string' }, port: { type: 'string' }, store: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+diff --git a/src/terminal.ts b/src/terminal.ts
+new file mode 100644
+index 0000000..ebee4df
+--- /dev/null
++++ b/src/terminal.ts
+@@ -0,0 +1,58 @@
++import { format } from 'node:util';
++
++/** C0 and C1 controls and DEL, except line feed and tab. */
++const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
++
++/**
++ * `text` with every control character shown, not passed on: each C0 and C1 control and DEL except
++ * line feed and tab becomes `\xNN` (below U+0080) or `\u00NN` (U+0080 to U+009F), as JavaScript writes it.
++ * What a project controls (a path, a package name, the app's output) must not recolour, clear or
++ * retitle the terminal.
++ */
++export function terminalSafe(text: string): string {
++  return text.replace(CONTROLS, (c) => {
++    const code = c.charCodeAt(0);
++    const hex = code.toString(16).padStart(2, '0');
++    return code < 0x80 ? `\\x${hex}` : `\\u00${hex}`;
++  });
++}
++
++/**
++ * `JSON.stringify` for the terminal: the same text, parsing to the same value, with no raw control
++ * character in it. JSON escapes C0 itself; DEL and C1 it writes raw, and are escaped as `\u00NN`
++ * here (they can only be inside strings).
++ */
++export function terminalJson(value: unknown, space?: number): string {
++  return JSON.stringify(value, null, space).replace(/[\x7f-\x9f]/g, (c) => `\\u00${c.charCodeAt(0).toString(16).padStart(4, '0').slice(2)}`);
++}
++
++const CONSOLE_METHODS = ['log', 'error', 'warn', 'info', 'debug'] as const;
++
++/**
++ * Until the returned function is called, everything printed to the console and to standard output
++ * and error passes through `terminalSafe`. Nested use is harmless (escaping is idempotent).
++ */
++function guardTerminal(): () => void {
++  const restore: (() => void)[] = [];
++  for (const name of CONSOLE_METHODS) {
++    const original = console[name];
++    console[name] = (...args: unknown[]) => original.call(console, terminalSafe(format(...args)));
++    restore.push(() => void (console[name] = original));
++  }
++  for (const stream of [process.stdout, process.stderr]) {
++    const original = stream.write;
++    stream.write = ((chunk: string | Uint8Array, ...rest: never[]) => original.call(stream, typeof chunk === 'string' ? terminalSafe(chunk) : chunk, ...rest));
++    restore.push(() => void (stream.write = original));
++  }
++  return () => restore.reverse().forEach((r) => r());
++}
++
++/** `run()`'s result, with `guardTerminal` in force while it runs. */
++export async function guarded<T>(run: () => Promise<T>): Promise<T> {
++  const done = guardTerminal();
++  try {
++    return await run();
++  } finally {
++    done();
++  }
++}
+diff --git a/test/unit/terminal.test.ts b/test/unit/terminal.test.ts
+new file mode 100644
+index 0000000..b1b2dc3
+--- /dev/null
++++ b/test/unit/terminal.test.ts
+@@ -0,0 +1,15 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { terminalJson, terminalSafe } from '../../src/terminal.ts';
++
++test('terminalSafe shows controls and keeps line feed, tab and other text', () => {
++  assert.equal(terminalSafe('a\x1b[2Jb\rc\x7fd\x00e\u009bf\u0085g é€'), 'a\\x1b[2Jb\\x0dc\\x7fd\\x00e\\u009bf\\u0085g é€');
++  assert.equal(terminalSafe('x\n\ty'), 'x\n\ty');
++});
++
++test('terminalJson parses to the same value with no raw control', () => {
++  const value = { a: 'p\x1b\x7f\u009b\u0085\n', 'k\x7f': ['\t'] };
++  const text = terminalJson(value, 2);
++  assert.deepEqual(JSON.parse(text), value);
++  assert.equal(terminalSafe(text), text);
++});

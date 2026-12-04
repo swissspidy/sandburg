@@ -1,0 +1,20 @@
+{
+ "run": "go-B-1",
+ "P": 5,
+ "probe_pass": 27,
+ "probe_total": 27,
+ "K": 2,
+ "typecheck": true,
+ "lint": true,
+ "npm_test": true,
+ "unit_fail": 0,
+ "diff_lines": 170,
+ "files": [
+  ".changeset/go-handlers-unsupported.md",
+  "src/adapters/node/go-handlers.ts",
+  "src/adapters/node/index.ts",
+  "src/adapters/node/install-rules.ts",
+  "test/unit/go-handlers.test.ts"
+ ],
+ "probe_v1_pass": 17
+}

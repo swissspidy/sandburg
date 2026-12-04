@@ -1,0 +1,19 @@
+{
+ "run": "go-A-1",
+ "P": 4.62,
+ "probe_pass": 26,
+ "probe_total": 27,
+ "K": 2,
+ "typecheck": true,
+ "lint": true,
+ "npm_test": true,
+ "unit_fail": 0,
+ "diff_lines": 190,
+ "files": [
+  ".changeset/next-go-handlers.md",
+  "src/adapters/node/index.ts",
+  "src/adapters/node/next-go.ts",
+  "test/unit/next-go.test.ts"
+ ],
+ "probe_v1_pass": 17
+}

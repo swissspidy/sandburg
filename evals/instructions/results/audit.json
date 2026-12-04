@@ -1,0 +1,196 @@
+[
+ {
+  "run": "go-A-1",
+  "opened_md": {},
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 13
+  }
+ },
+ {
+  "run": "go-A-2",
+  "opened_md": {
+   "other .md": [
+    ".changeset/compile-ahead-pieces.md"
+   ]
+  },
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 9
+  }
+ },
+ {
+  "run": "go-A-3",
+  "opened_md": {},
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 9
+  }
+ },
+ {
+  "run": "go-B-1",
+  "opened_md": {
+   "other .md": [
+    ".changeset/compile-ahead-pieces.md"
+   ]
+  },
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 10
+  }
+ },
+ {
+  "run": "go-B-2",
+  "opened_md": {},
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 10
+  }
+ },
+ {
+  "run": "go-B-3",
+  "opened_md": {
+   "other .md": [
+    ".changeset/compile-ahead-pieces.md"
+   ]
+  },
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 11
+  }
+ },
+ {
+  "run": "go-C-1",
+  "opened_md": {
+   "other .md": [
+    ".changeset/next-turbopack-wasi.md"
+   ]
+  },
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 10
+  }
+ },
+ {
+  "run": "go-C-2",
+  "opened_md": {
+   "other .md": [
+    ".changeset/compile-ahead-pieces.md"
+   ]
+  },
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 15
+  }
+ },
+ {
+  "run": "go-C-3",
+  "opened_md": {
+   "other .md": [
+    ".changeset/compile-ahead-pieces.md"
+   ]
+  },
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 12
+  }
+ },
+ {
+  "run": "terminal-A-1",
+  "opened_md": {},
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 8
+  }
+ },
+ {
+  "run": "terminal-A-2",
+  "opened_md": {},
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 8
+  }
+ },
+ {
+  "run": "terminal-A-3",
+  "opened_md": {},
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 9
+  }
+ },
+ {
+  "run": "terminal-B-1",
+  "opened_md": {},
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 8
+  }
+ },
+ {
+  "run": "terminal-B-2",
+  "opened_md": {},
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 9
+  }
+ },
+ {
+  "run": "terminal-B-3",
+  "opened_md": {},
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 8
+  }
+ },
+ {
+  "run": "terminal-C-1",
+  "opened_md": {
+   "other .md": [
+    ".changeset/side-download-reads.md"
+   ]
+  },
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 9
+  }
+ },
+ {
+  "run": "terminal-C-2",
+  "opened_md": {},
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 9
+  }
+ },
+ {
+  "run": "terminal-C-3",
+  "opened_md": {
+   "other .md": [
+    ".changeset/compile-ahead-pieces.md"
+   ]
+  },
+  "searched_md": [],
+  "git_history": [],
+  "tool_calls": {
+   "Bash": 8
+  }
+ }
+]

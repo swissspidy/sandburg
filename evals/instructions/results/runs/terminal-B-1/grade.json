@@ -1,0 +1,19 @@
+{
+ "run": "terminal-B-1",
+ "P": 5.0,
+ "probe_pass": 15,
+ "probe_total": 15,
+ "K": 1,
+ "typecheck": true,
+ "lint": false,
+ "npm_test": true,
+ "unit_fail": 0,
+ "diff_lines": 178,
+ "files": [
+  "src/cli.ts",
+  "src/compare/cli.ts",
+  "src/serve.ts",
+  "src/terminal.ts",
+  "test/unit/terminal.test.ts"
+ ]
+}

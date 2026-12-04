@@ -1,0 +1,157 @@
+diff --git a/.changeset/next-go-handlers.md b/.changeset/next-go-handlers.md
+new file mode 100644
+index 0000000..c1b5858
+--- /dev/null
++++ b/.changeset/next-go-handlers.md
+@@ -0,0 +1,5 @@
++---
++"sandburg": patch
++---
++
++A Next.js app with a Go request handler (`route.go` in the app directory, or `proxy.go` with `experimental.goRoutes` set) is now reported as unsupported by the node runtime before anything is installed, naming the handler's file, instead of installing and failing at the first request.
+diff --git a/src/adapters/node/index.ts b/src/adapters/node/index.ts
+index 3feab42..02bde68 100644
+--- a/src/adapters/node/index.ts
++++ b/src/adapters/node/index.ts
+@@ -13,8 +13,9 @@ import { createHash } from 'node:crypto';
+ import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+ import { join, posix } from 'node:path';
+ import { frontendProxy } from './scripts.ts';
+-import { browserInstall, devScript, installParts, isSimple, linkedBin, pinnedNote, rootInstall, startCommand, staticInstall, workspaceInfo } from './plan.ts';
++import { browserInstall, devScript, installParts, isSimple, linkedBin, pinnedNote, rootInstall, startCommand, staticInstall, subProject, workspaceInfo } from './plan.ts';
+ import { planOf } from './local-packages.ts';
++import { NEXT_GO_REASON, nextGoHandler } from './next-go.ts';
+ import { UnsupportedDependencyError, unsupportedDependency } from './spec-guard.ts';
+ import { withGitPackages } from './git-packages.ts';
+ import { NODE_VERSION } from '../../node-runtime/version.ts';
+@@ -446,6 +447,11 @@ export const node: AdapterDescriptor = {
+         if (e instanceof UnsupportedDependencyError) return { verdict: 'unsupported', reason: e.message };
+       }
+     }
++    if (project.framework === 'next') {
++      const app = project.app ? subProject(project, project.app) : project;
++      const go = nextGoHandler(app.files, app.packageJson);
++      if (go !== null) return { verdict: 'unsupported', reason: `${project.app ? `${project.app}/` : ''}${go}: ${NEXT_GO_REASON}` };
++    }
+     if (project.framework === 'next' || project.framework === 'static') return { verdict: 'supported' };
+     if (startCommand(project) || devScript(project)) return { verdict: 'supported' };
+     const scripts = project.packageJson?.scripts ?? {};
+diff --git a/src/adapters/node/next-go.ts b/src/adapters/node/next-go.ts
+new file mode 100644
+index 0000000..96c3188
+--- /dev/null
++++ b/src/adapters/node/next-go.ts
+@@ -0,0 +1,86 @@
++/**
++ * Next.js request handlers written in Go (16.5): `route.go` in the app directory, and `proxy.go`
++ * beside it when `experimental.goRoutes` is set. They need Turbopack and the Go toolchain, which
++ * the node runtime does not have, so the probe says so before anything is installed.
++ */
++import semver from 'semver';
++import type { FileTree, PackageJson } from '../../types.ts';
++
++const CONFIGS = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts'].map((e) => `next.config.${e}`);
++const HAS_GO = '>=16.5.0-0';
++
++/** The source without its comments, strings kept (one pass). */
++function withoutComments(source: string): string {
++  let out = '';
++  for (let i = 0; i < source.length; i++) {
++    const c = source[i];
++    if (c === '"' || c === "'" || c === '`') {
++      let j = i + 1;
++      for (; j < source.length && source[j] !== c; j++) if (source[j] === '\\') j++;
++      out += source.slice(i, j + 1);
++      i = j;
++    } else if (c === '/' && source[i + 1] === '/') {
++      const end = source.indexOf('\n', i);
++      if (end < 0) break;
++      i = end - 1;
++    } else if (c === '/' && source[i + 1] === '*') {
++      const end = source.indexOf('*/', i + 2);
++      if (end < 0) break;
++      out += ' ';
++      i = end + 1;
++    } else out += c;
++  }
++  return out;
++}
++
++/** Whether next.config sets `goRoutes` to anything but `false`. */
++function goRoutesSet(files: FileTree): boolean {
++  for (const name of CONFIGS) {
++    const text = files[name];
++    if (typeof text !== 'string') continue;
++    const code = withoutComments(text);
++    if (/(?<![\w$])['"`]?goRoutes['"`]?\s*:(?!\s*false(?![\w$]))/.test(code)) return true;
++    if (/(?<![\w$])goRoutes\s*[,}]/.test(code)) return true; // shorthand
++    if (/\.goRoutes\s*=(?!=)(?!\s*false(?![\w$]))/.test(code) || /\[\s*['"`]goRoutes['"`]\s*\]\s*=(?!=)(?!\s*false(?![\w$]))/.test(code)) return true;
++  }
++  return false;
++}
++
++/** Whether the project's Next.js may be 16.5 or newer: its lockfile's version, else its declared range (unknown: yes). */
++function mayHaveGo(files: FileTree, pkg: PackageJson | null): boolean {
++  const lock = files['package-lock.json'];
++  if (typeof lock === 'string') {
++    try {
++      const v = (JSON.parse(lock) as { packages?: Record<string, { version?: unknown }> })?.packages?.['node_modules/next']?.version;
++      if (typeof v === 'string' && semver.valid(v)) return semver.satisfies(v, HAS_GO, { includePrerelease: true });
++    } catch {
++      // not a lockfile
++    }
++  }
++  const spec = [pkg?.dependencies, pkg?.devDependencies, pkg?.optionalDependencies as Record<string, unknown> | undefined, pkg?.peerDependencies as Record<string, unknown> | undefined]
++    .map((d) => (d && typeof d === 'object' && Object.prototype.hasOwnProperty.call(d, 'next') ? d.next : undefined))
++    .find((s) => typeof s === 'string');
++  if (typeof spec !== 'string') return true;
++  const range = semver.validRange(spec.replace(/^npm:next@/, ''), { loose: true, includePrerelease: true });
++  if (range === null) return true;
++  return semver.intersects(range, HAS_GO, { loose: true, includePrerelease: true });
++}
++
++/** The first Go handler Next.js would load (path from the project root), or null. */
++export function nextGoHandler(files: FileTree, pkg: PackageJson | null): string | null {
++  const paths = Object.keys(files);
++  const under = (dir: string) => paths.some((p) => p.startsWith(`${dir}/`));
++  let dir: string | null = null;
++  if (under('app')) dir = 'app';
++  else if (!under('pages') && under('src/app')) dir = 'src/app';
++  if (dir === null) return null;
++  const found = paths
++    .filter((p) => p.startsWith(`${dir}/`) && p.endsWith('/route.go') && !p.slice(dir.length + 1).split('/').some((s) => s.startsWith('_')))
++    .sort();
++  const proxy = dir === 'app' ? 'proxy.go' : 'src/proxy.go';
++  if (typeof files[proxy] !== 'undefined' && goRoutesSet(files)) found.push(proxy);
++  if (!found.length || !mayHaveGo(files, pkg)) return null;
++  return found[0];
++}
++
++export const NEXT_GO_REASON = 'Next.js request handlers written in Go need Turbopack and the Go toolchain, which the node runtime does not have';
+diff --git a/test/unit/local-packages.test.ts b/test/unit/local-packages.test.ts
+index 15457cb..eab8444 100644
+--- a/test/unit/local-packages.test.ts
++++ b/test/unit/local-packages.test.ts
+@@ -592,3 +592,22 @@ test("a client/ or server/ package's nested lockfile loses the link entries of i
+   assert.deepEqual(sub.nested.map((n) => [n.dir, Object.keys(JSON.parse(n.lockfile!).packages)]), [['shared', ['', 'node_modules/nanoid']]]);
+   for (const n of sub.nested) assert.doesNotThrow(() => assertRegistryLockfile(n.lockfile!));
+ });
++
++test('the probe refuses a Next.js app with a Go handler, as Next.js finds them', () => {
++  const next = (files: Record<string, string>, version = '^16.5.0') =>
++    projectFromFiles({ 'package.json': JSON.stringify({ dependencies: { next: version } }), ...files }, { name: 'n', path: 'n' });
++  const reason = (p: ReturnType<typeof next>) => (node.probe(p) as { verdict: string; reason?: string }).reason;
++  assert.match(reason(next({ 'app/api/hello/route.go': 'package main' }))!, /^app\/api\/hello\/route\.go: /);
++  assert.match(reason(next({ 'src/app/route.go': '' }))!, /^src\/app\/route\.go: /);
++  assert.equal(node.probe(next({ 'pages/a.js': '', 'src/app/route.go': '' })).verdict, 'supported');
++  assert.equal(node.probe(next({ 'app/_lib/route.go': '' })).verdict, 'supported');
++  assert.equal(node.probe(next({ 'app/route.go': '' }, '~16.4.0')).verdict, 'supported');
++  assert.equal(node.probe(next({ 'app/route.go': '' }, '15.0.0')).verdict, 'supported');
++  assert.equal(node.probe(next({ 'app/page.js': '', 'proxy.go': '' })).verdict, 'supported');
++  assert.equal(node.probe(next({ 'app/page.js': '', 'proxy.go': '', 'next.config.js': '// goRoutes: true\n/* goRoutes: true */ module.exports = {}' })).verdict, 'supported');
++  assert.equal(node.probe(next({ 'app/page.js': '', 'proxy.go': '', 'next.config.js': 'module.exports = { experimental: { goRoutes: false } }' })).verdict, 'supported');
++  assert.match(reason(next({ 'app/page.js': '', 'proxy.go': '', 'next.config.js': 'module.exports = { experimental: { goRoutes: true } }' }))!, /^proxy\.go: /);
++  assert.match(reason(next({ 'src/app/page.js': '', 'src/proxy.go': '', 'next.config.ts': 'export default { experimental: { goRoutes: {} } }' }))!, /^src\/proxy\.go: /);
++  const other = projectFromFiles({ 'package.json': JSON.stringify({ scripts: { dev: 'node s.js' } }), 'app/route.go': '' }, { name: 'o', path: 'o' });
++  assert.equal(node.probe(other).verdict, 'supported');
++});

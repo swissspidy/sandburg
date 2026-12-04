@@ -1,0 +1,415 @@
+diff --git a/.changeset/terminal-safe-output.md b/.changeset/terminal-safe-output.md
+new file mode 100644
+index 0000000..d49c57f
+--- /dev/null
++++ b/.changeset/terminal-safe-output.md
+@@ -0,0 +1,5 @@
++---
++"sandburg": patch
++---
++
++The CLI no longer passes control characters from the project under test (in file paths, package names or the app's output) on to your terminal, where an escape sequence could recolour or clear the screen or set its title. Every control character except line feed and tab now prints as a JavaScript escape such as `\x1b` or `\u009b`. `--json` output is unchanged in meaning: it parses to the same values.
+diff --git a/src/cli.ts b/src/cli.ts
+index 55ddea6..085ac87 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,3 +1,4 @@
++import { protectTerminal, say, terminalJson } from './terminal.ts';
+ import { parseArgs, type ParseArgsConfig } from 'node:util';
+ import { stat } from 'node:fs/promises';
+ import { join, relative, resolve } from 'node:path';
+@@ -120,14 +121,15 @@ async function input<T>(what: Promise<T>): Promise<T> {
+ }
+ 
+ export async function main(argv: string[]): Promise<number> {
++  protectTerminal();
+   try {
+     return await command(argv);
+   } catch (err) {
+     // What to change on this host, without Playwright's launch log (the error's cause).
+-    if (err instanceof BrowserSetupError || err instanceof InputError) console.error(`error: ${err.message}`);
++    if (err instanceof BrowserSetupError || err instanceof InputError) say.error(`error: ${err.message}`);
+     // Anything else (the browser died, a bug): an error too, with where it came from. Not exit code 1,
+     // which says the app ran and a check failed.
+-    else console.error(`error: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
++    else say.error(`error: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+     return 2;
+   }
+ }
+@@ -139,45 +141,45 @@ async function command(argv: string[]): Promise<number> {
+   try {
+     parsed = parseCommandLine(argv);
+   } catch (err) {
+-    console.error(`${(err as Error).message}\n\n${USAGE}`);
++    say.error(`${(err as Error).message}\n\n${USAGE}`);
+     return 64;
+   }
+   const { values, positionals } = parsed;
+   const [command, target, ...extra] = positionals;
+   if (values.help || !command) {
+-    console.log(USAGE);
++    say.log(USAGE);
+     return values.help ? 0 : 64;
+   }
+   if (!COMMANDS.includes(command)) {
+-    console.error(`unknown command: ${command}\n\n${USAGE}`);
++    say.error(`unknown command: ${command}\n\n${USAGE}`);
+     return 64;
+   }
+   if (!target) {
+-    console.error(`${command}: missing argument\n\n${USAGE}`);
++    say.error(`${command}: missing argument\n\n${USAGE}`);
+     return 64;
+   }
+   // Each command takes one: another (a second project, an option's value without its option) is a mistake, not dropped.
+   if (extra.length) {
+-    console.error(`${command}: unexpected argument ${JSON.stringify(extra[0])}\n\n${USAGE}`);
++    say.error(`${command}: unexpected argument ${JSON.stringify(extra[0])}\n\n${USAGE}`);
+     return 64;
+   }
+   const options = sessionOptions(values, command);
+   if (values['install-in'] !== 'host' && values['install-in'] !== 'browser') {
+-    console.error('--install-in must be host or browser');
++    say.error('--install-in must be host or browser');
+     return 64;
+   }
+   if (values['checks-in'] !== 'host' && values['checks-in'] !== 'page') {
+-    console.error('--checks-in must be host or page');
++    say.error('--checks-in must be host or page');
+     return 64;
+   }
+   if (!adapterNames.includes(values.runtime)) {
+-    console.error(`--runtime must be ${adapterNames.join(' or ')}`);
++    say.error(`--runtime must be ${adapterNames.join(' or ')}`);
+     return 64;
+   }
+   // Digits only: parseInt takes "4abc" (or "1e3") for 4 (or 1).
+   const parallel = /^\d+$/.test(values.parallel) ? Number(values.parallel) : NaN;
+   if (!Number.isSafeInteger(parallel) || parallel < 1) {
+-    console.error(`--parallel must be a positive integer, not ${JSON.stringify(values.parallel)}`);
++    say.error(`--parallel must be a positive integer, not ${JSON.stringify(values.parallel)}`);
+     return 64;
+   }
+   // What run and open name is loaded before the browser starts: a path that is not there fails here.
+@@ -197,13 +199,13 @@ async function command(argv: string[]): Promise<number> {
+ 
+   // Not dropped without a word by the commands it is not for.
+   if (values['save-files'] !== undefined && command !== 'run') {
+-    console.error('--save-files: only for run, with a project directory');
++    say.error('--save-files: only for run, with a project directory');
+     return 64;
+   }
+   switch (command) {
+     case 'snapshot': {
+       const project = await input(loadProject(target, store));
+-      console.log(await store.put(project.files, project.name));
++      say.log(await store.put(project.files, project.name));
+       return 0;
+     }
+     case 'run':
+@@ -211,13 +213,13 @@ async function command(argv: string[]): Promise<number> {
+       const save = values['save-files'];
+       if (save !== undefined) {
+         if (command !== 'run' || !(await stat(target).then((s) => s.isDirectory(), () => false))) {
+-          console.error('--save-files: only for run, with a project directory');
++          say.error('--save-files: only for run, with a project directory');
+           return 64;
+         }
+         try {
+           new RegExp(save);
+         } catch (err) {
+-          console.error(`--save-files: ${(err as Error).message}`);
++          say.error(`--save-files: ${(err as Error).message}`);
+           return 64;
+         }
+       }
+@@ -231,20 +233,20 @@ async function command(argv: string[]): Promise<number> {
+           ...(save !== undefined && { collectFiles: save, onAppFiles: (files: FileTree, why?: string) => ((saved = files), (refused = why)) }),
+         }),
+       );
+-      if (refused) console.error(`--save-files: nothing written: ${refused}`);
++      if (refused) say.error(`--save-files: nothing written: ${refused}`);
+       else if (saved) {
+         // The paths are the project's: a workspace package's project is its monorepo.
+         const skipped = await writeAppFiles(project.path, saved);
+-        if (skipped.length) console.error(`--save-files: not written: ${skipped.map((s) => `${s.path} (${s.reason})`).join(', ')}`);
++        if (skipped.length) say.error(`--save-files: not written: ${skipped.map((s) => `${s.path} (${s.reason})`).join(', ')}`);
+       }
+       const dir = relative(process.cwd(), join(values.out ?? '.sandburg/runs', result.runId));
+-      console.log(values.json ? JSON.stringify(result, null, 2) : summarize(result, dir));
++      say.log(values.json ? terminalJson(result, 2) : summarize(result, dir));
+       return exitCode(result.status);
+     }
+     case 'batch': {
+       const items = await input(discoverProjects(target));
+       if (items.length === 0) {
+-        console.error(`no projects in ${target}`);
++        say.error(`no projects in ${target}`);
+         return 64;
+       }
+       const { summary } = await withSession(options, (s) =>
+@@ -253,16 +255,16 @@ async function command(argv: string[]): Promise<number> {
+           parallel,
+           prewarm: values.prewarm,
+           longestFirst: values['longest-first'],
+-          log: (line) => console.error(line),
++          log: (line) => say.error(line),
+           onResult: (r, item) => {
+-            if (!values.json) console.log(`${r.status.padEnd(6)} ${(r.timings.totalMs / 1000).toFixed(1).padStart(6)}s  ${item.label}${r.failure ? `  [${r.failure.class}: ${r.failure.rule}]` : ''}`);
++            if (!values.json) say.log(`${r.status.padEnd(6)} ${(r.timings.totalMs / 1000).toFixed(1).padStart(6)}s  ${item.label}${r.failure ? `  [${r.failure.class}: ${r.failure.rule}]` : ''}`);
+           },
+         }),
+       );
+-      if (values.json) console.log(JSON.stringify(summary, null, 2));
++      if (values.json) say.log(terminalJson(summary, 2));
+       else {
+         const t = summary.totals;
+-        console.log(
++        say.log(
+           `\n${t.runs} runs in ${(summary.wallMs / 1000).toFixed(1)}s (parallel ${summary.parallel}, speed-up ${summary.speedup}x): ` +
+             `${t.passed} passed, ${t.failed} failed, ${t.error} error; cache ${t.cacheHits} hit / ${t.cacheMisses} miss; ${t.blockedRequests} blocked\n` +
+             `summary: ${relative(process.cwd(), resolve('.sandburg/batches', summary.batchId, 'summary.json'))}`,
+@@ -273,12 +275,12 @@ async function command(argv: string[]): Promise<number> {
+     case 'compare': {
+       const { compareCommand } = await import('./compare/cli.ts');
+       if (values.reference !== 'docker') {
+-        console.error(`unknown reference "${values.reference}" (available: docker)`);
++        say.error(`unknown reference "${values.reference}" (available: docker)`);
+         return 64;
+       }
+       const items = await input(discoverProjects(target));
+       if (!items.length) {
+-        console.error(`no projects in ${target}`);
++        say.error(`no projects in ${target}`);
+         return 64;
+       }
+       return compareCommand(items, { ...values, parallel }, options, runOptions);
+@@ -301,7 +303,7 @@ export async function withSession<T>(options: SessionOptions, fn: (s: Session) =
+   const close = () => (closing ??= session.close());
+   // One while the browser launches closes it once it has.
+   const stop = async (signal: StopSignal) => {
+-    console.error(`${signal}: closing the browser`);
++    say.error(`${signal}: closing the browser`);
+     await opening?.catch(() => {});
+     await close();
+   };
+@@ -309,7 +311,7 @@ export async function withSession<T>(options: SessionOptions, fn: (s: Session) =
+     opening = session.open();
+     await opening;
+     if (stopping()) throw new Stopped();
+-    if (!session.browserSandbox) console.error(`warning: ${NO_SANDBOX}`);
++    if (!session.browserSandbox) say.error(`warning: ${NO_SANDBOX}`);
+     try {
+       return await fn(session);
+     } finally {
+diff --git a/src/compare/cli.ts b/src/compare/cli.ts
+index 8d1be02..b4d56a2 100644
+--- a/src/compare/cli.ts
++++ b/src/compare/cli.ts
+@@ -1,3 +1,4 @@
++import { say, terminalJson } from '../terminal.ts';
+ import { mkdir, writeFile } from 'node:fs/promises';
+ import { dirname, resolve } from 'node:path';
+ import { Session, type RunOptions, type SessionOptions } from '../orchestrator/session.ts';
+@@ -29,7 +30,7 @@ export async function compareCommand(
+   // and closes the browser, then exits 130 (149, 143: see STOP_SIGNALS). Runs it cut short are not
+   // reported. One while the browser launches closes it once it has.
+   const stop = (signal: StopSignal) => {
+-    console.error(`${signal}: removing the reference's containers`);
++    say.error(`${signal}: removing the reference's containers`);
+     return reference
+       .disposeAll()
+       .then(() => opening?.catch(() => {}))
+@@ -41,16 +42,16 @@ export async function compareCommand(
+       await opening;
+       opened = true;
+       if (stopping()) throw new Stopped();
+-      if (!session.browserSandbox) console.error(`warning: ${NO_SANDBOX}`);
++      if (!session.browserSandbox) say.error(`warning: ${NO_SANDBOX}`);
+       const report = await compare(session, items, {
+         ...runOptions,
+         reference: { name: 'docker', factory: reference },
+         parallel: values.parallel,
+         prewarm: values.prewarm,
+-        log: (line: string) => console.error(line),
++        log: (line: string) => say.error(line),
+         referenceParallel: Math.min(values.parallel, 3),
+         onResult: (side, r, item) => {
+-          if (!stopping()) console.error(`${side.padEnd(9)} ${r.status.padEnd(6)} ${(r.timings.totalMs / 1000).toFixed(1).padStart(6)}s  ${item.label}${r.failure ? `  [${r.failure.class}: ${r.failure.rule}]` : ''}`);
++          if (!stopping()) say.error(`${side.padEnd(9)} ${r.status.padEnd(6)} ${(r.timings.totalMs / 1000).toFixed(1).padStart(6)}s  ${item.label}${r.failure ? `  [${r.failure.class}: ${r.failure.rule}]` : ''}`);
+         },
+       });
+       if (stopping()) return 0;
+@@ -58,10 +59,10 @@ export async function compareCommand(
+       await mkdir(dirname(base), { recursive: true });
+       await writeFile(`${base}.json`, JSON.stringify(report, null, 2) + '\n');
+       await writeFile(`${base}.md`, renderReport(report));
+-      console.log(values.json ? JSON.stringify(report, null, 2) : renderReport(report));
+-      console.error(`report: ${base}.md, ${base}.json`);
++      say.log(values.json ? terminalJson(report, 2) : renderReport(report));
++      say.error(`report: ${base}.md, ${base}.json`);
+       const code = compareExitCode(report);
+-      if (code) console.error('error: nothing to compare (the reference judged no app, or every run of one side ended in error: before its checks, or with checks that did not finish in time)');
++      if (code) say.error('error: nothing to compare (the reference judged no app, or every run of one side ended in error: before its checks, or with checks that did not finish in time)');
+       return code;
+     });
+   } finally {
+diff --git a/src/serve.ts b/src/serve.ts
+index d07c710..98da9e7 100644
+--- a/src/serve.ts
++++ b/src/serve.ts
+@@ -16,6 +16,7 @@ import { isIP, type AddressInfo } from 'node:net';
+ import { extname, join, normalize, resolve, sep } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import { parseArgs } from 'node:util';
++import { protectTerminal, say } from './terminal.ts';
+ import { loadProject } from './project.ts';
+ import { SnapshotStore } from './store.ts';
+ import type { Project } from './types.ts';
+@@ -130,29 +131,30 @@ Options:
+ 
+ /** The `serve` command: its exit code (0 once stopped by a signal, 2 when the project did not load, 64 a usage error). */
+ export async function serveMain(argv: string[]): Promise<number> {
++  protectTerminal();
+   let parsed;
+   try {
+     parsed = parseArgs({ args: argv, allowPositionals: true, options: { host: { type: 'string' }, port: { type: 'string' }, store: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+   } catch (err) {
+-    console.error(`${(err as Error).message}\n\n${USAGE}`);
++    say.error(`${(err as Error).message}\n\n${USAGE}`);
+     return 64;
+   }
+   const { values, positionals } = parsed;
+   if (values.help) {
+-    console.log(USAGE);
++    say.log(USAGE);
+     return 0;
+   }
+   // Digits only: Number takes "" for 0 and "0x50" for 80.
+   const port = values.port === undefined ? 8787 : /^\d+$/.test(values.port) ? Number(values.port) : NaN;
+   if (positionals.length !== 1 || !Number.isInteger(port) || port < 0 || port > 65535) {
+-    console.error(USAGE);
++    say.error(USAGE);
+     return 64;
+   }
+   let project: Project;
+   try {
+     project = await loadProject(positionals[0], new SnapshotStore(values.store ?? '.sandburg/store'));
+   } catch (err) {
+-    console.error(`error: ${(err as Error).message}`);
++    say.error(`error: ${(err as Error).message}`);
+     return 2;
+   }
+   const host = values.host ?? '127.0.0.1';
+@@ -160,16 +162,16 @@ export async function serveMain(argv: string[]): Promise<number> {
+   try {
+     served = await serve({ project, host, port });
+   } catch (err) {
+-    console.error(`error: ${(err as Error).message}`);
++    say.error(`error: ${(err as Error).message}`);
+     return 2;
+   }
+-  console.log(`Serving ${project.name} (${project.framework}) at ${served.url}`);
+-  console.log("The app runs in your browser: its packages install from the npm registry, and its requests are your browser's, with no egress allowlist (unlike sandburg run). No checks run.");
++  say.log(`Serving ${project.name} (${project.framework}) at ${served.url}`);
++  say.log("The app runs in your browser: its packages install from the npm registry, and its requests are your browser's, with no egress allowlist (unlike sandburg run). No checks run.");
+   if (!isLoopback(host)) {
+     const at = new URL(served.url).port;
+-    console.warn(`warning: listening on ${host}, not on 127.0.0.1: whoever reaches it gets the project's source and runs its app. Browsers need HTTPS or localhost for the runtime; forwarding the port over SSH instead (ssh -N -L ${at}:localhost:${at} user@this-machine, from your own) keeps it on localhost.`);
++    say.warn(`warning: listening on ${host}, not on 127.0.0.1: whoever reaches it gets the project's source and runs its app. Browsers need HTTPS or localhost for the runtime; forwarding the port over SSH instead (ssh -N -L ${at}:localhost:${at} user@this-machine, from your own) keeps it on localhost.`);
+   }
+-  console.log('Press Ctrl-C to stop.');
++  say.log('Press Ctrl-C to stop.');
+   await new Promise<void>((done) => {
+     const stop = () => done();
+     process.once('SIGINT', stop);
+diff --git a/src/terminal.ts b/src/terminal.ts
+new file mode 100644
+index 0000000..055a037
+--- /dev/null
++++ b/src/terminal.ts
+@@ -0,0 +1,50 @@
++// What the CLI prints may carry text the project under test controls (paths, package names, the app's
++// output). Raw control characters in it would let that text recolour, clear or rewrite the terminal.
++
++// C0 and C1 controls and DEL, except line feed and tab.
++const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
++
++/** `text` with each control character except line feed and tab written as a JavaScript escape (`\x1b`, `\u009b`). */
++export function terminalSafe(text: string): string {
++  return text.replace(CONTROLS, (c) => {
++    const code = c.charCodeAt(0);
++    return code < 0x80 ? `\\x${code.toString(16).padStart(2, '0')}` : `\\u${code.toString(16).padStart(4, '0')}`;
++  });
++}
++
++/**
++ * `JSON.stringify` for the terminal: JSON escapes the C0 controls itself, but not DEL or C1; these become
++ * `\u00NN` (not `\xNN`, which is not JSON), so the output parses to the same values.
++ */
++export function terminalJson(value: unknown, space?: number): string {
++  return JSON.stringify(value, null, space).replace(/[\x7f-\x9f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
++}
++
++const safeArg = (a: unknown) => (typeof a === 'string' ? terminalSafe(a) : a);
++
++/** console.log, .error and .warn with their string arguments made safe (the console is looked up at each call). */
++export const say = {
++  log: (...args: unknown[]) => console.log(...args.map(safeArg)),
++  error: (...args: unknown[]) => console.error(...args.map(safeArg)),
++  warn: (...args: unknown[]) => console.warn(...args.map(safeArg)),
++};
++
++const patched = Symbol.for('sandburg.terminalSafe');
++
++/**
++ * Backstop for what does not go through `say` (errors, stack traces, libraries): standard output and
++ * standard error escape the strings and bytes written to them. Once per process.
++ */
++export function protectTerminal(streams: NodeJS.WriteStream[] = [process.stdout, process.stderr]): void {
++  for (const stream of streams) {
++    const s = stream as NodeJS.WriteStream & { [patched]?: true };
++    if (s[patched]) continue;
++    s[patched] = true;
++    const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
++    stream.write = (chunk: unknown, ...rest: unknown[]) => {
++      if (typeof chunk === 'string') chunk = terminalSafe(chunk);
++      else if (chunk instanceof Uint8Array) chunk = terminalSafe(Buffer.from(chunk).toString('utf8'));
++      return write(chunk, ...rest);
++    };
++  }
++}
+diff --git a/test/unit/terminal.test.ts b/test/unit/terminal.test.ts
+new file mode 100644
+index 0000000..7976753
+--- /dev/null
++++ b/test/unit/terminal.test.ts
+@@ -0,0 +1,28 @@
++/** Control characters in what the CLI prints (src/terminal.ts). */
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { spawnSync } from 'node:child_process';
++import { fileURLToPath } from 'node:url';
++import { terminalJson, terminalSafe } from '../../src/terminal.ts';
++
++const bin = fileURLToPath(new URL('../../bin/sandburg.js', import.meta.url));
++
++test('terminalSafe writes C0, C1 and DEL as escapes, except line feed and tab', () => {
++  assert.equal(terminalSafe('a\x1b[2Jb\rc\x00d\x7fe\u009bf\u0080g\u009fh'), 'a\\x1b[2Jb\\x0dc\\x00d\\x7fe\\u009bf\\u0080g\\u009fh');
++  assert.equal(terminalSafe('x\ny\tz é  😀'), 'x\ny\tz é  😀');
++  assert.equal(terminalSafe('\\x1b'), '\\x1b');
++});
++
++test('terminalJson parses to the same values and holds no raw control character', () => {
++  const value = { a: 'x\x1b\x7f\u0085\u009b\r\n\t', 'k\u0090': ['\u009f'] };
++  const text = terminalJson(value, 2);
++  assert.doesNotMatch(text, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
++  assert.deepEqual(JSON.parse(text), value);
++});
++
++test('the CLI prints the escapes, not the characters, of a path it reports', () => {
++  const r = spawnSync(process.execPath, [bin, 'run', '/tmp/no-such-\x1b[31mdir\r\u009b\x7f'], { encoding: 'utf8' });
++  const out = r.stdout + r.stderr;
++  assert.doesNotMatch(out, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
++  assert.match(out, /no-such-\\x1b\[31mdir\\x0d\\u009b\\x7f/);
++});

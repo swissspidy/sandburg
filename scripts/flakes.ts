@@ -1,6 +1,7 @@
 /**
  * Runs test files again and again, optionally under load, and counts which tests fail: the way to
- * find a flaky test before CI does (docs/testing.md).
+ * find a flaky test before CI does (ADR 0060). Before trusting a new test that waits for something:
+ * `node scripts/flakes.ts --runs 10 --cpu 4 <file>`; for Chromium on fewer cores, prefix `taskset -c 0,1`.
  *
  *   node scripts/flakes.ts [--runs 10] [--cpu 4] [--disk] [--copies 1] <test files…>
  *
