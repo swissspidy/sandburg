@@ -32,6 +32,20 @@ const nextSeedDirs = (version: string) => [Number.parseInt(version, 10) >= 16 ? 
 export const nextCachePacks = (dirs: string[]) => [`${dirs[0]}/webpack/client-development/index.pack.gz`, `${dirs[0]}/webpack/server-development/index.pack.gz`];
 
 /**
+ * Turbopack's persistent cache (@swissspidy/next-turbopack-wasi), kept with the app's own dev cache:
+ * a database under a directory named for the build (v16.5.0-<commit>), which it writes once it is idle
+ * for a moment. Its CURRENT file names the committed tables and is written last (through CURRENT.next,
+ * renamed over it); on open, Turbopack deletes the files a commit that never finished left. A run waits
+ * for a table and CURRENT (`*` entries match the end of a path: see unsettled), and for the tree to
+ * settle, before it stores the cache. There is no seed: each app keeps its own.
+ */
+export const TURBOPACK_CACHE_DIR = '.next/dev/cache/turbopack';
+export const TURBOPACK_CACHE_WAIT = ['*/CURRENT', '*.sst'];
+
+/** The builds of @swissspidy/next-turbopack-wasi whose persistent cache is off (each thread had its own file descriptors). */
+export const TURBOPACK_UNCACHED = ['16.5.0-sandburg.1'];
+
+/**
  * The key of the webpack cache an app keeps of its own (when the seed is for another cache version):
  * derived from the app's own dev-cache key (its install and files), so that only its own runs read it,
  * and, as a seed's, from the runtime's and the transform's versions (a patch of Next.js' loaders

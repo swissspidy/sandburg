@@ -13,7 +13,7 @@ import { DEV_ENV, matchProxy, type ProxyRule } from './scripts.ts';
 import type { BrowserInstallPart } from './browser-npm/install.ts';
 import type { InstallWorkerMessage, InstallWorkerRequest } from './install-worker.ts';
 import { bundleHeader } from '../../bundle-format.ts';
-import { firstLine, sendTimeoutMs, settledCache } from './cache-settle.ts';
+import { firstLine, leftOut, sendTimeoutMs, settledCache } from './cache-settle.ts';
 
 export interface HostInstall {
   key: string;
@@ -458,7 +458,14 @@ export function createAdapter(): RuntimeAdapter {
           // Vite writes an optimized environment's _metadata.json last.
           complete = !!cache && cache.files.some(([path]) => path.endsWith('/_metadata.json'));
         }
-        const files = complete && cache?.bundle ? bundleFiles(cache.bundle) : null;
+        let files = complete && cache?.bundle ? bundleFiles(cache.bundle) : null;
+        if (files && waitFor) {
+          const missing = leftOut(cache!.files, files.map(([path]) => path));
+          if (missing.length) {
+            unstored(`its bundle left out ${missing.join(', ')} (64 MiB or more, or removed as it was read)`);
+            files = null;
+          }
+        }
         const changed =
           !!files &&
           // A file the run deleted counts as a change too.

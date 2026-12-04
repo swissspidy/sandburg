@@ -154,10 +154,12 @@ export const FRAMEWORKS: Record<Exclude<Framework, 'unknown'>, FrameworkInfo> = 
        * path transpiles it with SWC to CommonJS, which SWC's WebAssembly build stopped doing in
        * Next.js 16 (it leaves the module ESM). An app that depends on Turbopack's WebAssembly build
        * (NEXT_TURBOPACK_WASI) runs Turbopack on it instead: its bindings in place of the native ones,
-       * and no NEXT_TEST_WASM, which would mean webpack (see SOURCE_PATCHES in install-rules.ts).
+       * and no NEXT_TEST_WASM, which would mean webpack (see SOURCE_PATCHES in install-rules.ts). Its
+       * threads' file descriptors are the main thread's (NEXT_TURBOPACK_WASI_FS=main): a thread's file
+       * system calls are answered by its parent, which could not while it waited on a file server.
        */
       env: (pkg) => ({
-        ...(usesNextTurbopackWasi(pkg) ? { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI } : { NEXT_TEST_WASM: '1' }),
+        ...(usesNextTurbopackWasi(pkg) ? { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, NEXT_TURBOPACK_WASI_FS: 'main' } : { NEXT_TEST_WASM: '1' }),
         __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true',
       }),
       /** next dev's server chunks (.next/server before Next.js 16). */

@@ -2,11 +2,12 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { WASI } from 'node:wasi';
-import { parentPort, Worker } from 'node:worker_threads';
+import { parentPort, Worker, workerData } from 'node:worker_threads';
 
 const require = createRequire(import.meta.url);
 const { instantiateNapiModuleSync, MessageHandler, getDefaultContext } = require('@napi-rs/wasm-runtime');
 const { debug, overwriteImports, wasiOptions } = require('./shared.cjs');
+const { sharedWasi, wakeful } = require('./wasi-fs.cjs');
 
 Object.assign(globalThis, {
   self: globalThis,
@@ -22,7 +23,7 @@ const handler = new MessageHandler({
   onLoad: ({ wasmModule, wasmMemory }) =>
     instantiateNapiModuleSync(wasmModule, {
       childThread: true,
-      wasi: new WASI(wasiOptions()),
+      wasi: sharedWasi(wakeful(new WASI(wasiOptions())), workerData.channel),
       context: getDefaultContext(),
       overwriteImports: overwriteImports(wasmModule, wasmMemory),
     }),

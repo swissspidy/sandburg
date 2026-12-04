@@ -10,7 +10,7 @@
 import type { Vfs } from './vfs.ts';
 import { bundleHead } from '../bundle-format.ts';
 
-/** Files this large are left out (as they were from the text form). */
+/** Files this large are listed but their bytes left out (as they were from the text form): a cache that waits sees what is missing. */
 const FILE_MAX = 64 << 20;
 
 /** A file of the cache: its project-relative path, size and mtime (a rewrite of the same length still changes it). */
@@ -24,7 +24,7 @@ export function listCache(vfs: Vfs, root: string, dirs: string[]): CacheEntry[] 
       const path = `${dir}/${name}`;
       const st = vfs.stat(path);
       if (st.kind === 'dir') walk(path);
-      else if (st.size < FILE_MAX) out.push([path.slice(root.length + 1), st.size, st.mtimeMs]);
+      else out.push([path.slice(root.length + 1), st.size, st.mtimeMs]);
     }
   };
   for (const dir of dirs) {
@@ -40,7 +40,8 @@ export function listCache(vfs: Vfs, root: string, dirs: string[]): CacheEntry[] 
 /** The files of `entries` as a bundle, in one buffer (its sizes as read: a file may have changed since it was listed). */
 export function bundleCache(vfs: Vfs, root: string, entries: CacheEntry[]): ArrayBuffer {
   const files: [string, Uint8Array][] = [];
-  for (const [path] of entries) {
+  for (const [path, size] of entries) {
+    if (size >= FILE_MAX) continue;
     try {
       files.push([path, vfs.read(`${root}/${path}`)]);
     } catch {
