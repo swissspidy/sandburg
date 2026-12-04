@@ -91,11 +91,17 @@ test("SvelteKit: an empty .svelte-kit/tsconfig.json beside a config that extends
   assert.deepEqual(stubs({ 'node_modules/x/tsconfig.json': extending }), {});
 });
 
-test("Next.js: webpack on SWC's WebAssembly build, or Turbopack's WebAssembly build when the app depends on it", () => {
+test("Next.js: Turbopack's WebAssembly build when the install has it, as Next.js 16 defaults to; else webpack on SWC's", () => {
   const env = FRAMEWORKS.next.node!.env!;
-  assert.deepEqual(env({ dependencies: { next: '16.5.0' } }), { NEXT_TEST_WASM: '1', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' });
-  assert.deepEqual(env(null), { NEXT_TEST_WASM: '1', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' });
+  const webpack = { NEXT_TEST_WASM: '1', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' };
   const turbopack = { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, NEXT_TURBOPACK_WASI_FS: 'main', __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true' };
-  assert.deepEqual(env({ dependencies: { next: '16.5.0', [NEXT_TURBOPACK_WASI]: '16.5.0-sandburg.2' } }), turbopack);
-  assert.deepEqual(env({ dependencies: { next: '16.5.0' }, devDependencies: { [NEXT_TURBOPACK_WASI]: '16.5.0-sandburg.2' } }), turbopack);
+  const app = { dependencies: { next: '16.5.0' }, scripts: { dev: 'next dev' } };
+  // No build for its next (none published, or offline): webpack.
+  assert.deepEqual(env(app, { 'node_modules/next/package.json': 1 }), webpack);
+  assert.deepEqual(env(null, {}), webpack);
+  // The install added one inside next, or the app lists one itself.
+  assert.deepEqual(env(app, { [`node_modules/next/node_modules/${NEXT_TURBOPACK_WASI}/package.json`]: 1 }), turbopack);
+  assert.deepEqual(env({ ...app, devDependencies: { [NEXT_TURBOPACK_WASI]: '16.5.0-sandburg.3' } }, { [`node_modules/${NEXT_TURBOPACK_WASI}/package.json`]: 1 }), turbopack);
+  // `next dev --webpack`: webpack, as in Next.js.
+  assert.deepEqual(env({ ...app, scripts: { dev: 'next dev --webpack -p 3000' } }, { [`node_modules/next/node_modules/${NEXT_TURBOPACK_WASI}/package.json`]: 1 }), webpack);
 });

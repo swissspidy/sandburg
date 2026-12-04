@@ -31,8 +31,8 @@ export interface FrameworkInfo {
   node?: {
     /** The runtime starts its spare runtimes for threads as the run mounts: its dev server starts threads. */
     sparesAtMount?: boolean;
-    /** Its dev server's environment, for the project's package.json. */
-    env?(pkg: PackageJson | null): Record<string, string>;
+    /** Its dev server's environment, for the project's package.json and its installed packages (path → size). */
+    env?(pkg: PackageJson | null, installed: Record<string, number>): Record<string, string>;
     /** Directories its dev server writes CommonJS into and requires from soon after, compiled as written (node-runtime/compile-ahead.ts). */
     compileAhead?: string[];
     /** Options for its dev command, when it would start more Node processes than the server needs (each is a runtime here). */
@@ -100,14 +100,20 @@ function nextGoHandler(files: FileTree, app: string | undefined): string | null 
 
 /**
  * Turbopack and SWC built for WebAssembly (packages/next-turbopack-wasi), one version per Next.js
- * release. Opt-in: an app that lists it (with the version for its `next`) runs `next dev` with
- * Turbopack instead of webpack.
+ * release. The install puts the build for the installed next in next's own node_modules where one
+ * exists (WASM_BUILDS in adapters/node/install-rules.ts); an app may also list it itself.
  */
 export const NEXT_TURBOPACK_WASI = '@swissspidy/next-turbopack-wasi';
 
-/** Whether a package.json lists NEXT_TURBOPACK_WASI. */
-export function usesNextTurbopackWasi(pkg: PackageJson | null | undefined): boolean {
-  return !!(pkg?.dependencies?.[NEXT_TURBOPACK_WASI] ?? pkg?.devDependencies?.[NEXT_TURBOPACK_WASI]);
+/**
+ * Whether a Next.js app runs `next dev` with Turbopack, as Next.js 16 does unless told `--webpack`:
+ * when its install has Turbopack's WebAssembly build (`installed`: the installed files, by path),
+ * and its dev script does not ask for webpack. Otherwise webpack, with SWC's WebAssembly build.
+ */
+export function nextTurbopack(pkg: PackageJson | null | undefined, installed: Record<string, number>): boolean {
+  const has = `node_modules/next/node_modules/${NEXT_TURBOPACK_WASI}/package.json` in installed || `node_modules/${NEXT_TURBOPACK_WASI}/package.json` in installed;
+  const dev = pkg?.scripts?.dev;
+  return has && !(typeof dev === 'string' && /(?:^|\s)--webpack(?:\s|$)/.test(dev));
 }
 
 /**
@@ -152,14 +158,14 @@ export const FRAMEWORKS: Record<Exclude<Framework, 'unknown'>, FrameworkInfo> = 
        * SWC's WebAssembly build (there is no native SWC in the browser), and next.config.ts loaded
        * with Node's own type stripping, as `--experimental-next-config-strip-types` does. The default
        * path transpiles it with SWC to CommonJS, which SWC's WebAssembly build stopped doing in
-       * Next.js 16 (it leaves the module ESM). An app that depends on Turbopack's WebAssembly build
-       * (NEXT_TURBOPACK_WASI) runs Turbopack on it instead: its bindings in place of the native ones,
+       * Next.js 16 (it leaves the module ESM). An app whose install has Turbopack's WebAssembly build
+       * (nextTurbopack) runs Turbopack on it instead: its bindings in place of the native ones,
        * and no NEXT_TEST_WASM, which would mean webpack (see SOURCE_PATCHES in install-rules.ts). Its
        * threads' file descriptors are the main thread's (NEXT_TURBOPACK_WASI_FS=main): a thread's file
        * system calls are answered by its parent, which could not while it waited on a file server.
        */
-      env: (pkg) => ({
-        ...(usesNextTurbopackWasi(pkg) ? { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, NEXT_TURBOPACK_WASI_FS: 'main' } : { NEXT_TEST_WASM: '1' }),
+      env: (pkg, installed) => ({
+        ...(nextTurbopack(pkg, installed) ? { NEXT_TEST_WASM: '', __INTERNAL_CUSTOM_TURBOPACK_BINDINGS: NEXT_TURBOPACK_WASI, NEXT_TURBOPACK_WASI_FS: 'main' } : { NEXT_TEST_WASM: '1' }),
         __NEXT_NODE_NATIVE_TS_LOADER_ENABLED: 'true',
       }),
       /** next dev's server chunks (.next/server before Next.js 16). */

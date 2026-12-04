@@ -228,7 +228,7 @@ test("the esbuild shim asks the runtime's hook first, and its own esbuild for an
   mkdirSync(join(pkg, 'lib'), { recursive: true });
   mkdirSync(join(pkg, 'node_modules'));
   symlinkSync(dirname(createRequire(import.meta.url).resolve('esbuild-wasm/package.json')), join(pkg, 'node_modules', 'esbuild-wasm'));
-  writeFileSync(join(pkg, 'lib', 'main.js'), WASM_BUILDS.find((b) => b.name === 'esbuild')!.shim);
+  writeFileSync(join(pkg, 'lib', 'main.js'), WASM_BUILDS.find((b) => b.name === 'esbuild')!.shim!);
   const asked: unknown[][] = [];
   let answer: (input: string) => Promise<unknown> | null = () => null;
   const hook = Symbol.for('sandburg.esbuildTransform');

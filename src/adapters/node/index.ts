@@ -19,7 +19,7 @@ import { UnsupportedDependencyError, unsupportedDependency } from './spec-guard.
 import { withGitPackages } from './git-packages.ts';
 import { NODE_VERSION } from '../../node-runtime/version.ts';
 import type { AdapterDescriptor, HostInstallOptions, HostRequest, HostResponse, Project } from '../../types.ts';
-import { frameworkInfo, NEXT_TURBOPACK_WASI, parsePackageJson, usesNextTurbopackWasi } from '../../framework.ts';
+import { frameworkInfo, NEXT_TURBOPACK_WASI, nextTurbopack, parsePackageJson } from '../../framework.ts';
 import { offlineInstall } from './npm-cli.ts';
 import { compiled, compileForRuntime, projectHasTopLevelAwait, storeCompiles, warmCompiler, type CompileKind } from './compile.ts';
 import { TRANSFORM_VERSION, tmpSuffix, type InstallInfo } from './install.ts';
@@ -319,9 +319,11 @@ async function hostInstall(project: Project, log: (line: string) => void, option
   }
   const proxy = project.framework === 'next' ? [] : frontendProxy(project.files);
   const cacheKey = devCacheKey(project, key);
-  const turbopack = project.framework === 'next' && usesNextTurbopackWasi(project.packageJson);
-  // Not with a build whose persistent cache is off: the run would wait for a cache it never writes.
-  const turbopackCache = turbopack && !!info.resolved[NEXT_TURBOPACK_WASI] && !TURBOPACK_UNCACHED.includes(info.resolved[NEXT_TURBOPACK_WASI]);
+  const turbopack = project.framework === 'next' && nextTurbopack(project.packageJson, await installer.index(info.key).catch(() => ({})));
+  // Not with a build whose persistent cache is off (one the app lists itself; the install adds the
+  // newest): the run would wait for a cache it never writes.
+  const listed = info.resolved[NEXT_TURBOPACK_WASI];
+  const turbopackCache = turbopack && !(listed && TURBOPACK_UNCACHED.includes(listed));
   const cacheDirs = [...parts.flatMap((p) => DEV_CACHE_DIRS.map((d) => (p.dir ? `${p.dir}/${d}` : d))), ...(turbopackCache ? [TURBOPACK_CACHE_DIR] : [])];
   const compiles = {
     key: cacheKey,
@@ -335,9 +337,9 @@ async function hostInstall(project: Project, log: (line: string) => void, option
   const own = await devCacheDigests(cacheKey, cacheDirs);
   let devCache: NonNullable<HostInstall['devCache']> = { key: cacheKey, dirs: cacheDirs, files: {} };
   let keep: NonNullable<HostInstall['devCache']>['keep'];
-  // Not for an app on Turbopack (usesNextTurbopackWasi): the seed is a webpack cache, and its run
+  // Not for an app on Turbopack (nextTurbopack): the seed is a webpack cache, and its run
   // would compete with the app for the CPU.
-  if (project.framework === 'next' && !usesNextTurbopackWasi(project.packageJson)) {
+  if (project.framework === 'next' && !turbopack) {
     const seed = await nextSeedCache(info.resolved, nextRouter(project), options, log);
     if (seed && options?.seed) {
       // The seed run keeps its webpack cache under the shared key.

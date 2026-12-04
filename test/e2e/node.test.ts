@@ -9,7 +9,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Session } from '../../src/orchestrator/session.ts';
 import { loadProject, projectFromFiles } from '../../src/project.ts';
@@ -22,6 +22,17 @@ import type { Checks } from '../../src/index.ts';
 
 const fixture = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 const outDir = fileURLToPath(new URL('../../.sandburg/test-runs', import.meta.url));
+
+/**
+ * A Next.js fixture whose dev script asks for webpack (`next dev --webpack`), as the tests of webpack's
+ * caches need: Turbopack is the default where its WebAssembly build is installed (framework.ts).
+ */
+async function webpackProject(dir: string, name = basename(dir)) {
+  const plain = await loadProject(dir);
+  const pkg = JSON.parse(String(plain.files['package.json'])) as { scripts?: Record<string, string> };
+  pkg.scripts = { ...pkg.scripts, dev: 'next dev --webpack' };
+  return projectFromFiles({ ...plain.files, 'package.json': JSON.stringify(pkg, null, 2) }, { name, path: name });
+}
 
 let session: Session;
 before(async () => {
@@ -95,7 +106,7 @@ test('the first Next.js app of each router starts a seed run beside it, which st
   await own.open();
   try {
     for (const dir of [fixture('next-app-router'), fixture('next-pages-router')]) {
-      const project = await loadProject(dir);
+      const project = await webpackProject(dir);
       const checks = { ...((await import(`${dir}/checks.spec.ts`)) as { default: Checks }).default };
       if (dir.endsWith('next-pages-router')) {
         // The app runs beside its own seed run, whose key is issued once the seed run installs: its page
@@ -139,8 +150,7 @@ test('an app cannot store a seed: the host refuses a cache under a seed\'s key f
   const before = await Promise.all([...seeds.keys()].map((file) => readFile(file, 'utf8')));
   const keys = [...seeds.keys()].map((file) => /([0-9a-f]{24})\.json$/.exec(file)![1]);
   const statuses: number[] = [];
-  const dir = fixture('next-pages-router');
-  const result = await session.run(dir, {
+  const result = await session.run(await webpackProject(fixture('next-pages-router')), {
     outDir,
     checks: {
       // The app's page can reach the host's routes on its origin, and learns a seed's key from its
@@ -170,7 +180,7 @@ test('a Next.js 16 app (App Router, API route) runs on the node runtime', async 
 // After the tests that count the stored seeds: an app's own webpack cache is stored as a seed is.
 test('a Next.js app whose next.config the seed is not for keeps a webpack cache of its own, which its later runs start from', async () => {
   const dir = fixture('next-app-router');
-  const plain = await loadProject(dir);
+  const plain = await webpackProject(dir);
   // A webpack function: another cache version than the seed's (Next.js derives it from next.config).
   const custom = projectFromFiles({ ...plain.files, 'next.config.ts': 'export default { webpack: (config: unknown) => config };\n' }, { name: 'next-own-webpack-cache', path: 'next-own-webpack-cache' });
   const checks = ((await import(`${dir}/checks.spec.ts`)) as { default: Checks }).default;
@@ -767,18 +777,19 @@ async function newestTurbopackWasi(next: string): Promise<string> {
   return builds.at(-1)!;
 }
 
-test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next dev with Turbopack, HMR included, and its next run starts from Turbopack's cache", async () => {
+test("a Next.js 16.5 app runs next dev with Turbopack by default (the newest WebAssembly build for its next, which it does not list), HMR included, and its next run starts from Turbopack's cache", async () => {
   const dir = fixture('next-app-router');
   const plain = await loadProject(dir);
   const pkg = JSON.parse(String(plain.files['package.json'])) as { dependencies: Record<string, string> };
-  assert.equal(pkg.dependencies.next, '16.5.0', 'the package below is built for this release');
-  pkg.dependencies['@swissspidy/next-turbopack-wasi'] = await newestTurbopackWasi(pkg.dependencies.next);
-  const project = projectFromFiles({ ...plain.files, 'package.json': JSON.stringify(pkg, null, 2) }, { name: 'next-turbopack-wasi', path: 'next-turbopack-wasi' });
+  assert.equal(pkg.dependencies.next, '16.5.0', 'a build of Turbopack is published for this release');
+  assert.ok(!('@swissspidy/next-turbopack-wasi' in pkg.dependencies));
+  const newest = await newestTurbopackWasi(pkg.dependencies.next);
+  const project = projectFromFiles(plain.files, { name: 'next-turbopack-default', path: 'next-turbopack-default' });
   const own = ((await import(`${dir}/checks.spec.ts`)) as { default: Checks }).default;
   const hmr = ((await import(`${dir}/hmr.spec.ts`)) as { default: Checks }).default;
   let scripts: string[] = [];
   // No webpack seed: the run neither starts from one nor keeps a webpack cache of its own.
-  const hosts: { filesBundle: string | null; devCache?: { key: string; dirs: string[]; waitFor?: string[]; keep?: unknown } }[] = [];
+  const hosts: { key: string; filesBundle: string | null; devCache?: { key: string; dirs: string[]; waitFor?: string[]; keep?: unknown } }[] = [];
   const hostInstall = node.hostInstall!;
   node.hostInstall = async (p, log, options) => {
     const host = await hostInstall.call(node, p, log, options);
@@ -804,6 +815,9 @@ test("a Next.js 16.5 app that depends on Turbopack's WebAssembly build runs next
     node.hostInstall = hostInstall;
   }
   assert.equal(hosts.length, 2);
+  // Installed inside next, where Next.js finds it by name.
+  const installed = fileURLToPath(new URL(`../../.sandburg/installs/${hosts[0].key}/node_modules/next/node_modules/@swissspidy/next-turbopack-wasi/package.json`, import.meta.url));
+  assert.equal((JSON.parse(await readFile(installed, 'utf8')) as { version: string }).version, newest);
   assert.equal(hosts[0].devCache?.keep, undefined);
   assert.ok(hosts[0].devCache?.dirs.includes(TURBOPACK_CACHE_DIR), JSON.stringify(hosts[0].devCache));
   assert.deepEqual(hosts[0].devCache?.waitFor, TURBOPACK_CACHE_WAIT);

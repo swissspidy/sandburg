@@ -79,7 +79,7 @@ function devCommandOptions(framework: Framework, command: string, argv: string[]
 
 /** Entry scripts per framework: the programmatic equivalents of the dev commands. */
 const NEXT_DEV = `// Sandburg: \`next dev\` via Next.js' programmatic API, as a custom server runs it: webpack, or
-// Turbopack when its WebAssembly build is given (an app that depends on it, see framework.ts).
+// Turbopack when its WebAssembly build is given (installed for the app's next, see framework.ts).
 const http = require('node:http');
 const next = require('next');
 const port = 3000;
@@ -349,7 +349,7 @@ export function createAdapter(): RuntimeAdapter {
         // SANDBURG_WEBPACK_CACHE: whether webpack stores its cache (it reads it in any case): a run that
         // keeps the cache does (a seed run waits for its files), an app with a cache to start from does
         // if that cache is not for its cache version (keep), others do not; see SOURCE_PATCHES in install-rules.ts.
-        env: { ...DEV_ENV, ...RUNTIME_ENV, ...(host.start && 'shell' in host.start ? {} : { PORT: '3000', ...host.start?.env }), ...frameworkInfo(ctx.framework)?.node?.env?.(ctx.packageJson ?? null), SANDBURG_WEBPACK_CACHE: devCache?.waitFor ? 'store' : devCache?.keep ? 'own' : 'read', ...(devCache?.keep ? { SANDBURG_WEBPACK_CACHE_DIR: devCache.keep.dirs[0] } : {}) },
+        env: { ...DEV_ENV, ...RUNTIME_ENV, ...(host.start && 'shell' in host.start ? {} : { PORT: '3000', ...host.start?.env }), ...frameworkInfo(ctx.framework)?.node?.env?.(ctx.packageJson ?? null, nodeModules), SANDBURG_WEBPACK_CACHE: devCache?.waitFor ? 'store' : devCache?.keep ? 'own' : 'read', ...(devCache?.keep ? { SANDBURG_WEBPACK_CACHE_DIR: devCache.keep.dirs[0] } : {}) },
         installKey: host.key,
         preload: host.preload ?? null,
         filesBundle: host.filesBundle ?? null,

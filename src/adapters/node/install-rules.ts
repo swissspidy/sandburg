@@ -5,6 +5,7 @@
  */
 import semver from 'semver';
 import type { Project } from '../../types.ts';
+import { NEXT_TURBOPACK_WASI } from '../../framework.ts';
 
 /** Packages installed beside the project's own. */
 export function extraDependencies(project: Pick<Project, 'packageJson' | 'files'>): Record<string, string> {
@@ -194,17 +195,20 @@ function showConfig(file, seen, rootDir) {
 /**
  * Packages whose native code has a WebAssembly build of the same version with the same API. Each
  * installed copy gets that build installed next to it (in its own node_modules), and the file that
- * loads the native code is replaced by one that loads the WebAssembly build. A build versioned on its
- * own (`wasmVersion`) is installed at that version instead of the package's.
+ * loads the native code is replaced by one that loads the WebAssembly build (`file`, `shim`; a build
+ * the package finds itself has none). A build versioned on its own (`wasmVersion`, a version or a
+ * range, for the package's version) is installed at that version instead of the package's. An
+ * `optional` build is installed only where the registry has one for the package's version.
  */
 export const WASM_BUILDS: {
   name: string;
   wasm: string;
-  wasmVersion?: string;
-  file: string;
+  wasmVersion?: string | ((version: string) => string);
+  file?: string;
   applies(version: string): boolean;
-  shim: string;
+  shim?: string;
   also?: Record<string, string>;
+  optional?: boolean;
 }[] = [
   {
     // The Dart Sass compiler as a native program (sass-embedded-<platform>, which it runs over a pipe):
@@ -348,7 +352,23 @@ module.exports = {
     applies: (v) => /^7\./.test(v),
     shim: TSC_SHIM,
   },
+  {
+    // Turbopack, which Next.js 16 runs by default, as WebAssembly (packages/next-turbopack-wasi):
+    // one build per Next.js release, versioned <next>-sandburg.<n>, the newest for the installed
+    // next. Next.js finds it by name (__INTERNAL_CUSTOM_TURBOPACK_BINDINGS, see nextTurbopack in
+    // framework.ts), from its own node_modules. A next with no build runs webpack, as before.
+    name: 'next',
+    wasm: NEXT_TURBOPACK_WASI,
+    wasmVersion: (v) => `>=${v}-sandburg.0 <${v}`,
+    applies: (v) => /^(1[6-9]|[2-9]\d)\.\d+\.\d+$/.test(v),
+    optional: true,
+  },
 ];
+
+/** The version (or range) of a package's WebAssembly build to install, for the package's `version`. */
+export function wasmBuildVersion(build: (typeof WASM_BUILDS)[number], version: string): string {
+  return typeof build.wasmVersion === 'function' ? build.wasmVersion(version) : (build.wasmVersion ?? version);
+}
 
 
 /**
