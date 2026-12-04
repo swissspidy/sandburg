@@ -245,9 +245,9 @@ test('installed files: a WebAssembly binary downloaded on the side is compiled t
   // A valid module with a custom section for padding (bytes under 0x80: the harness serves text).
   const wasm = (pad: string) => '\0asm\x01\0\0\0' + '\0' + String.fromCharCode(100) + '\x01x' + pad.repeat(98);
   const big = {
-    files: { ...install.files, 'node_modules/big/big.wasm': wasm('p'), 'node_modules/big/other.wasm': wasm('q') },
+    files: { ...install.files, 'node_modules/big/big.wasm': wasm('p'), 'node_modules/big/other.wasm': wasm('q'), 'node_modules/big/same.wasm': wasm('r') },
     bundled: [...install.bundled, 'node_modules/big/other.wasm'],
-    side: ['node_modules/big/big.wasm'],
+    side: ['node_modules/big/big.wasm', 'node_modules/big/same.wasm'],
   };
   const main = {
     'main.js': `const fs = require('fs');
@@ -261,14 +261,22 @@ const bundled = require('bundled');
   const b = new WebAssembly.Module(new Uint8Array(bytes));
   // The same length, other bytes: compiled here.
   const c = new WebAssembly.Module(fs.readFileSync('/app/node_modules/big/other.wasm'));
+  // Another binary on the side, of the same length: its own module.
+  const same = fs.readFileSync('/app/node_modules/big/same.wasm');
+  const d = new WebAssembly.Module(same);
+  const sections = (m) => new TextDecoder().decode(WebAssembly.Module.customSections(m, 'x')[0]).slice(0, 1);
+  // A byte the program changed in its copy, past the header: compiled here, of what it was given.
+  const changed = new Uint8Array(bytes);
+  changed[changed.length - 50] = 'z'.charCodeAt(0);
+  const e = new WebAssembly.Module(changed);
   let called = 'no error';
   try { WebAssembly.Module(bytes); } catch (e) { called = e.constructor.name; }
-  console.log(a === b, a !== c, a instanceof WebAssembly.Module, WebAssembly.Module.customSections(a, 'x').length, called, bundled);
+  console.log(a === b, a !== c, a !== d && sections(d) === 'r' && d === new WebAssembly.Module(same), a !== e, a instanceof WebAssembly.Module, WebAssembly.Module.customSections(a, 'x').length, called, bundled);
 })();`,
   };
   const out = await h.runInstalled(main, big, '/app/main.js', { prefetch: true, prepare: 300 });
   assert.equal(out.fatal, null);
-  assert.equal(out.stdout, 'true true true 1 TypeError from the bundle\n');
+  assert.equal(out.stdout, 'true true true true true 1 TypeError from the bundle\n');
 });
 
 for (const delay of [300, 1000]) {

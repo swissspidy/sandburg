@@ -157,7 +157,7 @@ export type ToWorker =
       compileAhead?: string[];
       /** Bundles the page started downloading as it started this runtime, by URL (adapters/node/process.ts, prefetchBundle). */
       prefetched?: Record<string, SharedArrayBuffer>;
-      /** WebAssembly modules the page compiled of the large files it downloads (prefetched), as { size, module } (see compiledOnSide in host-files.ts). */
+      /** WebAssembly modules the page compiled of the large files it downloads (prefetched), as { rel, module } (see compiledOnSide in host-files.ts). */
       sideCompiled?: MessagePort;
       nodeModules: Record<string, number> | null;
       /** node_modules installed in the browser (npm/install.ts): shared memory and its index. */

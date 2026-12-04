@@ -73,7 +73,7 @@ const PREFETCH_MAX = 1 << 30;
  * failed) and length, then the bytes; the memory grows to the bundle's size (its maximum reserves
  * address space only). Null where there is no shared memory.
  */
-function prefetchBundle(url: string | null | undefined, done?: (bytes: Uint8Array) => void): SharedArrayBuffer | null {
+function prefetchBundle(url: string | null | undefined, done?: (bytes: Uint8Array | null) => void): SharedArrayBuffer | null {
   if (!url || !globalThis.crossOriginIsolated) return null;
   let sab: SharedArrayBuffer;
   try {
@@ -86,6 +86,8 @@ function prefetchBundle(url: string | null | undefined, done?: (bytes: Uint8Arra
     Atomics.store(state, 1, length);
     Atomics.store(state, 0, status);
     Atomics.notify(state, 0);
+    // The bytes once downloaded, null if the download failed.
+    if (status !== 1) done?.(null);
   };
   const t0 = performance.now();
   void (async () => {
@@ -246,10 +248,12 @@ export class NodeProcess {
       const url = sideFileUrl(base, opts.installKey!, rel);
       const sab = prefetchBundle(url, (bytes) => {
         if (!rel.endsWith('.wasm')) return;
+        // Answered whatever becomes of it: Next.js waits for the module before it loads its bindings.
+        if (!bytes) return sideCompiled!.port1.postMessage({ rel, module: null });
         // A copy: WebAssembly does not compile from shared memory.
         void WebAssembly.compile(bytes.slice()).then(
-          (module) => sideCompiled!.port1.postMessage({ size: bytes.length, module }),
-          () => sideCompiled!.port1.postMessage({ size: bytes.length, module: null }),
+          (module) => sideCompiled!.port1.postMessage({ rel, module }),
+          () => sideCompiled!.port1.postMessage({ rel, module: null }),
         );
       });
       if (sab) prefetched[url] = sab;
