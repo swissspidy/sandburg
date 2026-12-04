@@ -40,6 +40,12 @@ its own that the others call synchronously ([`wasi-fs.cjs`](wasi-fs.cjs)).
 threads from its event loop: for runtimes where a thread's file system calls are answered by its main
 thread, as in Sandburg's, which could not answer them while it waited on a file server.
 
+On WASI, mio has no waker, so a Tokio worker parked in the I/O driver sleeps in `poll_oneoff` until
+its next timer even when a task is scheduled for it. The persistent cache sets a timer minutes away,
+and requests waited for it. The loader caps the driver's sleep at 2 ms. With no timer at all, mio
+polls with no subscriptions, which WASI refuses, and the driver retried at once, spinning a core; that
+sleeps 2 ms too.
+
 The loader sets `TURBO_TASKS_AVAILABLE_PARALLELISM` to the number of cores, between 2 and 8, unless
 it is already set. WASI cannot report the number of cores, so without it Turbopack would use one thread.
 

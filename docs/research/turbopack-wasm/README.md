@@ -48,7 +48,8 @@ are the problems found on the way, in order:
 | 5 | The first request waits ~300 s | Two parts. emnapi's reused workers never ran the next thread they were given, so `reuseWorker: false` in the loader. And the persistent cache's threads lose each other's files, below. The request waited for turbo-tasks' first snapshot (`FIRST_SNAPSHOT_WAIT`, 300 s). | `experimental.turbopackFileSystemCacheForDev: false` |
 | 6 | Only one Tokio worker, no parallelism | `std::thread::available_parallelism()` is unsupported on WASI | `TURBO_TASKS_AVAILABLE_PARALLELISM=4` |
 | 7 | No HMR | On WASI, notify's watcher is `PollWatcher`, which defaults to a 30 s interval | `watchOptions.pollIntervalMs: 300` |
-| 8 | `EBADF` in persistence and the file-I/O benchmark | Each thread has its own WASI instance, and so its own file-descriptor table. Tokio's `fs` and turbo-persistence open a file on one thread and use it on another. | Not fixed: the cache is off (5) |
+| 8 | `EBADF` in persistence and the file-I/O benchmark | Each thread has its own WASI instance, and so its own file-descriptor table. Tokio's `fs` and turbo-persistence open a file on one thread and use it on another. | *Since then:* one WASI instance answers every thread's descriptor calls ([`wasi-fs.cjs`](../../../packages/next-turbopack-wasi/wasi-fs.cjs)) |
+| 9 | With the cache on, requests are never answered | mio has no waker on WASI: a Tokio worker parked in the I/O driver sleeps in `poll_oneoff` until its next timer, which the cache sets minutes away, and a task scheduled for it waits that long | *Since then:* the loader caps the driver's sleep at 2 ms |
 
 The [loader](../../../packages/next-turbopack-wasi/index.cjs) is napi-rs's WASI template, plus three things:
 
@@ -94,7 +95,10 @@ What stands between this and Turbopack as Sandburg's Next.js engine:
 1. **Shared file descriptors.** Threads need one WASI fd table. One option is a single WASI
    instance that every thread calls into synchronously over shared memory, since a WASI call's
    pointers are into the shared memory anyway. With that, the persistent cache can come back,
-   which removes most of `ready` from a warm run, as webpack's cache does today.
+   which removes most of `ready` from a warm run, as webpack's cache does today. *Since then:* that
+   is the loader's file server, and the cache is on from `16.5.0-sandburg.2`. Sandburg keeps it
+   between runs with the app's dev cache: on the fixture, a warm run takes 5.6–6.2 s (ready 0.6–0.9 s),
+   against 15.8 s without it.
 2. **Install.** The bindings would be an npm package, cached in the package store like any other,
    rather than a 98 MB project file that is installed again on every run. *Since then:* they are the
    package [`@swissspidy/next-turbopack-wasi`](../../../packages/next-turbopack-wasi/README.md), built and staged on npm by a workflow.
