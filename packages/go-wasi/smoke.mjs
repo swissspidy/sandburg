@@ -39,13 +39,52 @@ try {
   mkdirSync(join(dir, 'app/greet'), { recursive: true });
   writeFileSync(join(dir, 'app/go.mod'), 'module example.com/smoke\n\ngo 1.24\n');
   writeFileSync(join(dir, 'app/greet/hello.txt'), 'hello\n');
+  // A directory embedded twice: without all:, go:embed leaves out names starting with . or _.
+  mkdirSync(join(dir, 'app/greet/assets'));
+  writeFileSync(join(dir, 'app/greet/assets/shown.txt'), '');
+  writeFileSync(join(dir, 'app/greet/assets/_hidden.txt'), '');
   writeFileSync(
     join(dir, 'app/greet/greet.go'),
-    'package greet\n\nimport (\n\t_ "embed"\n\t"strings"\n)\n\n//go:embed hello.txt\nvar hello string\n\nfunc Hello(name string) string { return strings.TrimSpace(hello) + " " + name }\n',
+    [
+      'package greet',
+      'import (',
+      '\t"embed"',
+      '\t"io/fs"',
+      '\t"strings"',
+      ')',
+      '//go:embed hello.txt',
+      'var hello string',
+      '//go:embed assets',
+      'var assets embed.FS',
+      '//go:embed all:assets',
+      'var allAssets embed.FS',
+      'func count(f embed.FS) int { n, _ := fs.ReadDir(f, "assets"); return len(n) }',
+      'func Hello(name string) string { return strings.TrimSpace(hello) + " " + name }',
+      'func Assets() (int, int) { return count(assets), count(allAssets) }',
+      '',
+    ].join('\n'),
   );
   writeFileSync(
     join(dir, 'app/main.go'),
-    'package main\n\nimport (\n\t"fmt"\n\t"net/http"\n\t"os"\n\t"runtime"\n\n\t"example.com/smoke/greet"\n)\n\nfunc main() {\n\t_ = http.StatusOK\n\tfmt.Println(greet.Hello(os.Args[1]), runtime.GOOS, runtime.GOARCH)\n}\n',
+    [
+      'package main',
+      'import (',
+      '\t"fmt"',
+      '\t"net/http"',
+      '\t"os"',
+      '\t"runtime"',
+      '\t"example.com/smoke/greet"',
+      ')',
+      'var message = "default"',
+      // Generics: newer than the go1.17 that a -gcflags for greet alone asks for.
+      'func first[T any](values ...T) T { return values[0] }',
+      'func main() {',
+      '\t_ = http.StatusOK',
+      '\tshown, all := greet.Assets()',
+      '\tfmt.Println(first(greet.Hello(os.Args[1])), runtime.GOOS, runtime.GOARCH, message, shown, all)',
+      '}',
+      '',
+    ].join('\n'),
   );
 
   assert.match(go(['version']), /^go version go1\.\d+\.\d+ wasip1\/wasm\n$/);
@@ -56,15 +95,20 @@ try {
   for (const dir of ['src', 'pkg/include', 'pkg/tool/wasip1_wasm']) assert.ok(existsSync(join(env.GOROOT, dir)), `GOROOT/${dir}`);
   assert.equal(JSON.parse(go(['mod', 'edit', '-json'])).Module.Path, 'example.com/smoke');
 
-  // An overlay, as Turbopack gives one: a file that is only in the overlay.
+  // An overlay, as Turbopack gives one: a file that is only in the overlay (and a path relative to the
+  // working directory, which go resolves).
   const extra = join(dir, 'extra.go');
   writeFileSync(extra, 'package greet\n\nfunc Bye() string { return "bye" }\n');
-  writeFileSync(join(dir, 'overlay.json'), JSON.stringify({ Replace: { [join(dir, 'app/greet/bye.go')]: extra } }));
+  writeFileSync(join(dir, 'overlay.json'), JSON.stringify({ Replace: { 'greet/bye.go': extra } }));
   const listed = go(['list', `-overlay=${join(dir, 'overlay.json')}`, '-deps', '-json=ImportPath,GoFiles,Standard', '-e', '-mod=readonly', '-buildvcs=false', '-trimpath', './greet']);
   assert.match(listed, /"bye\.go"/);
 
   go(['build', `-overlay=${join(dir, 'overlay.json')}`, '-mod=readonly', '-buildvcs=false', '-trimpath', '-o', join(dir, 'program'), '.']);
-  assert.equal(runWasm(join(dir, 'program'), ['smoke']), 'hello smoke wasip1 wasm\n');
+  assert.equal(runWasm(join(dir, 'program'), ['smoke']), 'hello smoke wasip1 wasm default 1 2\n');
+  // Quoted -ldflags, and -gcflags for one package (not main, which uses generics).
+  go(['build', "-ldflags=-X 'main.message=hello world'", '-gcflags=example.com/smoke/greet=-lang=go1.17', '-o', join(dir, 'program'), '.']);
+  assert.equal(runWasm(join(dir, 'program'), ['flags']), 'hello flags wasip1 wasm hello world 1 2\n');
+  assert.throws(() => go(['build', '-o']), (error) => error.status === 1 && /flag needs an argument: -o/.test(error.stderr));
 
   // A lone file outside any module, as Turbopack builds its analysis tool.
   writeFileSync(join(dir, 'tool.go'), 'package main\n\nimport (\n\t"encoding/json"\n\t"go/parser"\n\t"go/token"\n\t"os"\n)\n\nfunc main() {\n\tf, _ := parser.ParseFile(token.NewFileSet(), "x.go", "package x\\nfunc A() {}\\n", 0)\n\tjson.NewEncoder(os.Stdout).Encode(f.Name.Name)\n}\n');

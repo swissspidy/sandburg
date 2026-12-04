@@ -107,11 +107,66 @@ function parseBuild(args) {
     const eq = body.indexOf('=');
     const name = eq < 0 ? body : body.slice(0, eq);
     let value = eq < 0 ? undefined : body.slice(eq + 1);
-    if (value === undefined && VALUE_FLAGS.has(name)) value = args[++i];
+    if (value === undefined && VALUE_FLAGS.has(name)) {
+      if (i + 1 >= args.length) return { error: `go build: flag needs an argument: -${name}` };
+      value = args[++i];
+    }
     if (!flags.has(name)) flags.set(name, []);
     flags.get(name).push(value ?? 'true');
   }
   return { flags, targets };
+}
+
+/** Splits a flag's value into arguments as Go does (cmd/internal/quoted): on spaces, with '…' and "…" quoting. */
+function splitQuoted(value) {
+  const args = [];
+  let current = null;
+  let quote = null;
+  for (const c of value) {
+    if (quote) {
+      if (c === quote) quote = null;
+      else current += c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      current ??= '';
+    } else if (/\s/.test(c)) {
+      if (current !== null) args.push(current);
+      current = null;
+    } else current = (current ?? '') + c;
+  }
+  if (quote) throw new Error(`unterminated ${quote} string in ${value}`);
+  if (current !== null) args.push(current);
+  return args;
+}
+
+/**
+ * Whether a package-qualified flag's pattern (-gcflags=<pattern>=<flags>) names a package, as go
+ * build matches them: all, std, an import path with `...`, or a path relative to the working directory.
+ */
+function matchesPattern(pattern, pkg) {
+  if (pattern === 'all') return true;
+  if (pattern === 'std') return !!pkg.Standard;
+  const wildcard = (text) => new RegExp(`^${text.split('...').map((part) => part.replace(/[.+*?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+  if (pattern === '.' || pattern.startsWith('./') || pattern.startsWith('../')) {
+    const dir = path.resolve(pattern.replace(/\/\.\.\.$/, ''));
+    return pattern.endsWith('/...') ? pkg.Dir === dir || pkg.Dir?.startsWith(`${dir}${path.sep}`) : pkg.Dir === dir;
+  }
+  return pattern.includes('...') ? wildcard(pattern).test(pkg.ImportPath) : pattern === pkg.ImportPath;
+}
+
+/**
+ * A package's arguments from a per-package flag (-gcflags, -asmflags): from the last value whose
+ * pattern matches it; a value without a pattern is for the packages named on the command line.
+ */
+function packageFlags(values, pkg) {
+  let chosen = [];
+  for (const value of values) {
+    const eq = value.indexOf('=');
+    const pattern = eq >= 0 && !value.startsWith('-') ? value.slice(0, eq) : null;
+    const flags = pattern === null ? value : value.slice(eq + 1);
+    if (pattern === null ? pkg.Match?.length : matchesPattern(pattern, pkg)) chosen = splitQuoted(flags);
+  }
+  return chosen;
 }
 
 /** `go list -json`'s output: one object after another. */
@@ -158,10 +213,15 @@ function embedConfig(pkg, replace) {
   for (const raw of pkg.EmbedPatterns ?? []) {
     const pattern = raw.replace(/^all:/, '');
     const re = globToRegExp(pattern);
+    const all = raw.startsWith('all:');
     const matched = (pkg.EmbedFiles ?? []).filter((file) => {
       if (!re) return false;
-      // The pattern names the file, or a directory it is in.
-      for (let prefix = file; prefix; prefix = path.posix.dirname(prefix) === '.' ? '' : path.posix.dirname(prefix)) if (re.test(prefix)) return true;
+      if (re.test(file)) return true;
+      // A directory the pattern names holds the file: without all:, not one whose path below that
+      // directory has a name starting with . or _ (go:embed leaves those out).
+      for (let dir = path.posix.dirname(file); dir !== '.'; dir = path.posix.dirname(dir)) {
+        if (re.test(dir)) return all || !file.slice(dir.length + 1).split('/').some((name) => name.startsWith('.') || name.startsWith('_'));
+      }
       return false;
     });
     patterns[raw] = matched;
@@ -188,7 +248,8 @@ function fail(message) {
 }
 
 function build(args) {
-  const { flags, targets } = parseBuild(args);
+  const { flags, targets, error } = parseBuild(args);
+  if (error) return fail(error);
   const env = toolEnv();
   const goos = env.GOOS || 'wasip1';
   const goarch = env.GOARCH || 'wasm';
@@ -219,8 +280,13 @@ function build(args) {
   if (mains.length !== 1) return fail(mains.length ? 'go build: one main package at a time' : 'go build: no main package to build');
   const main = mains[0];
 
-  const overlay = flags.has('overlay') ? JSON.parse(fs.readFileSync(flags.get('overlay').at(-1), 'utf8')).Replace ?? {} : {};
-  const replace = (file) => (Object.hasOwn(overlay, file) && overlay[file] ? overlay[file] : file);
+  // The overlay's paths, absolute (go resolves relative ones against the working directory); an empty
+  // replacement deletes a file, which go list has left out.
+  const overlay = new Map();
+  if (flags.has('overlay')) {
+    for (const [from, to] of Object.entries(JSON.parse(fs.readFileSync(flags.get('overlay').at(-1), 'utf8')).Replace ?? {})) overlay.set(path.resolve(from), to ? path.resolve(to) : '');
+  }
+  const replace = (file) => overlay.get(file) || file;
   const cache = path.join(env.GOCACHE, 'go-wasi', VERSION, 'wasip1_wasm');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'go-wasi-build-'));
   try {
@@ -243,12 +309,17 @@ function build(args) {
       fs.writeFileSync(path.join(dir, 'importcfg'), importcfg(pkg));
       const compileArgs = ['-o', archive, '-p', pkg === main ? 'main' : pkg.ImportPath, '-complete', '-nolocalimports', '-importcfg', path.join(dir, 'importcfg'), '-pack'];
       if (pkg.Module?.GoVersion) compileArgs.push(`-lang=go${pkg.Module.GoVersion.split('.').slice(0, 2).join('.')}`);
-      if (trimpath) compileArgs.push('-trimpath', `${pkg.Dir}=>${pkg.Module ? path.posix.join(pkg.Module.Path, path.relative(pkg.Module.Dir, pkg.Dir).split(path.sep).join('/')) : pkg.ImportPath}`);
+      // Source file names as the compiler records them: a file from the overlay under its own name,
+      // and with -trimpath, the package's directory as its import path.
+      const shown = trimpath ? (pkg.Module ? path.posix.join(pkg.Module.Path, path.relative(pkg.Module.Dir, pkg.Dir).split(path.sep).join('/')) : pkg.ImportPath) : pkg.Dir;
+      const rewrites = trimpath ? [`${pkg.Dir}=>${shown}`] : [];
+      for (const file of pkg.GoFiles) if (replace(path.join(pkg.Dir, file)) !== path.join(pkg.Dir, file)) rewrites.push(`${replace(path.join(pkg.Dir, file))}=>${trimpath ? path.posix.join(shown, file) : path.join(pkg.Dir, file)}`);
+      if (rewrites.length) compileArgs.push('-trimpath', rewrites.join(';'));
       if (pkg.EmbedPatterns?.length) {
         fs.writeFileSync(path.join(dir, 'embedcfg'), JSON.stringify(embedConfig(pkg, replace)));
         compileArgs.push('-embedcfg', path.join(dir, 'embedcfg'));
       }
-      for (const value of flags.get('gcflags') ?? []) compileArgs.push(...value.replace(/^[^=]*=/, (m) => (m.includes('/') || m.includes('.') || m === 'all=' ? '' : m)).split(/\s+/).filter(Boolean));
+      compileArgs.push(...packageFlags(flags.get('gcflags') ?? [], pkg));
       compileArgs.push('--', ...pkg.GoFiles.map((file) => replace(path.join(pkg.Dir, file))));
       const compiled = run('compile', compileArgs, { env, capture: 'all' });
       report(pkg.ImportPath, pkg.Dir, compiled.output);
@@ -259,7 +330,8 @@ function build(args) {
     const linkcfg = path.join(work, 'importcfg.link');
     fs.writeFileSync(linkcfg, importcfg(null));
     const linkArgs = ['-o', path.resolve(output), '-importcfg', linkcfg, '-buildmode=exe', '-s'];
-    for (const value of flags.get('ldflags') ?? []) linkArgs.push(...value.split(/\s+/).filter(Boolean));
+    // The last -ldflags for the main package, as go build takes it.
+    linkArgs.push(...packageFlags(flags.get('ldflags') ?? [], main));
     linkArgs.push(archives.get(main.ImportPath));
     const linked = run('link', linkArgs, { env, capture: 'all' });
     report(main.ImportPath, null, linked.output);
