@@ -10,7 +10,7 @@ const { WASI } = require('node:wasi');
 const { Worker } = require('node:worker_threads');
 const { getDefaultContext, instantiateNapiModuleSync, createOnMessage } = require('@napi-rs/wasm-runtime');
 const { INITIAL_PAGES, MAXIMUM_PAGES, debug, overwriteImports, wasiOptions } = require('./shared.cjs');
-const { createChannel, serveAsync, sharedWasi } = require('./wasi-fs.cjs');
+const { createChannel, serveAsync, sharedWasi, wakeful } = require('./wasi-fs.cjs');
 
 // WASI cannot tell Turbopack how many cores there are (std::thread::available_parallelism), so it
 // would run on one thread: tell it, through the environment its threads read.
@@ -36,11 +36,11 @@ function unref(worker) {
 const channel = createChannel();
 let wasi;
 if (process.env.NEXT_TURBOPACK_WASI_FS === 'main') {
-  wasi = new WASI(wasiOptions());
+  wasi = wakeful(new WASI(wasiOptions()));
   serveAsync(wasi, channel);
 } else {
   unref(new Worker(path.join(__dirname, 'wasi-fs-server.mjs'), { env: process.env, workerData: { memory, channel } }));
-  wasi = sharedWasi(new WASI(wasiOptions()), channel);
+  wasi = sharedWasi(wakeful(new WASI(wasiOptions())), channel);
 }
 
 const { napiModule } = instantiateNapiModuleSync(module_, {

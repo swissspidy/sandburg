@@ -81,6 +81,59 @@ exports.sharedWasi = (local, channel) => {
   };
 };
 
+/** The longest the I/O driver sleeps (see `wakeful`). */
+const DRIVER_SLEEP_MS = 2;
+/** The userdata of mio's timeout subscription (Token::MAX in its WASI selector). */
+const MIO_TIMEOUT = 0xffffffffffffffffn;
+
+/**
+ * A WASI object whose poll_oneoff never sleeps for long in Tokio's I/O driver. On WASI, mio has no
+ * waker: a worker parked in the driver (poll_oneoff, until the next timer) cannot be woken when a
+ * task is scheduled for it, and the task waits for that timer. The persistent cache sets one minutes
+ * away, and requests were never answered. So mio's timeout is at most DRIVER_SLEEP_MS: a parked
+ * driver looks for work that often. With no timer at all, mio polls with no subscriptions, which
+ * WASI refuses (EINVAL) and the driver tried again at once, spinning a core: that sleeps
+ * DRIVER_SLEEP_MS too, with no events. Other sleeps (std::thread::sleep) are left as they are.
+ */
+exports.wakeful = (wasi) => {
+  let memory;
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  const poll = wasi.wasiImport.poll_oneoff;
+  const wasiImport = {
+    ...wasi.wasiImport,
+    poll_oneoff(subscriptions, events, count, eventCount) {
+      const view = new DataView(memory.buffer);
+      if (count === 0) {
+        Atomics.wait(sleeper, 0, 0, DRIVER_SLEEP_MS);
+        view.setUint32(eventCount, 0, true);
+        return 0;
+      }
+      for (let i = 0; i < count; i++) {
+        // A subscription: userdata (u64), tag (u8; 0 a clock), then the clock: id (u32) at 16,
+        // timeout (u64) at 24, precision (u64) at 32, flags (u16; 1 an absolute time) at 40.
+        const at = subscriptions + 48 * i;
+        const clock = view.getUint8(at + 8) === 0 && (view.getUint16(at + 40, true) & 1) === 0;
+        if (clock && view.getBigUint64(at, true) === MIO_TIMEOUT && view.getBigUint64(at + 24, true) > BigInt(DRIVER_SLEEP_MS * 1e6)) {
+          view.setBigUint64(at + 24, BigInt(DRIVER_SLEEP_MS * 1e6), true);
+        }
+      }
+      return poll(subscriptions, events, count, eventCount);
+    },
+  };
+  return {
+    wasiImport,
+    getImportObject: () => ({ wasi_snapshot_preview1: wasiImport }),
+    initialize: (instance) => {
+      memory = instance.exports.memory;
+      return wasi.initialize(instance);
+    },
+    start: (instance) => {
+      memory = instance.exports.memory;
+      return wasi.start(instance);
+    },
+  };
+};
+
 /** Runs the waiting call on `wasi` and wakes its thread. */
 function answer(wasi, ctl, args) {
   const count = ctl[COUNT];

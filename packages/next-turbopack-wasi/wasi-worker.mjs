@@ -7,7 +7,7 @@ import { parentPort, Worker, workerData } from 'node:worker_threads';
 const require = createRequire(import.meta.url);
 const { instantiateNapiModuleSync, MessageHandler, getDefaultContext } = require('@napi-rs/wasm-runtime');
 const { debug, overwriteImports, wasiOptions } = require('./shared.cjs');
-const { sharedWasi } = require('./wasi-fs.cjs');
+const { sharedWasi, wakeful } = require('./wasi-fs.cjs');
 
 Object.assign(globalThis, {
   self: globalThis,
@@ -23,7 +23,7 @@ const handler = new MessageHandler({
   onLoad: ({ wasmModule, wasmMemory }) =>
     instantiateNapiModuleSync(wasmModule, {
       childThread: true,
-      wasi: sharedWasi(new WASI(wasiOptions()), workerData.channel),
+      wasi: sharedWasi(wakeful(new WASI(wasiOptions())), workerData.channel),
       context: getDefaultContext(),
       overwriteImports: overwriteImports(wasmModule, wasmMemory),
     }),

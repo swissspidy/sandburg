@@ -3,7 +3,7 @@
 // recompiles the page after an edit.
 // Usage: node smoke.mjs <package directory or tarball>
 import { spawn, execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,7 +71,15 @@ try {
   writeFileSync(page, readFileSync(page, 'utf8').replace('Habit tracker', 'Habit tracker (edited)'));
   await until('/', (b) => b.includes('Habit tracker (edited)'), 60_000);
   console.log(`after an edit: ${elapsed()}`);
-  // Again, from the persistent cache: the first start wrote it.
+  // Again, from the persistent cache, which Turbopack writes once it is idle for a moment.
+  const cache = join(app, '.next/dev/cache/turbopack');
+  const end = Date.now() + 60_000;
+  const tables = () => readdirSync(cache, { recursive: true }).filter((f) => String(f).endsWith('.sst')).length;
+  while (Date.now() < end && !existsSync(cache)) await sleep(500);
+  while (Date.now() < end && !tables()) await sleep(500);
+  if (!tables()) throw new Error('Turbopack wrote no persistent cache');
+  await sleep(2000);
+  console.log(`cache written: ${elapsed()}`);
   await stop();
   start();
   await until('/', (b) => b.includes('Habit tracker (edited)'));
