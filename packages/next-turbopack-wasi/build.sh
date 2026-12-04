@@ -46,10 +46,11 @@ export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CA
 # Panics unwind, as they do natively: turbo-tasks catches a task's panic and reports it as the task's
 # error, where panic=abort (wasm's default) ends the dev server. Unwinding on wasm needs WebAssembly
 # exception handling and a standard library built with it. --config adds to .cargo/config.toml's
-# rustflags for the target, where RUSTFLAGS would replace them.
+# rustflags for the target, where RUSTFLAGS would replace them. SIMD (simd128): hashing, memchr and
+# the persistent cache's compression run on 128-bit vectors, as natively.
 export CARGO_TARGET_DIR="$checkout/target/sandburg"
 cargo build -p next-napi-bindings --target wasm32-wasip1-threads --release -Zbuild-std=std,panic_unwind \
-  --config 'target.wasm32-wasip1-threads.rustflags = ["-Cpanic=unwind", "-Ctarget-feature=+exception-handling"]'
+  --config 'target.wasm32-wasip1-threads.rustflags = ["-Cpanic=unwind", "-Ctarget-feature=+exception-handling,+simd128"]'
 
 cp "$CARGO_TARGET_DIR/wasm32-wasip1-threads/release/next_napi_bindings.wasm" "$out/next-napi-bindings.wasm"
 cp "$here/index.cjs" "$here/shared.cjs" "$here/wasi-fs.cjs" "$here/wasi-fs-server.mjs" "$here/wasi-worker.mjs" "$here/README.md" "$out/"
