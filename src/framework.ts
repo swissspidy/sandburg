@@ -98,9 +98,11 @@ function nextGoHandler(files: FileTree, app: string | undefined): string | null 
   const level = !has('app/') && !has('pages/') && (has('src/app/') || has('src/pages/')) ? 'src/' : '';
   const route = new RegExp(`^${level}app/(?:[^_/][^/]*/)*route\\.go$`);
   // Comments left out (a line comment does not start after a colon: not a URL's //). A shorthand
-  // `{ goRoutes }` is a variable's value, so on like any value but `false`.
+  // `experimental: { goRoutes }` is a variable's value, so on like any value but `false`; a goRoutes
+  // elsewhere (an import, a destructuring) is not the setting.
   const config = (p: string) => codeOnly(String(files[`${root}${p}`]));
-  const goRoutes = rels.some((p) => /^next\.config\.[cm]?[jt]s$/.test(p) && /\bgoRoutes\s*(?::\s*(?!false\b)[^\s,}]|[,}])/.test(config(p)));
+  const on = (code: string) => /\bgoRoutes\s*:\s*(?!false\b)[^\s,}]/.test(code) || /\bexperimental\s*:\s*\{[^{}]*?(?:[{,]|^)\s*goRoutes\s*[,}]/.test(code.replace(/\bexperimental\s*:\s*\{/g, '$&,'));
+  const goRoutes = rels.some((p) => /^next\.config\.[cm]?[jt]s$/.test(p) && on(config(p)));
   if (!goRoutes) return null;
   const found = rels.find((p) => route.test(p) || p === `${level}proxy.go`);
   if (found === undefined) return null;
