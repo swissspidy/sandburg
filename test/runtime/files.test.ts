@@ -229,11 +229,16 @@ test('installed files: a file downloaded on the side is downloaded once when the
     bundled: install.bundled,
     side: ['node_modules/big/big.wasm'],
   };
-  const main = { 'main.js': `console.log(require('fs').readFileSync('/app/node_modules/big/big.wasm', 'utf8').length + ' ' + require('bundled'));` };
-  const out = await h.runInstalled(main, big, '/app/main.js', { prefetch: true, prepare: 300 });
+  // Running past the runtime's report of what it read (batched for 500 ms).
+  const main = { 'main.js': `console.log(require('fs').readFileSync('/app/node_modules/big/big.wasm', 'utf8').length + ' ' + require('bundled')); setTimeout(() => {}, 2000);` };
+  // The read is reported (the helper's download is not one, see unmarkRead in adapters/node/index.ts).
+  const reported = ({ asked }: { asked: string[] }) => asked.some((a) => a.includes('/read?') && a.includes(encodeURIComponent('f/node_modules/big/big.wasm')));
+  const out = await h.runInstalled(main, big, '/app/main.js', { prefetch: true, prepare: 300, until: reported });
   assert.equal(out.fatal, null);
   assert.equal(out.stdout, '200000 from the bundle\n');
-  assert.deepEqual(h.asked.filter((a) => a.includes('big.wasm')), [`http /__sandburg/nm/${INSTALL_KEY}/f/node_modules/big/big.wasm`]);
+  // By the helper (?side=1).
+  assert.deepEqual(h.asked.filter((a) => a.includes('big.wasm') && !a.includes('/read?')), [`http /__sandburg/nm/${INSTALL_KEY}/f/node_modules/big/big.wasm?side=1`]);
+  assert.ok(reported(h));
 });
 
 for (const delay of [300, 1000]) {
@@ -250,7 +255,10 @@ for (const delay of [300, 1000]) {
     const out = await h.runInstalled(main, big, '/app/main.js', { prefetch: true, prepare: 300, helperDelay: delay });
     assert.equal(out.fatal, null);
     assert.equal(out.stdout, '200000 from the bundle\n');
-    assert.deepEqual(h.asked.filter((a) => a.includes('big.wasm')), [`http /__sandburg/nm/${INSTALL_KEY}/f/node_modules/big/big.wasm`]);
+    // Once: by the runtime, or by the helper (?side=1) if it started before the read gave up on it.
+    const downloads = h.asked.filter((a) => a.includes('big.wasm') && !a.includes('/read?'));
+    assert.equal(downloads.length, 1, downloads.join('\n'));
+    assert.match(downloads[0], new RegExp(`^http /__sandburg/nm/${INSTALL_KEY}/f/node_modules/big/big\\.wasm(\\?side=1)?$`));
   });
 }
 

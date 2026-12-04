@@ -68,3 +68,32 @@ test('a file read from a bundle that runs never asked for one by one (borrowed f
   assert.equal((await report(key, ['f/node_modules/p/d.js']))?.status, 204);
   assert.deepEqual(await preloadEntries(key), ['t:node_modules/p/a.js', 'f:node_modules/p/b.js', 't:node_modules/p/c.js', 'f:node_modules/p/d.js']);
 });
+
+test('a large file the helper downloads on the side is not read until a run says so', async () => {
+  // The digest helper's download (?side=1) of a file the bundle only names takes it off the read
+  // list: a run that never reads it (swc's binary in a Turbopack run) stops downloading it.
+  assert.equal((await report(key, ['f/node_modules/p/package.json']))?.status, 204);
+  assert.ok((await preloadEntries(key)).includes('f:node_modules/p/package.json'));
+  assert.equal((await request(`/__sandburg/nm/${key}/f/node_modules/p/package.json`, { side: '1' }, 's-other'))?.status, 200);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok((await preloadEntries(key)).includes('f:node_modules/p/package.json'), 'another sandbox does not unmark it');
+  assert.equal((await request(`/__sandburg/nm/${key}/f/node_modules/p/package.json`, { side: '1' }))?.status, 200);
+  for (let i = 0; i < 200 && (await preloadEntries(key)).includes('f:node_modules/p/package.json'); i++) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(!(await preloadEntries(key)).includes('f:node_modules/p/package.json'));
+  // A run that reads it says so, and it is back.
+  assert.equal((await report(key, ['f/node_modules/p/package.json']))?.status, 204);
+  assert.ok((await preloadEntries(key)).includes('f:node_modules/p/package.json'));
+});
+
+test("a side download never empties the read list (that would mean no run said what it read)", async () => {
+  const lone = 'f'.repeat(24);
+  mkdirSync(join(root, 'installs', lone, 'node_modules/p'), { recursive: true });
+  writeFileSync(join(root, 'installs', lone, 'node_modules/p/big.wasm'), 'w');
+  writeFileSync(join(root, 'installs', lone, 'node_modules/p/a.js'), 'module.exports = 1;');
+  grantReads(lone, Promise.resolve('s-own'));
+  await new Promise((r) => setImmediate(r));
+  assert.equal((await report(lone, ['f/node_modules/p/big.wasm']))?.status, 204);
+  assert.equal((await request(`/__sandburg/nm/${lone}/f/node_modules/p/big.wasm`, { side: '1' }))?.status, 200);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(await preloadEntries(lone), ['f:node_modules/p/big.wasm']);
+});
