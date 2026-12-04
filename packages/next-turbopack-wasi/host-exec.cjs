@@ -4,7 +4,8 @@
  * the executables it builds. The module calls `exec` to run one (wasiSetExec, see the patch's
  * turbopack-go/src/process.rs): the command's whole environment is `env`, its stdin `input` (or none).
  * It calls `cancel` with the request's id when its build no longer waits for the command: that kills
- * the command and what it started (go build's compiler), as Turbopack does natively.
+ * the command and what it started (go build's compiler), as Turbopack does natively. The kill is sent,
+ * not awaited: the module's side drops its request without waiting for the process to be reaped.
  */
 const { spawn } = require('node:child_process');
 
@@ -18,6 +19,7 @@ exports.exec = function exec({ id, program, args, env, cwd, input }) {
     const stdout = [];
     const stderr = [];
     let child;
+    let inputFailed = false;
     try {
       child = spawn(program, args, { cwd: cwd ?? undefined, env, detached, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     } catch (error) {
@@ -30,13 +32,18 @@ exports.exec = function exec({ id, program, args, env, cwd, input }) {
     // A command that cannot start (ENOENT) reports an error and then closes, without an exit code.
     child.on('error', (error) => stderr.push(Buffer.from(`${program}: ${error.message}\n`)));
     if (input) {
-      // A command that exits before it reads all of its input (EPIPE) fails by its exit code.
-      child.stdin.on('error', (error) => stderr.push(Buffer.from(`${program}: writing its input: ${error.message}\n`)));
+      // A command that did not get all of its input (EPIPE) has failed, whatever its exit code says.
+      child.stdin.on('error', (error) => {
+        inputFailed = true;
+        stderr.push(Buffer.from(`${program}: writing its input: ${error.message}\n`));
+        exports.cancel(id);
+      });
       child.stdin.end(input);
     }
     child.on('close', (code, signal) => {
       running.delete(id);
-      resolve({ code: code ?? (signal ? null : 127), stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
+      const status = code ?? (signal ? null : 127);
+      resolve({ code: inputFailed && status === 0 ? 1 : status, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
     });
   });
 };
@@ -46,6 +53,8 @@ exports.cancel = function cancel(id) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   try {
     if (detached && child.pid) process.kill(-child.pid, 'SIGKILL');
+    // Windows has no process groups: taskkill /T ends the command's whole tree.
+    else if (process.platform === 'win32' && child.pid) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill('SIGKILL'));
     else child.kill('SIGKILL');
   } catch {
     child.kill('SIGKILL');
