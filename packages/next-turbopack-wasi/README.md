@@ -31,6 +31,9 @@ place of the version above: `npm install /path/to/swissspidy-next-turbopack-wasi
   worker threads here, because a WebAssembly build cannot start processes.
 - **File changes are polled every 300 ms.** WASI has no file system events, and notify's default
   polling interval is 30 s. A `watchOptions.pollIntervalMs` in `next.config` overrides this.
+- **Installed packages are not watched.** A poll reads every watched directory and each of its
+  entries, and Turbopack watches each directory it reads: hundreds under `node_modules`, which made
+  a poll most of a core's work. Restart `next dev` after changing what is installed.
 
 Each WebAssembly thread has a WASI instance of its own, and so its own file descriptors, but
 Turbopack (Tokio's file system, the persistent cache) opens a file on one thread and uses it on

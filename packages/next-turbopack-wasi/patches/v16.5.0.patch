@@ -53,7 +53,7 @@ index 41a90aef..a2c1e6a8 100644
 +    static RESERVE: extern "C" fn() = reserve;
 +}
 diff --git a/crates/next-napi-bindings/src/next_api/project.rs b/crates/next-napi-bindings/src/next_api/project.rs
-index f1a64982..c384d801 100644
+index f1a64982..6029b39d 100644
 --- a/crates/next-napi-bindings/src/next_api/project.rs
 +++ b/crates/next-napi-bindings/src/next_api/project.rs
 @@ -295,7 +295,13 @@ impl From<NapiWatchOptions> for WatchOptions {
@@ -86,3 +86,25 @@ index f3ee9317..f7c00350 100644
      let mut path = env::temp_dir();
      path.push(format!("next-panic-{:x}.log", rand::random::<u128>()));
      path
+diff --git a/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs b/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs
+index 47d1b8b9..35eedb1c 100644
+--- a/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs
++++ b/turbopack/crates/turbo-tasks-fs/src/watcher/mod.rs
+@@ -402,6 +402,17 @@ mod non_recursive_helpers {
+             return Ok(());
+         }
+ 
++        // WASI has no file system events: notify polls every watched directory, reading it and
++        // each of its entries, and Turbopack reads hundreds under node_modules. Installed packages
++        // are not watched there: a change to them needs a restart.
++        if cfg!(target_os = "wasi")
++            && dir_path
++                .strip_prefix(root_path)
++                .is_ok_and(|p| p.components().any(|c| c.as_os_str() == "node_modules"))
++        {
++            return Ok(());
++        }
++
+         // fast path: the directory is already in `watched`, only take a read lock and bail out
+         // early
+         {
