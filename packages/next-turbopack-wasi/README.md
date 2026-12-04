@@ -14,8 +14,10 @@ of the newest patched release. A build of an older release gets `next-<version>`
 ## Use
 
 Sandburg installs the newest build for an app's `next` by itself, inside `next`'s own
-`node_modules`, and runs Turbopack unless the dev script passes `--webpack`. The app does not need to
-list this package. Elsewhere:
+`node_modules`, and runs Turbopack unless the dev script (or a script it runs) passes `--webpack`. The
+app does not need to list this package. It runs webpack, with SWC's WebAssembly build, when there is no
+build for the app's Next.js release, when the build cannot be installed (offline, say), and for
+installs in the page (`installIn: 'browser'`). Elsewhere:
 
 ```sh
 npm install next@16.5.0 @swissspidy/next-turbopack-wasi@16.5.0-sandburg.2

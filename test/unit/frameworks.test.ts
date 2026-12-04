@@ -103,5 +103,13 @@ test("Next.js: Turbopack's WebAssembly build when the install has it, as Next.js
   assert.deepEqual(env(app, { [`node_modules/next/node_modules/${NEXT_TURBOPACK_WASI}/package.json`]: 1 }), turbopack);
   assert.deepEqual(env({ ...app, devDependencies: { [NEXT_TURBOPACK_WASI]: '16.5.0-sandburg.3' } }, { [`node_modules/${NEXT_TURBOPACK_WASI}/package.json`]: 1 }), turbopack);
   // `next dev --webpack`: webpack, as in Next.js.
-  assert.deepEqual(env({ ...app, scripts: { dev: 'next dev --webpack -p 3000' } }, { [`node_modules/next/node_modules/${NEXT_TURBOPACK_WASI}/package.json`]: 1 }), webpack);
+  const nested = { [`node_modules/next/node_modules/${NEXT_TURBOPACK_WASI}/package.json`]: 1 };
+  assert.deepEqual(env({ ...app, scripts: { dev: 'next dev --webpack -p 3000' } }, nested), webpack);
+  // Also in a script the dev script runs, or the start script without a dev script.
+  assert.deepEqual(env({ ...app, scripts: { dev: 'npm run dev:webpack', 'dev:webpack': 'next dev --webpack' } }, nested), webpack);
+  assert.deepEqual(env({ ...app, scripts: { dev: 'pnpm env:check && pnpm next:dev', 'env:check': 'node check.js', 'next:dev': 'yarn run go', go: 'next dev --webpack' } }, nested), webpack);
+  assert.deepEqual(env({ ...app, scripts: { start: 'next dev --webpack' } }, nested), webpack);
+  // A script that runs itself is read once; one that runs a plain next dev stays on Turbopack.
+  assert.deepEqual(env({ ...app, scripts: { dev: 'npm run dev', build: 'next build --webpack' } }, nested), turbopack);
+  assert.deepEqual(env({ ...app, scripts: { dev: 'npm run serve', serve: 'next dev' } }, nested), turbopack);
 });

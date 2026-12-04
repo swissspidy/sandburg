@@ -108,12 +108,23 @@ export const NEXT_TURBOPACK_WASI = '@swissspidy/next-turbopack-wasi';
 /**
  * Whether a Next.js app runs `next dev` with Turbopack, as Next.js 16 does unless told `--webpack`:
  * when its install has Turbopack's WebAssembly build (`installed`: the installed files, by path),
- * and its dev script does not ask for webpack. Otherwise webpack, with SWC's WebAssembly build.
+ * and its dev script (or start, without one) does not ask for webpack, in itself or in a script it
+ * runs (`"dev": "npm run dev:webpack"`). Otherwise webpack, with SWC's WebAssembly build.
  */
 export function nextTurbopack(pkg: PackageJson | null | undefined, installed: Record<string, number>): boolean {
   const has = `node_modules/next/node_modules/${NEXT_TURBOPACK_WASI}/package.json` in installed || `node_modules/${NEXT_TURBOPACK_WASI}/package.json` in installed;
-  const dev = pkg?.scripts?.dev;
-  return has && !(typeof dev === 'string' && /(?:^|\s)--webpack(?:\s|$)/.test(dev));
+  const scripts = pkg?.scripts ?? {};
+  return has && !scriptsRun(scripts, scripts.dev !== undefined ? 'dev' : 'start').some((s) => /(?:^|\s)--webpack(?:\s|$)/.test(s));
+}
+
+/** A package script and the scripts it runs (`npm run x`, `pnpm x`, `yarn run x`, `bun run x`), each once. */
+function scriptsRun(scripts: Record<string, unknown>, name: string, seen = new Set<string>()): string[] {
+  const script = Object.prototype.hasOwnProperty.call(scripts, name) ? scripts[name] : undefined;
+  if (typeof script !== 'string' || seen.has(name)) return [];
+  seen.add(name);
+  const run = [script];
+  for (const m of script.matchAll(/(?:^|[\s;&|(])(?:npm|pnpm|yarn|bun)\s+(?:run(?:-script)?\s+)?([\w:.-]+)/g)) run.push(...scriptsRun(scripts, m[1], seen));
+  return run;
 }
 
 /**
