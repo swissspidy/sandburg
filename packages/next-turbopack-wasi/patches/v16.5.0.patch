@@ -346,32 +346,50 @@ index 886fa548..4078ef57 100644
              return Ok(FileComparison::NotEqual);
          }
 diff --git a/turbopack/crates/turbo-tasks-fs/src/disk.rs b/turbopack/crates/turbo-tasks-fs/src/disk.rs
-index 7a3db3d7..2b11cb96 100644
+index 7a3db3d7..4d58e55b 100644
 --- a/turbopack/crates/turbo-tasks-fs/src/disk.rs
 +++ b/turbopack/crates/turbo-tasks-fs/src/disk.rs
-@@ -1441,15 +1441,39 @@ impl FileSystem for DiskFileSystem {
-                     PersistedFileContent::Content(..) => {
-                         let content = content.clone();
+@@ -1004,6 +1004,23 @@ impl DiskFileSystem {
+     }
+ }
  
-+                        /// WASI cannot set a file's mode: the host does (the loader's
-+                        /// env.sandburg_set_executable), for the executables Turbopack writes (a
-+                        /// Go route's, which Next.js starts).
-+                        #[cfg(target_os = "wasi")]
-+                        fn wasi_set_executable(path: &Path) -> io::Result<()> {
-+                            #[link(wasm_import_module = "env")]
-+                            unsafe extern "C" {
-+                                fn sandburg_set_executable(path: *const u8, len: usize) -> i32;
-+                            }
-+                            let path = path.to_str().ok_or(ErrorKind::InvalidFilename)?;
-+                            // SAFETY: the host reads `len` bytes at `path`, which is valid.
-+                            let errno =
-+                                unsafe { sandburg_set_executable(path.as_ptr(), path.len()) };
-+                            if errno != 0 {
-+                                return Err(io::Error::from_raw_os_error(errno));
-+                            }
-+                            Ok(())
-+                        }
++/// WASI cannot set a file's mode: the host does (the loader's env.sandburg_set_executable), for the
++/// executables Turbopack writes (a Go route's, which Next.js starts).
++#[cfg(target_os = "wasi")]
++fn wasi_set_executable(path: &Path) -> io::Result<()> {
++    #[link(wasm_import_module = "env")]
++    unsafe extern "C" {
++        fn sandburg_set_executable(path: *const u8, len: usize) -> i32;
++    }
++    let path = path.to_str().ok_or(ErrorKind::InvalidFilename)?;
++    // SAFETY: the host reads `len` bytes at `path`, which is valid.
++    let errno = unsafe { sandburg_set_executable(path.as_ptr(), path.len()) };
++    if errno != 0 {
++        return Err(io::Error::from_raw_os_error(errno));
++    }
++    Ok(())
++}
 +
+ #[turbo_tasks::value_impl]
+ impl FileSystem for DiskFileSystem {
+     #[turbo_tasks::function(fs, session_dependent)]
+@@ -1433,6 +1450,14 @@ impl FileSystem for DiskFileSystem {
+                         .concurrency_limited(&self.inner.read_semaphore)
+                         .await?;
+                     if compare == FileComparison::Equal {
++                        // WASI compares the content alone (it cannot read a mode): an unchanged
++                        // executable is made executable all the same, which costs one host call.
++                        #[cfg(target_os = "wasi")]
++                        if let PersistedFileContent::Content(file) = &**content
++                            && file.meta.permissions == crate::Permissions::Executable
++                        {
++                            wasi_set_executable(full_path)?;
++                        }
+                         return Ok(());
+                     }
+                 }
+@@ -1443,13 +1468,18 @@ impl FileSystem for DiskFileSystem {
+ 
                          fn write_file(path: &Path, file: &File) -> io::Result<()> {
                              let write = |output: &mut std::fs::File| {
 +                                // On WASI, io::copy writes 8 KiB at a time, and every write is a
@@ -390,7 +408,7 @@ index 7a3db3d7..2b11cb96 100644
                              if file.meta.atomic_write
                                  || file.meta.permissions == crate::Permissions::Executable
                              {
-@@ -1461,6 +1485,10 @@ impl FileSystem for DiskFileSystem {
+@@ -1461,6 +1491,10 @@ impl FileSystem for DiskFileSystem {
                                      path.parent().ok_or(ErrorKind::InvalidInput)?,
                                  )?;
                                  write(temporary.as_file_mut())?;
