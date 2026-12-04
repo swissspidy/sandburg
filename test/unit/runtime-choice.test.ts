@@ -32,6 +32,14 @@ test('a Next.js app with a Go handler is unsupported, before anything is install
   };
   assert.match(reason(next({ 'app/api/hello/route.go': 'package main' }))!, /^app\/api\/hello\/route\.go: Next\.js handlers written in Go/);
   assert.match(reason(next({ 'src/app/route.go': 'package main' }))!, /^src\/app\/route\.go:/);
+  // An app that lists Go's WebAssembly build runs its Go handlers with it (TURBOPACK_GO).
+  const withGo = (dev: Record<string, string>) =>
+    ({ name: 'web', path: '/x', files: { 'package.json': JSON.stringify({ dependencies: { next: '16.5.0' }, devDependencies: dev }), 'app/api/go/route.go': 'package route' }, packageJson: { dependencies: { next: '16.5.0' }, devDependencies: dev }, framework: 'next' }) as unknown as Project;
+  assert.equal(reason(withGo({ '@swissspidy/go-wasi': '1.24.7-sandburg.1' })), null);
+  assert.match(reason(withGo({ 'go-wasi': '1.0.0' }))!, /^app\/api\/go\/route\.go:/);
+  // ...through Turbopack: with next dev --webpack, go-wasi has no way in.
+  const webpackGo = { name: 'web', path: '/x', files: { 'package.json': JSON.stringify({ scripts: { dev: 'next dev --webpack' }, dependencies: { next: '16.5.0' }, devDependencies: { '@swissspidy/go-wasi': '1.24.7-sandburg.1' } }), 'app/api/go/route.go': 'package route' }, packageJson: {}, framework: 'next' } as unknown as Project;
+  assert.match(reason(webpackGo)!, /^app\/api\/go\/route\.go: .*--webpack/);
   // proxy.go only with experimental.goRoutes: without it, Next.js does not look for one.
   const goRoutes = { 'next.config.ts': 'export default { experimental: { goRoutes: true } };' };
   assert.match(reason(next({ ...goRoutes, 'proxy.go': 'package main' }))!, /^proxy\.go:/);

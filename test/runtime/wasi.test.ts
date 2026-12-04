@@ -42,7 +42,9 @@ test('child_process runs a WebAssembly program: its arguments, environment, file
           result.cat = await run('./tool', ['cat'], { cwd: '/app' }, 'piped in\\n');
           const sync = cp.spawnSync('/app/program.wasm', ['cat'], { input: 'sync in\\n', encoding: 'utf8', timeout: 20000 });
           result.sync = { code: sync.status, stdout: sync.stdout };
-          const server = cp.spawn('/app/program.wasm', ['serve'], { env: { ...process.env, SANDBURG_WASI_LISTEN: '1' } });
+          // It imports sock_accept: it gets a listening socket without asking (SANDBURG_WASI_LISTEN), as
+          // a Go route that Next.js starts does.
+          const server = cp.spawn('/app/program.wasm', ['serve']);
           const port = await new Promise((resolve) => server.stdout.on('data', (d) => {
             const m = /serving on (\\d+)/.exec(String(d));
             if (m) resolve(Number(m[1]));
@@ -80,4 +82,47 @@ test('child_process runs a WebAssembly program: its arguments, environment, file
   assert.deepEqual(result.get, { status: 200, from: 'wasi', held: 'wasm', text: 'GET /hello?x=1 HTTP/1.1 ' });
   assert.deepEqual(result.post, { status: 200, from: 'wasi', held: 'wasm', text: 'POST /echo HTTP/1.1 a body' });
   assert.equal(result.killed, 'SIGTERM');
+});
+
+test("stdin is non-blocking to a program that reads its flags (Go), and node:wasi's stdout and stderr can be a file", async () => {
+  const out = await h.run(
+    {
+      'wasm.js': `module.exports = ${JSON.stringify(program)};`,
+      'main.js': `
+        const fs = require('fs');
+        const cp = require('child_process');
+        const { WASI } = require('wasi');
+        fs.writeFileSync('/app/program.wasm', Buffer.from(require('./wasm.js'), 'base64'));
+        (async () => {
+          const result = {};
+          // Go polls a non-blocking stdin and runs its other goroutines meanwhile.
+          result.flags = await new Promise((resolve) => {
+            const child = cp.spawn('/app/program.wasm', ['flags']);
+            let stdout = '';
+            // Input only once the program has seen an empty stdin, however long its start takes.
+            child.stdout.on('data', (d) => {
+              stdout += d;
+              if (stdout.includes('would block') && child.stdin.writable) child.stdin.end('late\\n');
+            });
+            child.on('exit', (code) => resolve({ code, stdout }));
+          });
+          // As in Node, the program's output goes to the descriptor given.
+          const fd = fs.openSync('/app/out.txt', 'w');
+          const wasi = new WASI({ version: 'preview1', args: ['program', 'args', '0'], env: { GREETING: 'to a file' }, preopens: { '/': '/' }, returnOnExit: true, stdout: fd, stderr: fd });
+          const instance = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('/app/program.wasm')), wasi.getImportObject());
+          result.code = wasi.start(instance);
+          fs.closeSync(fd);
+          result.file = fs.readFileSync('/app/out.txt', 'utf8');
+          console.log(JSON.stringify(result));
+        })();
+      `,
+    },
+    '/app/main.js',
+  );
+  const result = JSON.parse(out.stdout.trim().split('\n').at(-1)!);
+  assert.equal(result.flags.code, 0);
+  assert.match(result.flags.stdout, /^stdin non-blocking true\n(would block\n)+read "late\\n"\n$/);
+  assert.equal(result.code, 0);
+  assert.match(result.file, /greeting to a file\n/);
+  assert.match(result.file, /to stderr\n/);
 });
