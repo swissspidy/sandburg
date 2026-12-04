@@ -138,7 +138,7 @@ What the spike found:
 | Piece | Result |
 |---|---|
 | The route as a `wasip1` program | A `net/http` server serves through `net.FileListener(os.NewFile(3, …))`, a listening socket the host hands it. The host implements `sock_accept`, `fd_read`/`fd_write` on connections (non-blocking, `EAGAIN`), `poll_oneoff` on them, `sock_shutdown` and `fd_fdstat_get` (a stream socket): about 150 lines in [`harness.mjs`](go-routes/harness.mjs), the program in a worker and its socket calls synchronous requests to the thread that owns the server. In Sandburg, as a project whose `start` is `node harness.mjs server.wasm.gz 3000`, it passes a page check in 1.4 s, with no change to the runtime: the runtime's `node:wasi`, `worker_threads` and `Atomics.wait` are enough. Its HTTP is message-level (an `http.request` to a local port is handed to the `http.Server`, and `net` servers get no requests from the page), so the harness serves with `http.createServer` and passes each request to Go as a connection carrying HTTP/1.1 bytes, with `Connection: close`. `wasip1` has no `net.Listen` and no port in `Addr()`: the template would take its listener from fd 3 and its port from the environment, a patch to `go_route_main.go`. |
-| `go env`, `go mod edit`, `go list` | `cmd/go` built for `wasip1` answers all three. It needs one change: its file locks fail with `ErrUnsupported`, so [`filelock_other.go`](go-routes/filelock_other.go) makes them no-ops (one writer in a sandbox). `-overlay` does not reach that file; a copy of `GOROOT` with it replaced does. `go list -deps` takes 0.5 s for 168 packages, and does not need the compiler as long as the fields asked for leave out staleness, as Turbopack's do. |
+| `go env`, `go mod edit`, `go list` | `cmd/go` built for `wasip1` answers all three. It needs one change: its file locks fail with `ErrUnsupported`, so [`cmd-go/filelock_other.go`](go-routes/cmd-go/filelock_other.go) makes them no-ops (one writer in a sandbox). `-overlay` does not reach that file; a copy of `GOROOT` with it replaced does. `go list -deps` takes 0.5 s for 168 packages, and does not need the compiler as long as the fields asked for leave out staleness, as Turbopack's do. |
 | `go build` | Needs `os/exec`, which `wasip1` lacks. The runtime would answer it itself: `go list -deps`, then `compile` for each package that is not in the standard library, then `link`, against standard-library archives built for `wasip1` ahead of time. `compile` for the route: 0.3–0.4 s; `link`: 0.8–0.9 s; the linked program serves. |
 | Size | `go` 26 MB, `compile` 40 MB, `link` 11 MB; the archives `net/http` needs, 59 MB. Gzipped: about 25 MB in all, apart from `go` and the standard library sources `go list` reads. |
 
@@ -162,7 +162,7 @@ has its own WASI.
      `http://127.0.0.1:8787/`.
    - The tools: build `cmd/compile` and `cmd/link`; for `cmd/go`, first copy `GOROOT`
      (`cp -al /usr/local/go goroot`), replace `src/cmd/go/internal/lockedfile/internal/filelock/filelock_other.go`
-     with this directory's, and build with `GOROOT=goroot goroot/bin/go`.
+     with `cmd-go/filelock_other.go`, and build with `GOROOT=goroot goroot/bin/go`.
    - A build without `go build`: `go list -export -deps -f '{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}' .`
      (with the host's `go`, `GOOS=wasip1 GOARCH=wasm`) gives an importcfg of standard-library archives;
      drop the line for the main package, then `node runwasi.mjs compile.wasm -o main.a -p main -importcfg importcfg -pack main.go`,

@@ -1,3 +1,6 @@
+// A replacement for cmd/go/internal/lockedfile/internal/filelock/filelock_other.go in a copy of GOROOT,
+// for building cmd/go for wasip1 (see ../../README.md#reproduce). Not part of the route in ../.
+
 //go:build !unix && !windows
 
 package filelock
