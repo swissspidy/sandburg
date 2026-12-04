@@ -21,6 +21,11 @@ export interface NodeProcessOptions {
   preload?: string | null;
   /** The URL of a bundle of project files to start with. */
   filesBundle?: string | null;
+  /**
+   * Installed files the preload bundle only names (over its bound: WebAssembly binaries), which the
+   * page downloads as it starts the runtime, and compiles if they are WebAssembly (see sideFileUrl).
+   */
+  sideFiles?: string[];
   /** What the host compiled for earlier runs of the project (see compile-cache.ts). */
   compileCache?: { key: string; bundle: string | null } | null;
   /** Project directories whose CommonJS files the runtime has compiled as they are written (node-runtime/compile-ahead.ts). */
@@ -68,7 +73,7 @@ const PREFETCH_MAX = 1 << 30;
  * failed) and length, then the bytes; the memory grows to the bundle's size (its maximum reserves
  * address space only). Null where there is no shared memory.
  */
-function prefetchBundle(url: string | null | undefined): SharedArrayBuffer | null {
+function prefetchBundle(url: string | null | undefined, done?: (bytes: Uint8Array) => void): SharedArrayBuffer | null {
   if (!url || !globalThis.crossOriginIsolated) return null;
   let sab: SharedArrayBuffer;
   try {
@@ -100,8 +105,14 @@ function prefetchBundle(url: string | null | undefined): SharedArrayBuffer | nul
     }
     settle(1, length);
     traceTransfer({ hop: 'host→page prefetch', what: url, bytes: length, encoding: 'shared', ms: performance.now() - t0 });
+    done?.(new Uint8Array(sab, 8, length));
   })().catch(() => settle(2));
   return sab;
+}
+
+/** Where an installed file is downloaded on the side (by the page, or the runtime's helper: downloadOnSide in host-files.ts). */
+function sideFileUrl(base: string, installKey: string, rel: string): string {
+  return `${base}/nm/${installKey}/f/${rel}?side=1`;
 }
 
 /** How long a server on a port the system picked waits before it may be taken for the app (see 'listening'). */
@@ -225,6 +236,22 @@ export class NodeProcess {
       const sab = prefetchBundle(url);
       if (url && sab) prefetched[url] = sab;
     }
+    // The bundle's large files, from the start (the runtime would ask for them only once it has read
+    // the bundle, ~0.4 s later): Turbopack's 146 MB WebAssembly binary, which the page also compiles
+    // off its thread, for the program's synchronous compile to take (compiledOnSide in host-files.ts).
+    const sideCompiled = opts.installKey && opts.sideFiles?.length ? new MessageChannel() : null;
+    for (const rel of opts.installKey ? (opts.sideFiles ?? []) : []) {
+      const url = sideFileUrl(base, opts.installKey!, rel);
+      const sab = prefetchBundle(url, (bytes) => {
+        if (!rel.endsWith('.wasm')) return;
+        // A copy: WebAssembly does not compile from shared memory.
+        void WebAssembly.compile(bytes.slice()).then(
+          (module) => sideCompiled!.port1.postMessage({ size: bytes.length, module }),
+          () => sideCompiled!.port1.postMessage({ size: bytes.length, module: null }),
+        );
+      });
+      if (sab) prefetched[url] = sab;
+    }
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.onMessage(e.data, opts);
     this.worker.onerror = (e) => this.fail(new AdapterError('INTERNAL', `runtime worker error: ${e.message}`));
     // A WebAssembly thread of the app's process that crashed while its parent was blocked (it
@@ -232,8 +259,8 @@ export class NodeProcess {
     this.crashes.onmessage = (e: MessageEvent<{ message: string; stack?: string }>) =>
       this.fail(new AdapterError('INTERNAL', [e.data.message, ...(e.data.stack ?? '').split('\n').slice(1)].join('\n').trim()));
     this.send(
-      { type: 'init', cwd: '/app', env: opts.env, files: opts.files, installKey: opts.installKey, preload: opts.preload ?? null, filesBundle: opts.filesBundle ?? null, prefetched, compileCache: opts.compileCache ?? null, ...(opts.compileAhead?.length ? { compileAhead: opts.compileAhead } : {}), nodeModules: opts.nodeModules, pack: opts.pack ?? null, compilePort: opts.compilePort ?? null, base, tsRunner: opts.tsRunner, execArgv: opts.execArgv, ...(tracing() ? { trace: true } : {}) },
-      opts.compilePort ? [opts.compilePort] : [],
+      { type: 'init', cwd: '/app', env: opts.env, files: opts.files, installKey: opts.installKey, preload: opts.preload ?? null, filesBundle: opts.filesBundle ?? null, prefetched, ...(sideCompiled ? { sideCompiled: sideCompiled.port2 } : {}), compileCache: opts.compileCache ?? null, ...(opts.compileAhead?.length ? { compileAhead: opts.compileAhead } : {}), nodeModules: opts.nodeModules, pack: opts.pack ?? null, compilePort: opts.compilePort ?? null, base, tsRunner: opts.tsRunner, execArgv: opts.execArgv, ...(tracing() ? { trace: true } : {}) },
+      [...(opts.compilePort ? [opts.compilePort] : []), ...(sideCompiled ? [sideCompiled.port2] : [])],
     );
   }
 

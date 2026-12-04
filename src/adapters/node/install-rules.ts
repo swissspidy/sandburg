@@ -520,6 +520,16 @@ export const SOURCE_PATCHES: { file: RegExp; from: string | RegExp; to: string }
     to: '$1agentUpgrade: false, // sandburg: see SOURCE_PATCHES',
   },
   {
+    // Next.js loads its bindings (Turbopack's WebAssembly build, or SWC's) synchronously, which compiles
+    // the binary on the runtime's thread (Turbopack's 146 MB: ~0.7 s). The runtime's file helper
+    // compiles it as it downloads it: loadBindings, which is async, waits for that first (see
+    // compileOnSide in node-runtime/host-files.ts), and the loader's `new WebAssembly.Module` gets
+    // the helper's module. Outside the runtime there is nothing to wait for.
+    file: /(^|\/)node_modules\/next\/dist\/(esm\/)?build\/swc\/index\.js$/,
+    from: /(\n(\s*)pendingBindings = new Promise\(async \(resolve, reject\)=>\{\n)/,
+    to: "$1$2    await globalThis[Symbol.for('sandburg.wasmCompiled')]?.(); // sandburg: see SOURCE_PATCHES\n",
+  },
+  {
     // Next.js 16 runs Turbopack unless told otherwise, and Turbopack's WebAssembly build is opt-in
     // (framework.ts): with SWC's WebAssembly build (NEXT_TEST_WASM), no bundler flag means webpack.
     // `--turbopack` stays.

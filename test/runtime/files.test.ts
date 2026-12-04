@@ -241,6 +241,36 @@ test('installed files: a file downloaded on the side is downloaded once when the
   assert.ok(reported(h));
 });
 
+test('installed files: a WebAssembly binary downloaded on the side is compiled there, and new WebAssembly.Module of its bytes is that module', async () => {
+  // A valid module with a custom section for padding (bytes under 0x80: the harness serves text).
+  const wasm = (pad: string) => '\0asm\x01\0\0\0' + '\0' + String.fromCharCode(100) + '\x01x' + pad.repeat(98);
+  const big = {
+    files: { ...install.files, 'node_modules/big/big.wasm': wasm('p'), 'node_modules/big/other.wasm': wasm('q') },
+    bundled: [...install.bundled, 'node_modules/big/other.wasm'],
+    side: ['node_modules/big/big.wasm'],
+  };
+  const main = {
+    'main.js': `const fs = require('fs');
+// The program reads the bundle first (Next.js has loaded hundreds of files by then), which names the binary.
+const bundled = require('bundled');
+(async () => {
+  // What Next.js waits for before it loads its bindings (SOURCE_PATCHES).
+  await globalThis[Symbol.for('sandburg.wasmCompiled')]();
+  const bytes = fs.readFileSync('/app/node_modules/big/big.wasm');
+  const a = new WebAssembly.Module(bytes);
+  const b = new WebAssembly.Module(new Uint8Array(bytes));
+  // The same length, other bytes: compiled here.
+  const c = new WebAssembly.Module(fs.readFileSync('/app/node_modules/big/other.wasm'));
+  let called = 'no error';
+  try { WebAssembly.Module(bytes); } catch (e) { called = e.constructor.name; }
+  console.log(a === b, a !== c, a instanceof WebAssembly.Module, WebAssembly.Module.customSections(a, 'x').length, called, bundled);
+})();`,
+  };
+  const out = await h.runInstalled(main, big, '/app/main.js', { prefetch: true, prepare: 300 });
+  assert.equal(out.fatal, null);
+  assert.equal(out.stdout, 'true true true 1 TypeError from the bundle\n');
+});
+
 for (const delay of [300, 1000]) {
   test(`installed files: a file downloaded on the side is downloaded once when the file helper starts ${delay} ms late`, async () => {
     // As on a loaded machine: the helper, prepared before init, spins before it handles a message, so
