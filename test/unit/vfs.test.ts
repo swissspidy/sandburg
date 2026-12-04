@@ -66,6 +66,13 @@ test("a large installed file's bytes fetched for one read alone are that reader'
   // Bytes the source holds too (a shared bundle's), and small files (kept for the run), are never the reader's.
   assert.equal(vfs.readOwn('/app/node_modules/b/kept.wasm').own, false);
   assert.equal(vfs.readOwn('/app/node_modules/b/small.js').own, false);
+
+  // A tracked file keeps its bytes here, so writing them back is still no change.
+  vfs.track(['/app/node_modules/b']);
+  const tracked = vfs.readOwn('/app/node_modules/b/b.wasm');
+  assert.equal(tracked.own, false);
+  vfs.write('/app/node_modules/b/b.wasm', tracked.data.slice());
+  assert.equal(vfs.trackedChanged(), false);
 });
 
 test('a large installed file written over with the bytes it had is no change to a tracked directory', () => {

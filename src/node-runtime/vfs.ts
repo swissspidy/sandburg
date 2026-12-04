@@ -217,7 +217,8 @@ export class Vfs {
     if (kept) return { data: kept, own: false };
     const data = this.fetchRemote(path);
     if (data.length >= KEEP_REMOTE_BELOW) {
-      if (take && this.handedOver(data)) return { data, own: true };
+      // Not a tracked file: a write of the same bytes back is no change only against bytes held here.
+      if (take && !this.isTracked(path) && this.handedOver(data)) return { data, own: true };
       f.weak = new WeakRef(data);
     } else f.data = data;
     return { data, own: false };

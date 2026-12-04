@@ -232,9 +232,10 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   const ownBuffer = ({ data, own }: { data: Uint8Array; own: boolean }): Buffer => (own ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data));
   function readFileSync(p: PathLike | number, o?: EncOpt): string | Buffer {
     // Standard input: what is left of it, then it is at its end.
-    const buf = p === 0 ? Buffer.from(stdinLeft()) : typeof p === 'number' ? readRest(p) : ownBuffer(vfs.readOwn(abs(p)));
-    if (p === 0) stdinRead += buf.length;
     const e = enc(o);
+    // Decoded, the bytes are not the reader's: only a Buffer needs them as its own.
+    const buf = p === 0 ? Buffer.from(stdinLeft()) : typeof p === 'number' ? readRest(p) : e ? Buffer.from(vfs.read(abs(p))) : ownBuffer(vfs.readOwn(abs(p)));
+    if (p === 0) stdinRead += buf.length;
     return e ? buf.toString(e) : buf;
   }
   function writeFileSync(p: PathLike | number, data: unknown, o?: EncOpt): void {
