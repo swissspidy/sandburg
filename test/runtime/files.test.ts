@@ -269,9 +269,11 @@ const bundled = require('bundled');
   const changed = new Uint8Array(bytes);
   changed[changed.length - 50] = 'z'.charCodeAt(0);
   const e = new WebAssembly.Module(changed);
+  // Compile options (builtins, importedStringConstants) go to the native constructor: not the side's module.
+  const withOptions = new WebAssembly.Module(bytes, { builtins: [] });
   let called = 'no error';
   try { WebAssembly.Module(bytes); } catch (e) { called = e.constructor.name; }
-  console.log(a === b, a !== c, a !== d && sections(d) === 'r' && d === new WebAssembly.Module(same), a !== e, a instanceof WebAssembly.Module, WebAssembly.Module.customSections(a, 'x').length, called, bundled);
+  console.log(a === b && a !== withOptions && withOptions instanceof WebAssembly.Module, a !== c, a !== d && sections(d) === 'r' && d === new WebAssembly.Module(same), a !== e, a instanceof WebAssembly.Module, WebAssembly.Module.customSections(a, 'x').length, called, bundled);
 })();`,
   };
   const out = await h.runInstalled(main, big, '/app/main.js', { prefetch: true, prepare: 300 });
