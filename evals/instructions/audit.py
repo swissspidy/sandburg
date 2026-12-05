@@ -9,7 +9,7 @@ GROUPS = [('AGENTS.md', r'^AGENTS\.md$'), ('CONTRIBUTING.md', r'^CONTRIBUTING\.m
 def group(p):
     for g, rx in GROUPS:
         if re.search(rx, p): return g
-WORK_PREFIX = re.compile(r'^/\S*?/runs/[a-z]+-[ABC]-\d+/work/')
+WORK_PREFIX = re.compile(r'^/.*?/runs/[a-z]+-[ABC]-\d+/work/')   # EVAL_WORK may hold spaces
 def rel(p):
     """A path relative to the replicate's tree. The runs' absolute paths differ by machine (EVAL_WORK), so any
     .../runs/<id>/work/ prefix is stripped, which lets the committed transcripts be audited anywhere."""

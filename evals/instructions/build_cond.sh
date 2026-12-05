@@ -3,7 +3,10 @@
 set -e
 S=$(cd "$(dirname "$0")" && pwd); WORK=${EVAL_WORK:-/tmp/sandburg-eval}; REPO=$(cd "$S/../.." && pwd); task=$1; c=$2
 cd "$WORK/repo"; export PATH=/opt/node24/bin:$PATH
-git checkout -q -B $task-$c task-$task
+# Built on a work branch; <task>-<cond> is removed now and named only once the build succeeds, so a refused
+# or failed build leaves no branch for run_one.sh to snapshot under that condition's name.
+git checkout -q -B build-$task-$c task-$task
+git branch -q -D $task-$c 2>/dev/null || true
 cp "$S/text/AGENTS.$c.md" AGENTS.md
 if [ $c != A ]; then git rm -q CONTRIBUTING.md docs/testing.md docs/development.md; fi
 if [ $c = C ]; then
@@ -32,4 +35,5 @@ for line in sys.stdin:
 done
 node scripts/doc-links.ts >/dev/null || { echo "build_cond.sh: links still broken in $task-$c" >&2; exit 1; }
 git add -A; git commit -qm "condition $c"
+git branch -q -M $task-$c
 echo "$task-$c $(git rev-parse --short HEAD)"

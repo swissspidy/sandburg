@@ -49,6 +49,7 @@ class Audit(unittest.TestCase):
     def test_rel_strips_any_runs_work_prefix(self):
         self.assertEqual(audit.rel('/tmp/x/eval/runs/go-A-1/work/docs/testing.md'), 'docs/testing.md')
         self.assertEqual(audit.rel('/elsewhere/runs/terminal-C-3/work/AGENTS.md'), 'AGENTS.md')
+        self.assertEqual(audit.rel('/tmp/eval work/runs/go-A-1/work/docs/testing.md'), 'docs/testing.md')   # EVAL_WORK with a space
         self.assertEqual(audit.rel('./.changeset/x.md'), '.changeset/x.md')
         self.assertEqual(audit.rel('"README.md"'), 'README.md')
         self.assertEqual(audit.rel('/home/user/sandburg/AGENTS.md'), '/home/user/sandburg/AGENTS.md')  # outside a run stays visible
@@ -220,14 +221,18 @@ class Shell(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node') and shutil.which('git'), 'needs node and git')
     def test_build_cond_stops_when_links_stay_broken(self):
-        """doc-links.ts failing in a way the unlink loop cannot fix (here: no package.json) stops it, no commit."""
+        """doc-links.ts failing in a way the unlink loop cannot fix (here: no package.json) stops it, and leaves no
+        go-B branch (an earlier one is removed too) for run_one.sh to snapshot as condition B."""
         with tempfile.TemporaryDirectory() as w:
             repo, env = self.cond_repo(w, package_json=False)
+            subprocess.run(['git', 'branch', 'go-B'], cwd=repo, check=True)
             r = subprocess.run(['bash', f'{S}/build_cond.sh', 'go', 'B'], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 1)
             self.assertIn('links still broken in go-B', r.stderr)
-            log = subprocess.run(['git', 'log', '--format=%s', 'go-B'], cwd=repo, capture_output=True, text=True).stdout
-            self.assertEqual(log.split('\n')[0], 'base')
+            self.assertNotEqual(subprocess.run(['git', 'rev-parse', '--verify', '-q', 'go-B'], cwd=repo).returncode, 0)
+            r = subprocess.run(['bash', f'{S}/run_one.sh', 'go', 'B', '1'], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn('no snapshot go-B', r.stderr)
 
 if __name__ == '__main__':
     unittest.main()
