@@ -73,7 +73,12 @@ def md_operands(cmd):
         for w in stage[1:]:
             if skip: skip = False; continue
             if isinstance(w, tuple): skip = True; continue   # > file, >> file, < file, 2>&1: its target is not an operand
-            (flags if w.startswith('-') else ops).append(w)
+            if w.startswith('-'):
+                flags.append(w)
+                # -e PATTERN (also clustered, -rie PATTERN): the next word is a pattern or script, not a file.
+                # -f FILE stays: grep/sed/awk read that file.
+                skip = bool(re.fullmatch(r'-[a-zA-Z]*e|--regexp|--expression', w))
+            else: ops.append(w)
         if os.path.basename(stage[0]) in SCRIPTED and ops and not any(re.match(r'-[a-zA-Z]*[ef]|--(regexp|file|expression)\b', w) for w in flags): ops = ops[1:]
         out.extend(w for w in ops if re.search(r'\.md\b', w))
     for t in shell_words(cmd) + [SEP]:
@@ -85,6 +90,10 @@ assert md_operands('grep -rn -i "runtime-unsupported\\|unsupported" README.md do
 assert md_operands('sed -n 1,20p docs/adr/README.md && ls') == ['docs/adr/README.md']
 assert md_operands('grep -n "CONTRIBUTING.md" src/index.ts') == []
 assert md_operands('grep -e x -e y AGENTS.md') == ['AGENTS.md']
+assert md_operands('grep -e CONTRIBUTING.md src/index.ts') == []
+assert md_operands('grep -rie CONTRIBUTING.md docs/guide/a.md') == ['docs/guide/a.md']
+assert md_operands('sed -e s/x/y/ -e s/README.md/z/ AGENTS.md') == ['AGENTS.md']
+assert md_operands('grep -f patterns.md src') == ['patterns.md']
 assert md_operands('cat > docs/testing.md') == []
 assert md_operands('grep -eTODO AGENTS.md') == ['AGENTS.md']
 assert md_operands('grep -rie TODO AGENTS.md') == ['AGENTS.md']
