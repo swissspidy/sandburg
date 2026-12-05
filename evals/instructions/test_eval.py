@@ -77,6 +77,14 @@ class Audit(unittest.TestCase):
 
 
 class Grade(unittest.TestCase):
+    def test_env_path_has_no_empty_entry(self):
+        import importlib
+        for path in (None, '', '/usr/bin'):
+            env = {k: v for k, v in os.environ.items() if k != 'PATH'} | ({} if path is None else {'PATH': path})
+            with self.subTest(path=path), mock.patch.dict(os.environ, env, clear=True):
+                self.assertNotIn('', importlib.reload(grade).ENV['PATH'].split(':'))
+        importlib.reload(grade)
+
     def test_points(self):
         p = grade.points('go', 'ℹ tests 27\nℹ pass 20\nℹ fail 7', 0, 0, 1, 'ℹ fail 2', 'diff --git a/src/x.ts b/src/x.ts\n+x\n')
         self.assertEqual((p['P'], p['probe_pass'], p['K'], p['unit_fail'], p['files'], p['diff_lines']), (2.31, 20, 1, 2, ['src/x.ts'], 2))
@@ -186,10 +194,11 @@ class Shell(unittest.TestCase):
 
     def test_run_one_stops_without_a_snapshot(self):
         with tempfile.TemporaryDirectory() as w:
+            os.makedirs(f'{w}/runs/go-A-1'); write(f'{w}/runs/go-A-1/transcript.jsonl', 'earlier run\n')
             r = subprocess.run(['bash', f'{S}/run_one.sh', 'go', 'A', '1'], env={**os.environ, 'EVAL_WORK': w}, capture_output=True, text=True)
             self.assertEqual(r.returncode, 1)
             self.assertIn('no snapshot go-A', r.stderr)
-            self.assertFalse(os.path.exists(f'{w}/runs/go-A-1/transcript.jsonl'))   # the subject never started
+            self.assertEqual(read(f'{w}/runs/go-A-1/transcript.jsonl'), 'earlier run\n')   # checked before the old run is deleted
 
     def cond_repo(self, w, package_json=True):
         """A small task-go tree for build_cond.sh, with the real doc-links checker and the commands AGENTS.C.md names."""
@@ -233,6 +242,10 @@ class Shell(unittest.TestCase):
             r = subprocess.run(['bash', f'{S}/run_one.sh', 'go', 'B', '1'], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 1)
             self.assertIn('no snapshot go-B', r.stderr)
+            # Once the checker works, a retry builds, though the refused build left its deletions staged.
+            write(f'{repo}/package.json', json.dumps({'scripts': dict.fromkeys(['changeset', 'lint', 'test:runtime', 'typecheck'], 'true')}))
+            r = subprocess.run(['bash', f'{S}/build_cond.sh', 'go', 'B'], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
 
 if __name__ == '__main__':
     unittest.main()

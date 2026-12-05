@@ -5,7 +5,8 @@ S=$(cd "$(dirname "$0")" && pwd); WORK=${EVAL_WORK:-/tmp/sandburg-eval}; REPO=$(
 cd "$WORK/repo"; export PATH=/opt/node24/bin:$PATH
 # Built on a work branch; <task>-<cond> is removed now and named only once the build succeeds, so a refused
 # or failed build leaves no branch for run_one.sh to snapshot under that condition's name.
-git checkout -q -B build-$task-$c task-$task
+# -f: a refused earlier build may have left staged deletions behind.
+git checkout -q -f -B build-$task-$c task-$task
 git branch -q -D $task-$c 2>/dev/null || true
 cp "$S/text/AGENTS.$c.md" AGENTS.md
 if [ $c != A ]; then git rm -q CONTRIBUTING.md docs/testing.md docs/development.md; fi

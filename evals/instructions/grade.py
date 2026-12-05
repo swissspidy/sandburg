@@ -3,7 +3,8 @@ import json, os, re, subprocess, sys, shutil
 S = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get('EVAL_WORK', '/tmp/sandburg-eval')
 BASE = {'go': (14, 27, 'go-handlers'), 'terminal': (1, 15, 'terminal-safe')}
-ENV = dict(os.environ, PATH='/opt/node24/bin:' + os.environ.get('PATH', ''), SANDBURG_NO_BROWSER_SANDBOX='1')
+# No empty PATH entry: it means the current directory, here the replicate's tree.
+ENV = dict(os.environ, PATH=':'.join(p for p in ('/opt/node24/bin', os.environ.get('PATH')) if p), SANDBURG_NO_BROWSER_SANDBOX='1')
 def sh(cmd, cwd, timeout=1200):
     try:
         r = subprocess.run(cmd, cwd=cwd, shell=True, capture_output=True, text=True, env=ENV, timeout=timeout)
