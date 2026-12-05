@@ -32,6 +32,8 @@ jobs:
       - run: npm run lint
       # npm test, with each file's time in the job summary (scripts/test-times.ts).
       - run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/test-times.ts --test-reporter-destination=stdout test/unit/*.test.ts
+      # The ablation harness in evals/instructions (Python 3, stdlib only; the runner's python3).
+      - run: npm run test:evals
 
   runtime:
     name: Runtime tests (Chromium)

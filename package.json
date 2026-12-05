@@ -36,6 +36,7 @@
     "spike": "node bin/sandburg.js run fixtures/vite-react-counter --checks fixtures/vite-react-counter/checks.spec.ts",
     "test:runtime": "node --test --test-reporter=spec test/runtime/*.test.ts",
     "test:pack": "node --test --test-reporter=spec test/pack/*.test.ts",
+    "test:evals": "python3 -m unittest discover -s evals/instructions -p 'test_*.py'",
     "changeset": "changeset",
     "version-packages": "changeset version && npm install --package-lock-only --ignore-scripts"
   },

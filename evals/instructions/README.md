@@ -45,5 +45,9 @@ xargs -P 3 -L 1 ./run_one.sh < jobs.txt
 python3 audit.py && python3 grade.py go-A-1 …  && python3 judge.py go-A-1 … && python3 score.py
 ```
 
+`npm run test:evals` (CI runs it) tests the scripts: the shell-read parser, scoring, the prune rule, the
+judge's merge with the model stubbed, the shell scripts' guards, and that audit.json, scorecard.json and
+each grade's probe score rebuild from the committed runs.
+
 results/ holds every run's diff, probe log, grade and gzipped transcript, the blinded judge's scores
 and the id key.
