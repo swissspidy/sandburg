@@ -8,7 +8,8 @@ audit = {a['run']: a for a in json.load(open(f'{S}/results/audit.json'))}
 rows = []
 for g in sorted(glob.glob(f'{WORK}/runs/*/grade.json')):
     r = json.load(open(g)); j = J.get(r['run'])
-    if not j or not all(type(j.get(k)) in (int, float) and j[k] in (0, 0.5, 1) for k in ('J1', 'J2', 'J3')):  # not bool: True == 1 raise SystemExit(f"{r['run']}: no valid judgment (J1-J3 each 0, 0.5 or 1): {j}")
+    # type(): a JSON true/false is not a score, though Python counts True == 1
+    if not j or not all(type(j.get(k)) in (int, float) and j[k] in (0, 0.5, 1) for k in ('J1', 'J2', 'J3')): raise SystemExit(f"{r['run']}: no valid judgment (J1-J3 each 0, 0.5 or 1): {j}")
     r['J'] = sum(j[k] for k in ('J1', 'J2', 'J3')); r['J1'], r['J2'], r['J3'] = j.get('J1'), j.get('J2'), j.get('J3')
     r['score'] = round(r['P'] + r['K'] + r['J'], 2)
     res = [json.loads(l) for l in open(os.path.join(os.path.dirname(g), 'transcript.jsonl')) if '"type":"result"' in l]
