@@ -311,11 +311,7 @@
    "score": 9.0,
    "cost": 0.18,
    "turns": 9,
-   "opened_md": {
-    "other .md": [
-     ".changeset/*.md"
-    ]
-   }
+   "opened_md": {}
   },
   {
    "run": "terminal-A-2",
@@ -343,11 +339,7 @@
    "score": 9.0,
    "cost": 0.17,
    "turns": 9,
-   "opened_md": {
-    "other .md": [
-     ".changeset/*.md"
-    ]
-   }
+   "opened_md": {}
   },
   {
    "run": "terminal-A-3",
