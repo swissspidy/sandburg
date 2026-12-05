@@ -31,10 +31,10 @@ def md_operands(cmd):
             if set(w) <= set('<>&') and '>' in w: skip = True; continue   # > file, >> file, 2>&1
             if w == '<' or w.startswith('-'): continue
             ops.append(w)
-        if os.path.basename(stage[0]) in SCRIPTED and ops and not any(re.match(r'-(e|f)$|--(regexp|file)\b|--expression\b', w) for w in words): ops = ops[1:]
+        if os.path.basename(stage[0]) in SCRIPTED and ops and not any(re.match(r'-[a-zA-Z]*[ef]|--(regexp|file|expression)\b', w) for w in words): ops = ops[1:]
         out.extend(w for w in ops if re.search(r'\.md\b', w))
     for t in tokens + [';']:
-        if t and set(t) <= set(';&|') and t != '&':
+        if t and set(t) <= set(';&|'):
             flush(); stage = []
         else: stage.append(t)
     return out
@@ -44,6 +44,9 @@ assert md_operands('sed -n 1,20p docs/adr/README.md && ls') == ['docs/adr/README
 assert md_operands('grep -n "CONTRIBUTING.md" src/index.ts') == []
 assert md_operands('grep -e x -e y AGENTS.md') == ['AGENTS.md']
 assert md_operands('cat > docs/testing.md') == []
+assert md_operands('grep -eTODO AGENTS.md') == ['AGENTS.md']
+assert md_operands('grep -rie TODO AGENTS.md') == ['AGENTS.md']
+assert md_operands('npm test & cat CONTRIBUTING.md') == ['CONTRIBUTING.md']
 assert md_operands('cat a.md 2>&1 >> out.md | wc -l') == ['a.md']
 def audit(run):
     work = f'{WORK}/runs/{run}/work'
