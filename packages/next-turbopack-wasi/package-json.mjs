@@ -9,7 +9,7 @@ const pkg = {
   license: 'MIT',
   repository: { type: 'git', url: 'git+https://github.com/swissspidy/sandburg.git', directory: 'packages/next-turbopack-wasi' },
   main: 'index.cjs',
-  files: ['index.cjs', 'shared.cjs', 'wasi-fs.cjs', 'wasi-fs-server.mjs', 'wasi-worker.mjs', 'next-napi-bindings.wasm', 'LICENSE', 'README.md'],
+  files: ['index.cjs', 'shared.cjs', 'wasi-fs.cjs', 'wasi-fs-server.mjs', 'wasi-worker.mjs', 'host-exec.cjs', 'next-napi-bindings.wasm', 'LICENSE', 'README.md'],
   engines: { node: '>=24' },
   // The emnapi runtime the module was linked against: 2.0.0-alpha.4 links, beta.3 is the first that
   // @napi-rs/wasm-runtime 1.2 accepts as a peer, and both run it.

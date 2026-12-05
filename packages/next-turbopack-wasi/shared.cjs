@@ -35,8 +35,34 @@ function readCustomSection(module, memory) {
   };
 }
 
-/** The imports emnapi's instantiation leaves to the host: one `env` with napi's, the memory and read_custom_section. */
+/**
+ * `env.sandburg_set_executable(path, pathLength)`: WASI cannot set a file's mode, so Turbopack (the
+ * patch's turbo-tasks-fs/src/disk.rs) asks the host to make an executable it wrote executable: a Go
+ * route's, which Next.js starts. Returns 0, or an errno (EIO, 29) when it could not.
+ */
+function setExecutable(memory) {
+  const decoder = new TextDecoder();
+  return (pathPtr, pathLength) => {
+    const fs = require('node:fs');
+    const file = decoder.decode(new Uint8Array(memory.buffer, pathPtr, pathLength).slice());
+    try {
+      fs.chmodSync(file, fs.statSync(file).mode | 0o111);
+      return 0;
+    } catch {
+      return 29;
+    }
+  };
+}
+
+/** The imports emnapi's instantiation leaves to the host: one `env` with napi's, the memory, read_custom_section and sandburg_set_executable. */
 exports.overwriteImports = (module, memory) => (importObject) => {
-  importObject.env = { ...importObject.env, ...importObject.napi, ...importObject.emnapi, memory, read_custom_section: readCustomSection(module, memory) };
+  importObject.env = {
+    ...importObject.env,
+    ...importObject.napi,
+    ...importObject.emnapi,
+    memory,
+    read_custom_section: readCustomSection(module, memory),
+    sandburg_set_executable: setExecutable(memory),
+  };
   return importObject;
 };

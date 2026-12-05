@@ -563,9 +563,12 @@ export interface ProcessOptions {
   send?(message: unknown): void;
   /** What stdin reads (a synchronous child process's `input`); otherwise it is empty. */
   stdin?: Uint8Array;
+  /** Stdin is the parent's pipe: the runtime pushes what arrives (see ThreadInit's stdinPipe). */
+  stdinPipe?: boolean;
 }
 
-function stdinStream(input?: Uint8Array): Readable {
+function stdinStream(input?: Uint8Array, pipe?: boolean): Readable {
+  if (pipe) return new Readable({ read() {} });
   let left = input?.length ? Buffer.from(input) : null;
   return new Readable({
     read() {
@@ -670,7 +673,7 @@ export function createProcess(opts: ProcessOptions) {
     allowedNodeEnvironmentFlags: new Set<string>(),
     stdout: out('stdout'),
     stderr: out('stderr'),
-    stdin: Object.assign(stdinStream(opts.stdin), { isTTY: false, fd: 0, setRawMode() {} }),
+    stdin: Object.assign(stdinStream(opts.stdin, opts.stdinPipe), { isTTY: false, fd: 0, setRawMode() {} }),
     cwd: () => cwd,
     // (That the directory exists is checked where the files are: see buildBuiltins.)
     chdir: (dir: string) => {
