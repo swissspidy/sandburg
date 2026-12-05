@@ -15,6 +15,9 @@ first run (sha256 `ac4315b6…a831`).
 
 Prune rule: a larger set stays only if it beats every smaller one by ≥ 2.0. Neither does: C is kept
 (it is now the repository's AGENTS.md, byte for byte).
+The rule's two clauses ("beats every smaller set", "else the smallest not beaten") can disagree for some
+scores and it names no precedence; score.py computes both and stops if they differ. Here no two conditions
+are 2.0 apart, so both keep C.
 
 - No replicate opened CONTRIBUTING.md, docs/testing.md, docs/development.md, docs/architecture.md or an
   ADR, in any condition where they existed (audit.py, over every tool call). No leaks: no run read a

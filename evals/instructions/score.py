@@ -21,9 +21,14 @@ for t in ('go', 'terminal'):
         xs = [r['score'] for r in rows if r['run'].startswith(f'{t}-{c}-')]
         med[(t, c)] = st.median(xs) if xs else None
 cond = {c: round(st.mean([med[('go', c)], med[('terminal', c)]]), 2) for c in 'ABC'}
-# Keep a larger set only if it beats EVERY smaller set by >= 2.0; else the smallest not beaten by >= 2.0.
+# The pre-registered rule has two clauses that can disagree (C=7, B=8.5, A=9.5: no larger set beats every
+# smaller one by 2.0, yet C is beaten by A). It states no precedence, so both readings are computed and a
+# result is reported only where they agree; otherwise this stops instead of choosing one after the fact.
 order = ['C', 'B', 'A']
-keep = next(c for i, c in enumerate(order) if not any(cond[l] - cond[c] >= 2.0 for l in order[i + 1:]))
+strict = next(c for c in reversed(order) if all(cond[c] - cond[s] >= 2.0 for s in order[:order.index(c)]))  # C if none
+fallback = next(c for i, c in enumerate(order) if not any(cond[l] - cond[c] >= 2.0 for l in order[i + 1:]))
+if strict != fallback: raise SystemExit(f'prune rule ambiguous for {cond}: "beats every smaller set" keeps {strict}, "smallest not beaten" keeps {fallback}')
+keep = strict
 json.dump({'rows': rows, 'medians': {f'{t}-{c}': v for (t, c), v in med.items()}, 'condition': cond, 'keep': keep}, open(f'{S}/results/scorecard.json', 'w'), indent=1)
 print('run            P     K  J1  J2  J3  score  cost  turns  opened docs')
 for r in rows: print(f"{r['run']:<14} {r['P']:<5} {r['K']}  {r['J1']}  {r['J2']}  {r['J3']}  {r['score']:<5}  {r['cost']}  {r['turns']}  {','.join(r['opened_md'])}")
