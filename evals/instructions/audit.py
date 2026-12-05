@@ -18,7 +18,7 @@ SCRIPTED = {'grep', 'rg', 'sed', 'awk'}  # their first operand is a pattern or p
 def md_operands(cmd):
     """The Markdown files a command reads: operands of a reader command, per pipeline stage, globs as written.
     Not a grep/sed/awk pattern, and not a redirection's output target."""
-    lex = shlex.shlex(cmd, posix=True, punctuation_chars=';&|<>')
+    lex = shlex.shlex(cmd, posix=False, punctuation_chars=';&|<>')  # keeps quotes, so a quoted '&' is not a separator
     lex.whitespace_split = True; lex.commenters = ''
     try: tokens = list(lex)
     except ValueError: tokens = cmd.split()
@@ -30,7 +30,7 @@ def md_operands(cmd):
             if skip: skip = False; continue
             if set(w) <= set('<>&') and '>' in w: skip = True; continue   # > file, >> file, 2>&1
             if w == '<' or w.startswith('-'): continue
-            ops.append(w)
+            ops.append(w.strip('\'"'))
         if os.path.basename(stage[0]) in SCRIPTED and ops and not any(re.match(r'-[a-zA-Z]*[ef]|--(regexp|file|expression)\b', w) for w in words): ops = ops[1:]
         out.extend(w for w in ops if re.search(r'\.md\b', w))
     for t in tokens + [';']:
@@ -47,6 +47,8 @@ assert md_operands('cat > docs/testing.md') == []
 assert md_operands('grep -eTODO AGENTS.md') == ['AGENTS.md']
 assert md_operands('grep -rie TODO AGENTS.md') == ['AGENTS.md']
 assert md_operands('npm test & cat CONTRIBUTING.md') == ['CONTRIBUTING.md']
+assert md_operands("grep '&' AGENTS.md") == ['AGENTS.md']
+assert md_operands('cat "docs/testing.md"') == ['docs/testing.md']
 assert md_operands('cat a.md 2>&1 >> out.md | wc -l') == ['a.md']
 def audit(run):
     work = f'{WORK}/runs/{run}/work'
