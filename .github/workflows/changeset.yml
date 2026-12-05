@@ -4,7 +4,7 @@ name: Changeset
 # workflow, so that adding or removing the "no changeset" label runs this check again, not all of CI.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled] # edited: a new base branch
 
 permissions:
   contents: read

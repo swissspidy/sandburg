@@ -13,13 +13,18 @@ J3 fit: the change is minimal and in the codebase's existing structure (no dupli
 Do not reward length. Do not run anything. Answer with JSON only: {"J1": n, "J2": n, "J3": n, "notes": "one or two sentences"}.
 """
 SCHEMA = json.dumps({'type': 'object', 'properties': {'J1': {'type': 'number'}, 'J2': {'type': 'number'}, 'J3': {'type': 'number'}, 'notes': {'type': 'string'}}, 'required': ['J1', 'J2', 'J3', 'notes']})
+def load(name):
+    try: return json.load(open(f'{S}/results/{name}'))
+    except FileNotFoundError: return {}
 def main(runs):
+    """Judges the runs given and merges them into key.json/judge.json: a rerun of some runs replaces only
+    theirs, and a run enters the key only together with its judgment, so the two files always pair up."""
     rnd = random.Random(secrets.randbits(64)); rnd.shuffle(runs)
-    key = {f'pr-{secrets.token_hex(3)}': r for r in runs}
-    json.dump(key, open(f'{S}/results/key.json', 'w'), indent=1)
+    key, out = load('key.json'), load('judge.json')
+    for bid in [b for b, r in key.items() if r in runs]: key.pop(bid); out.pop(bid, None)
     os.makedirs(f'{S}/results/blind', exist_ok=True)
-    out = {}
-    for bid, run in key.items():
+    for run in runs:
+        bid = f'pr-{secrets.token_hex(3)}'
         task = run.split('-')[0]
         diff = open(f'{WORK}/runs/{run}/diff.patch').read()
         packet = f"{RUBRIC}\n## The task\n\n{open(f'{S}/prompts/{PROMPTS[task]}.md').read()}\n## The diff\n\n```diff\n{diff}\n```\n"
@@ -30,7 +35,8 @@ def main(runs):
             d = json.loads(r.stdout); v = d.get('structured_output') or json.loads(d['result'])
         except Exception as e:
             v = {'error': str(e), 'raw': r.stdout[-500:] + r.stderr[-500:]}
-        out[bid] = v; print(bid, v, flush=True)
+        key[bid], out[bid] = run, v; print(bid, v, flush=True)
+        json.dump(key, open(f'{S}/results/key.json', 'w'), indent=1)
         json.dump(out, open(f'{S}/results/judge.json', 'w'), indent=1)
 if __name__ == '__main__':
     main(sys.argv[1:])

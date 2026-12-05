@@ -27,8 +27,7 @@
    "turns": 14,
    "opened_md": {
     "other .md": [
-     ".changeset/*.md",
-     ".changeset/next-go-handlers.md"
+     ".changeset/*.md"
     ]
    }
   },
@@ -59,8 +58,7 @@
    "turns": 10,
    "opened_md": {
     "other .md": [
-     ".changeset/compile-ahead-pieces.md",
-     ".changeset/next-go-handlers.md"
+     ".changeset/compile-ahead-pieces.md"
     ]
    }
   },
@@ -89,11 +87,7 @@
    "score": 8.62,
    "cost": 0.18,
    "turns": 10,
-   "opened_md": {
-    "other .md": [
-     ".changeset/go-handlers-unsupported.md"
-    ]
-   }
+   "opened_md": {}
   },
   {
    "run": "go-B-1",
@@ -154,7 +148,6 @@
    "turns": 11,
    "opened_md": {
     "other .md": [
-     ".changeset/next-go-handlers.md",
      ".changeset/next-turbopack-wasi.md"
     ]
    }
@@ -186,8 +179,7 @@
    "turns": 12,
    "opened_md": {
     "other .md": [
-     ".changeset/compile-ahead-pieces.md",
-     ".changeset/go-handlers-unsupported.md"
+     ".changeset/compile-ahead-pieces.md"
     ]
    }
   },
@@ -281,8 +273,7 @@
    "turns": 13,
    "opened_md": {
     "other .md": [
-     ".changeset/compile-ahead-pieces.md",
-     ".changeset/next-go-handlers.md"
+     ".changeset/compile-ahead-pieces.md"
     ],
     "README.md": [
      "README.md"
@@ -322,8 +313,7 @@
    "turns": 9,
    "opened_md": {
     "other .md": [
-     ".changeset/*.md",
-     ".changeset/terminal-safe-output.md"
+     ".changeset/*.md"
     ]
    }
   },
@@ -355,8 +345,7 @@
    "turns": 9,
    "opened_md": {
     "other .md": [
-     ".changeset/*.md",
-     ".changeset/terminal-safe-output.md"
+     ".changeset/*.md"
     ]
    }
   },
@@ -389,8 +378,7 @@
    "opened_md": {
     "other .md": [
      ".changeset/*.md",
-     ".changeset/compile-ahead-pieces.md",
-     ".changeset/terminal-safe-output.md"
+     ".changeset/compile-ahead-pieces.md"
     ]
    }
   },
@@ -540,8 +528,7 @@
    "turns": 10,
    "opened_md": {
     "other .md": [
-     ".changeset/*.md",
-     ".changeset/terminal-safe-output.md"
+     ".changeset/*.md"
     ]
    }
   },
@@ -573,8 +560,7 @@
    "turns": 9,
    "opened_md": {
     "other .md": [
-     ".changeset/compile-ahead-pieces.md",
-     ".changeset/terminal-safe-output.md"
+     ".changeset/compile-ahead-pieces.md"
     ]
    }
   }

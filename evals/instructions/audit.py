@@ -14,23 +14,37 @@ def rel(p, work):
     if p.startswith(work + '/'): p = p[len(work) + 1:]
     return p.lstrip('./') if p.startswith('./') else p
 READERS = {'cat', 'head', 'tail', 'sed', 'less', 'more', 'grep', 'rg', 'wc', 'awk', 'diff', 'bat', 'nl'}
+SCRIPTED = {'grep', 'rg', 'sed', 'awk'}  # their first operand is a pattern or program, not a file, unless -e/-f gives it
 def md_operands(cmd):
-    """Every Markdown operand of a command that reads files (all of them, globs as written), per pipeline stage."""
-    lex = shlex.shlex(cmd, posix=True, punctuation_chars=';&|')
+    """The Markdown files a command reads: operands of a reader command, per pipeline stage, globs as written.
+    Not a grep/sed/awk pattern, and not a redirection's output target."""
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=';&|<>')
     lex.whitespace_split = True; lex.commenters = ''
     try: tokens = list(lex)
     except ValueError: tokens = cmd.split()
     out, stage = [], []
+    def flush():
+        if not stage or os.path.basename(stage[0]) not in READERS: return
+        words, skip, ops = stage[1:], False, []
+        for w in words:
+            if skip: skip = False; continue
+            if set(w) <= set('<>&') and '>' in w: skip = True; continue   # > file, >> file, 2>&1
+            if w == '<' or w.startswith('-'): continue
+            ops.append(w)
+        if os.path.basename(stage[0]) in SCRIPTED and ops and not any(re.match(r'-(e|f)$|--(regexp|file)\b|--expression\b', w) for w in words): ops = ops[1:]
+        out.extend(w for w in ops if re.search(r'\.md\b', w))
     for t in tokens + [';']:
-        if t and set(t) <= set(';&|'):
-            if stage and os.path.basename(stage[0]) in READERS:
-                out += [w for w in stage[1:] if not w.startswith('-') and re.search(r'\.md\b', w)]
-            stage = []
+        if t and set(t) <= set(';&|') and t != '&':
+            flush(); stage = []
         else: stage.append(t)
     return out
 assert md_operands('cat CONTRIBUTING.md docs/testing.md | head') == ['CONTRIBUTING.md', 'docs/testing.md']
 assert md_operands('grep -rn -i "runtime-unsupported\\|unsupported" README.md docs/guide/*.md') == ['README.md', 'docs/guide/*.md']
 assert md_operands('sed -n 1,20p docs/adr/README.md && ls') == ['docs/adr/README.md']
+assert md_operands('grep -n "CONTRIBUTING.md" src/index.ts') == []
+assert md_operands('grep -e x -e y AGENTS.md') == ['AGENTS.md']
+assert md_operands('cat > docs/testing.md') == []
+assert md_operands('cat a.md 2>&1 >> out.md | wc -l') == ['a.md']
 def audit(run):
     work = f'{WORK}/runs/{run}/work'
     opened, searched, history, calls = set(), set(), [], collections.Counter()
