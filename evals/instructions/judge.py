@@ -16,14 +16,14 @@ SCHEMA = json.dumps({'type': 'object', 'properties': {'J1': {'type': 'number'}, 
 def main(runs):
     rnd = random.Random(secrets.randbits(64)); rnd.shuffle(runs)
     key = {f'pr-{secrets.token_hex(3)}': r for r in runs}
-    json.dump(key, open(f'{S}/key.json', 'w'), indent=1)
-    os.makedirs(f'{S}/blind', exist_ok=True)
+    json.dump(key, open(f'{S}/results/key.json', 'w'), indent=1)
+    os.makedirs(f'{S}/results/blind', exist_ok=True)
     out = {}
     for bid, run in key.items():
         task = run.split('-')[0]
         diff = open(f'{WORK}/runs/{run}/diff.patch').read()
         packet = f"{RUBRIC}\n## The task\n\n{open(f'{S}/prompts/{PROMPTS[task]}.md').read()}\n## The diff\n\n```diff\n{diff}\n```\n"
-        open(f'{S}/blind/{bid}.md', 'w').write(packet)
+        open(f'{S}/results/blind/{bid}.md', 'w').write(packet)
         r = subprocess.run(['claude', '-p', '--model', 'opus', '--tools', '', '--strict-mcp-config', '--setting-sources', 'project', '--disable-slash-commands',
                             '--no-session-persistence', '--output-format', 'json', '--json-schema', SCHEMA], input=packet, capture_output=True, text=True, cwd='/tmp', timeout=900)
         try:
@@ -31,6 +31,6 @@ def main(runs):
         except Exception as e:
             v = {'error': str(e), 'raw': r.stdout[-500:] + r.stderr[-500:]}
         out[bid] = v; print(bid, v, flush=True)
-        json.dump(out, open(f'{S}/judge.json', 'w'), indent=1)
+        json.dump(out, open(f'{S}/results/judge.json', 'w'), indent=1)
 if __name__ == '__main__':
     main(sys.argv[1:])

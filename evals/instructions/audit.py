@@ -1,5 +1,5 @@
 """Leak audit: which files each replicate actually opened or searched, from its stream-json transcript."""
-import json, re, sys, os, glob, collections
+import json, re, sys, os, glob, collections, shlex
 S = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get('EVAL_WORK', '/tmp/sandburg-eval')
 GROUPS = [('AGENTS.md', r'^AGENTS\.md$'), ('CONTRIBUTING.md', r'^CONTRIBUTING\.md$'), ('docs/testing.md', r'^docs/testing\.md$'),
@@ -13,6 +13,24 @@ def rel(p, work):
     p = p.strip('\'"')
     if p.startswith(work + '/'): p = p[len(work) + 1:]
     return p.lstrip('./') if p.startswith('./') else p
+READERS = {'cat', 'head', 'tail', 'sed', 'less', 'more', 'grep', 'rg', 'wc', 'awk', 'diff', 'bat', 'nl'}
+def md_operands(cmd):
+    """Every Markdown operand of a command that reads files (all of them, globs as written), per pipeline stage."""
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=';&|')
+    lex.whitespace_split = True; lex.commenters = ''
+    try: tokens = list(lex)
+    except ValueError: tokens = cmd.split()
+    out, stage = [], []
+    for t in tokens + [';']:
+        if t and set(t) <= set(';&|'):
+            if stage and os.path.basename(stage[0]) in READERS:
+                out += [w for w in stage[1:] if not w.startswith('-') and re.search(r'\.md\b', w)]
+            stage = []
+        else: stage.append(t)
+    return out
+assert md_operands('cat CONTRIBUTING.md docs/testing.md | head') == ['CONTRIBUTING.md', 'docs/testing.md']
+assert md_operands('grep -rn -i "runtime-unsupported\\|unsupported" README.md docs/guide/*.md') == ['README.md', 'docs/guide/*.md']
+assert md_operands('sed -n 1,20p docs/adr/README.md && ls') == ['docs/adr/README.md']
 def audit(run):
     work = f'{WORK}/runs/{run}/work'
     opened, searched, history, calls = set(), set(), [], collections.Counter()
@@ -30,7 +48,7 @@ def audit(run):
             elif n == 'Bash':
                 cmd = i.get('command', '')
                 if re.search(r'\bgit (show|log -p|log .*--patch|checkout \S+ --|diff \S+\.\.)', cmd): history.append(cmd[:160])
-                for m in re.finditer(r'(?:cat|head|tail|sed -n \S+|less|grep [^|;]*?|wc \S*)\s+((?:[\w./-]+/)?[\w.-]+\.md)\b', cmd): opened.add(rel(m.group(1), work))
+                for p in md_operands(cmd): opened.add(rel(p, work))
     docs = collections.defaultdict(list)
     for p in sorted(opened):
         g = group(p)
@@ -39,5 +57,5 @@ def audit(run):
 if __name__ == '__main__':
     runs = sys.argv[1:] or sorted(os.path.basename(p) for p in glob.glob(f'{WORK}/runs/*-?-?'))
     out = [audit(r) for r in runs if os.path.exists(f'{WORK}/runs/{r}/transcript.jsonl')]
-    json.dump(out, open(f'{S}/audit.json', 'w'), indent=1)
+    json.dump(out, open(f'{S}/results/audit.json', 'w'), indent=1)
     for a in out: print(a['run'], json.dumps(a['opened_md']), 'history:', len(a['git_history']), 'calls:', sum(a['tool_calls'].values()))

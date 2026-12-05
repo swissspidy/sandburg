@@ -8,9 +8,20 @@ import { join } from 'node:path';
 const DIR = join(import.meta.dirname, '../../docs/adr');
 const files = readdirSync(DIR).filter((f) => /^\d{4}-.*\.md$/.test(f)).sort();
 const index = readFileSync(join(DIR, 'README.md'), 'utf8');
-const rows = new Map(
-  [...index.matchAll(/^\| \[(\d{4})\]\(([^)]+)\) \| (.*) \| (.*) \|$/gm)].map((m) => [m[1], { file: m[2], title: m[3], status: m[4] }]),
-);
+/** The index's rows, by number; a number that has two rows is an error (a Map would keep one silently). */
+function indexRows(markdown: string) {
+  const matched = [...markdown.matchAll(/^\| \[(\d{4})\]\(([^)]+)\) \| (.*) \| (.*) \|$/gm)];
+  const repeated = matched.map((m) => m[1]).filter((n, i, all) => all.indexOf(n) !== i);
+  if (repeated.length) throw new Error(`docs/adr/README.md: more than one row for ADR ${[...new Set(repeated)].join(', ')}`);
+  return new Map(matched.map((m) => [m[1], { file: m[2], title: m[3], status: m[4] }]));
+}
+const rows = indexRows(index);
+
+test('an index with two rows for one ADR is refused', () => {
+  const row = '| [0001](0001-a.md) | A | Accepted |';
+  assert.throws(() => indexRows(`${row}\n${row}\n`), /more than one row for ADR 0001/);
+  assert.equal(indexRows(`${row}\n`).size, 1);
+});
 
 test('each ADR is NNNN-short-title.md, numbered after the last, with a title, a status and a date', () => {
   files.forEach((f, i) => assert.equal(f.slice(0, 4), String(i + 1).padStart(4, '0'), `${f}: the numbers run 0001, 0002, … without gaps or repeats`));

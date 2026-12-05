@@ -100,11 +100,15 @@ tester.run('test-no-fixed-wait', rule('test-no-fixed-wait'), {
     `await new Promise((r) => setTimeout(r, 0)); await new Promise((r) => setTimeout(r, 1));`,
     // A backstop raced against the thing itself.
     `await Promise.race([close(), new Promise((r) => setTimeout(r, 2000))]);`,
+    // Not the resolver: a timer that does other work.
+    `await new Promise((r) => { setTimeout(() => r(1), 0); emitter.once('x', r); });`,
   ],
   invalid: [
     { code: `await new Promise((r) => setTimeout(r, 300));`, errors: [{ message: /A fixed wait of 300 ms/ }] },
     { code: `import { setTimeout as sleep } from 'node:timers/promises'; await sleep(50);`, errors: 1 },
     { code: `test('x', async () => { await new Promise((resolve) => setTimeout(resolve, 1_500)); });`, errors: 1 },
+    { code: `await new Promise((resolve) => { setTimeout(resolve, 50); });`, errors: 1 },
+    { code: `await new Promise(function (resolve) { setTimeout(resolve, 50); });`, errors: 1 },
   ],
 });
 
@@ -114,6 +118,7 @@ tester.run('test-no-skip', rule('test-no-skip'), {
     { code: `test.skip('x', () => {});`, errors: [{ message: /test\.skip\(\): a test is never skipped/ }] },
     { code: `it.only('x', () => {});`, errors: 1 },
     { code: `test('x', { skip: true }, () => {});`, errors: 1 },
+    { code: `test('x', { skip: 'broken' }, () => {});`, errors: 1 },
     { code: `test('x', { todo: 'later' }, () => {});`, errors: 1 },
   ],
 });

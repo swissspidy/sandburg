@@ -14,7 +14,8 @@ def grade(run):
     task = run.split('-')[0]; base, total, probe = BASE[task]
     work = f'{WORK}/runs/{run}/work'; out = f'{WORK}/runs/{run}'
     sh('git add -A', work)
-    _, diff = sh("git diff --cached HEAD -- . ':!AGENTS.md' ':!node_modules'", work)
+    _, root = sh('git rev-list --max-parents=0 HEAD', work)
+    _, diff = sh(f"git diff --cached {root.split()[0]} -- . ':!AGENTS.md' ':!node_modules'", work)
     open(f'{out}/diff.patch', 'w').write(diff)
     sh('git reset -q', work)
     tc, tco = sh('npm run -s typecheck', work); li, lio = sh('npm run -s lint', work)

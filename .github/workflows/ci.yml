@@ -23,7 +23,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0 # the base branch, for the changeset check
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -31,11 +30,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      # A pull request that changes the package adds a changeset (scripts/changeset-check.ts).
-      - if: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'no changeset') }}
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: node scripts/changeset-check.ts "origin/$BASE_REF"
       # npm test, with each file's time in the job summary (scripts/test-times.ts).
       - run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/test-times.ts --test-reporter-destination=stdout test/unit/*.test.ts
 

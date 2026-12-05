@@ -2,9 +2,9 @@
 # build_cond.sh <task> <A|B|C>: branch <task>-<cond> = task-<task> + the condition's text, and nothing else.
 set -e
 S=$(cd "$(dirname "$0")" && pwd); WORK=${EVAL_WORK:-/tmp/sandburg-eval}; REPO=$(cd "$S/../.." && pwd); task=$1; c=$2
-cd $WORK/repo; export PATH=/opt/node24/bin:$PATH
+cd "$WORK/repo"; export PATH=/opt/node24/bin:$PATH
 git checkout -q -B $task-$c task-$task
-cp $S/text/AGENTS.$c.md AGENTS.md
+cp "$S/text/AGENTS.$c.md" AGENTS.md
 if [ $c != A ]; then git rm -q CONTRIBUTING.md docs/testing.md docs/development.md; fi
 if [ $c = C ]; then
   git rm -q -r docs/adr test/unit/adr-index.test.ts

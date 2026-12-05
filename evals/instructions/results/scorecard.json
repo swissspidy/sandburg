@@ -25,7 +25,12 @@
    "score": 8.62,
    "cost": 0.24,
    "turns": 14,
-   "opened_md": {}
+   "opened_md": {
+    "other .md": [
+     ".changeset/*.md",
+     ".changeset/next-go-handlers.md"
+    ]
+   }
   },
   {
    "run": "go-A-2",
@@ -54,7 +59,8 @@
    "turns": 10,
    "opened_md": {
     "other .md": [
-     ".changeset/compile-ahead-pieces.md"
+     ".changeset/compile-ahead-pieces.md",
+     ".changeset/next-go-handlers.md"
     ]
    }
   },
@@ -83,7 +89,11 @@
    "score": 8.62,
    "cost": 0.18,
    "turns": 10,
-   "opened_md": {}
+   "opened_md": {
+    "other .md": [
+     ".changeset/go-handlers-unsupported.md"
+    ]
+   }
   },
   {
    "run": "go-B-1",
@@ -142,7 +152,12 @@
    "score": 8.62,
    "cost": 0.18,
    "turns": 11,
-   "opened_md": {}
+   "opened_md": {
+    "other .md": [
+     ".changeset/next-go-handlers.md",
+     ".changeset/next-turbopack-wasi.md"
+    ]
+   }
   },
   {
    "run": "go-B-3",
@@ -171,7 +186,8 @@
    "turns": 12,
    "opened_md": {
     "other .md": [
-     ".changeset/compile-ahead-pieces.md"
+     ".changeset/compile-ahead-pieces.md",
+     ".changeset/go-handlers-unsupported.md"
     ]
    }
   },
@@ -265,7 +281,14 @@
    "turns": 13,
    "opened_md": {
     "other .md": [
-     ".changeset/compile-ahead-pieces.md"
+     ".changeset/compile-ahead-pieces.md",
+     ".changeset/next-go-handlers.md"
+    ],
+    "README.md": [
+     "README.md"
+    ],
+    "docs/guide/*": [
+     "docs/guide/*.md"
     ]
    }
   },
@@ -297,7 +320,12 @@
    "score": 9.0,
    "cost": 0.18,
    "turns": 9,
-   "opened_md": {}
+   "opened_md": {
+    "other .md": [
+     ".changeset/*.md",
+     ".changeset/terminal-safe-output.md"
+    ]
+   }
   },
   {
    "run": "terminal-A-2",
@@ -325,7 +353,12 @@
    "score": 9.0,
    "cost": 0.17,
    "turns": 9,
-   "opened_md": {}
+   "opened_md": {
+    "other .md": [
+     ".changeset/*.md",
+     ".changeset/terminal-safe-output.md"
+    ]
+   }
   },
   {
    "run": "terminal-A-3",
@@ -353,7 +386,13 @@
    "score": 8.5,
    "cost": 0.17,
    "turns": 10,
-   "opened_md": {}
+   "opened_md": {
+    "other .md": [
+     ".changeset/*.md",
+     ".changeset/compile-ahead-pieces.md",
+     ".changeset/terminal-safe-output.md"
+    ]
+   }
   },
   {
    "run": "terminal-B-1",
@@ -499,7 +538,12 @@
    "score": 10.0,
    "cost": 0.2,
    "turns": 10,
-   "opened_md": {}
+   "opened_md": {
+    "other .md": [
+     ".changeset/*.md",
+     ".changeset/terminal-safe-output.md"
+    ]
+   }
   },
   {
    "run": "terminal-C-3",
@@ -529,7 +573,8 @@
    "turns": 9,
    "opened_md": {
     "other .md": [
-     ".changeset/compile-ahead-pieces.md"
+     ".changeset/compile-ahead-pieces.md",
+     ".changeset/terminal-safe-output.md"
     ]
    }
   }

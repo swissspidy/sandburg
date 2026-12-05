@@ -374,7 +374,10 @@ const testNoFixedWait: Rule = {
         if (callee.type !== 'Identifier' || callee.name !== 'setTimeout') return;
         const ms = numberArg(args[1]);
         if (ms === undefined || ms <= 1 || args[0]?.type !== 'Identifier') return;
-        const executor = node.parent?.type === 'ArrowFunctionExpression' ? node.parent : undefined;
+        // The executor's body is the timer (`(r) => setTimeout(r, 50)`), or its one statement (`(r) => { setTimeout(r, 50); }`).
+        const p = node.parent;
+        const single = p?.type === 'ExpressionStatement' && p.parent?.type === 'BlockStatement' && (p.parent.body as Node[]).length === 1 ? p.parent.parent : undefined;
+        const executor = p && /^(ArrowFunctionExpression|FunctionExpression)$/.test(p.type) ? p : single && /^(ArrowFunctionExpression|FunctionExpression)$/.test(single.type) ? single : undefined;
         const promise = executor?.parent;
         if (!executor || promise?.type !== 'NewExpression' || (promise.callee as Node).name !== 'Promise') return;
         if ((executor.params as Node[])[0]?.name !== args[0].name) return;
@@ -404,7 +407,9 @@ const testNoSkip: Rule = {
           for (const p of arg.properties as Node[]) {
             const key = ((p.key as Node | undefined)?.name ?? (p.key as Node | undefined)?.value) as string | undefined;
             const value = p.value as Node | undefined;
-            if (key === 'todo' || ((key === 'skip' || key === 'only') && value?.type === 'Literal' && value.value === true)) report(p, `{ ${key} }`);
+            // A literal skip is always on (a string is its reason); a condition the machine sets is allowed.
+            const on = value?.type === 'Literal' && Boolean(value.value);
+            if (key === 'todo' || ((key === 'skip' || key === 'only') && on)) report(p, `{ ${key} }`);
           }
         }
       },

@@ -19,6 +19,8 @@ Prune rule: a larger set stays only if it beats every smaller one by ≥ 2.0. Ne
 - No replicate opened CONTRIBUTING.md, docs/testing.md, docs/development.md, docs/architecture.md or an
   ADR, in any condition where they existed (audit.py, over every tool call). No leaks: no run read a
   removed doc, from the tree or git history (each run had a one-commit snapshot).
+  The only Markdown any run read was product documentation: go-C-3 grepped README.md and
+  docs/guide/*.md for the routing table it had to update.
 - Where text helped: B (no process text) wrote no changeset in 3/3 terminal-safe runs; A and C did in
   6/6. The new CI changeset check (scripts/changeset-check.ts) now catches that without text.
 - Where it hurt: nowhere measurable; A's 9× more text bought nothing over C.
