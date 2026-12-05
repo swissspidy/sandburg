@@ -22,10 +22,12 @@ are 2.0 apart, so both keep C.
 - No replicate opened CONTRIBUTING.md, docs/testing.md, docs/development.md, docs/architecture.md or an
   ADR, in any condition where they existed (audit.py, over every tool call). No leaks: no run read a
   removed doc, from the tree or git history (each run had a one-commit snapshot).
-  The only Markdown any run read was product documentation: go-C-3 grepped README.md and
-  docs/guide/*.md for the routing table it had to update.
+  The Markdown runs did read: existing changesets, as examples to copy (14 of 18 runs: A 5, B 3, C 6;
+  none of B's three terminal-safe runs), and product docs once (go-C-3 grepped README.md and
+  docs/guide/*.md for the routing table it had to update).
 - Where text helped: B (no process text) wrote no changeset in 3/3 terminal-safe runs; A and C did in
-  6/6. The new CI changeset check (scripts/changeset-check.ts) now catches that without text.
+  6/6, and none of those three B runs looked at an existing changeset. The new CI changeset check
+  (scripts/changeset-check.ts) now catches that without text.
 - Where it hurt: nowhere measurable; A's 9× more text bought nothing over C.
 - Common misses, all conditions: a `"goRoutes: true"` inside a string counted as set (8/9; the
   repository's test already covers it), the README's "Not supported" row not updated (8/9), no
