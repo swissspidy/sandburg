@@ -16,12 +16,19 @@ SCHEMA = json.dumps({'type': 'object', 'properties': {'J1': {'type': 'number'}, 
 def load(name):
     try: return json.load(open(f'{S}/results/{name}'))
     except FileNotFoundError: return {}
+def save(name, data):
+    """Replace a results file whole (write a temporary file, then rename it over), so a reader never sees half of it."""
+    tmp = f'{S}/results/.{name}.tmp'
+    with open(tmp, 'w') as f: json.dump(data, f, indent=1)
+    os.replace(tmp, f'{S}/results/{name}')
+def valid(v):
+    return isinstance(v, dict) and all(v.get(k) in (0, 0.5, 1) for k in ('J1', 'J2', 'J3'))
 def main(runs):
-    """Judges the runs given and merges them into key.json/judge.json: a rerun of some runs replaces only
-    theirs, and a run enters the key only together with its judgment, so the two files always pair up."""
+    """Judges the runs given and merges them into key.json/judge.json. A run's old judgment is replaced only by a
+    valid new one (a failed or timed-out call keeps it), and the files are written in an order that keeps every
+    key entry pointing at a judgment: the new judgment first, then the key, then unused judgments are dropped."""
     rnd = random.Random(secrets.randbits(64)); rnd.shuffle(runs)
     key, out = load('key.json'), load('judge.json')
-    for bid in [b for b, r in key.items() if r in runs]: key.pop(bid); out.pop(bid, None)
     os.makedirs(f'{S}/results/blind', exist_ok=True)
     for run in runs:
         bid = f'pr-{secrets.token_hex(3)}'
@@ -29,14 +36,17 @@ def main(runs):
         diff = open(f'{WORK}/runs/{run}/diff.patch').read()
         packet = f"{RUBRIC}\n## The task\n\n{open(f'{S}/prompts/{PROMPTS[task]}.md').read()}\n## The diff\n\n```diff\n{diff}\n```\n"
         open(f'{S}/results/blind/{bid}.md', 'w').write(packet)
-        r = subprocess.run(['claude', '-p', '--model', 'opus', '--tools', '', '--strict-mcp-config', '--setting-sources', 'project', '--disable-slash-commands',
-                            '--no-session-persistence', '--output-format', 'json', '--json-schema', SCHEMA], input=packet, capture_output=True, text=True, cwd='/tmp', timeout=900)
         try:
+            r = subprocess.run(['claude', '-p', '--model', 'opus', '--tools', '', '--strict-mcp-config', '--setting-sources', 'project', '--disable-slash-commands',
+                                '--no-session-persistence', '--output-format', 'json', '--json-schema', SCHEMA], input=packet, capture_output=True, text=True, cwd='/tmp', timeout=900)
             d = json.loads(r.stdout); v = d.get('structured_output') or json.loads(d['result'])
         except Exception as e:
-            v = {'error': str(e), 'raw': r.stdout[-500:] + r.stderr[-500:]}
-        key[bid], out[bid] = run, v; print(bid, v, flush=True)
-        json.dump(key, open(f'{S}/results/key.json', 'w'), indent=1)
-        json.dump(out, open(f'{S}/results/judge.json', 'w'), indent=1)
+            v = {'error': repr(e)}
+        print(run, bid, v, flush=True)
+        if not valid(v):
+            print(f'{run}: no valid judgment; its previous one (if any) is kept', file=sys.stderr); continue
+        out[bid] = v; save('judge.json', out)
+        key = {b: r for b, r in key.items() if r != run}; key[bid] = run; save('key.json', key)
+        out = {b: j for b, j in out.items() if b in key}; save('judge.json', out)
 if __name__ == '__main__':
     main(sys.argv[1:])

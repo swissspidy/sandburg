@@ -3,7 +3,7 @@ import json, os, statistics as st, glob
 S = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get('EVAL_WORK', '/tmp/sandburg-eval')
 key = json.load(open(f'{S}/results/key.json')); judge = json.load(open(f'{S}/results/judge.json'))
-J = {key[b]: v for b, v in judge.items()}
+J = {r: judge.get(b) for b, r in key.items()}  # the key decides; a judgment it does not name is ignored
 audit = {a['run']: a for a in json.load(open(f'{S}/results/audit.json'))}
 rows = []
 for g in sorted(glob.glob(f'{WORK}/runs/*/grade.json')):
