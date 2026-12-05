@@ -22,7 +22,7 @@ def save(name, data):
     with open(tmp, 'w') as f: json.dump(data, f, indent=1)
     os.replace(tmp, f'{S}/results/{name}')
 def valid(v):
-    return isinstance(v, dict) and all(v.get(k) in (0, 0.5, 1) for k in ('J1', 'J2', 'J3'))
+    return isinstance(v, dict) and all(type(v.get(k)) in (int, float) and v[k] in (0, 0.5, 1) for k in ('J1', 'J2', 'J3'))  # not bool: True == 1
 def main(runs):
     """Judges the runs given and merges them into key.json/judge.json. A run's old judgment is replaced only by a
     valid new one (a failed or timed-out call keeps it), and the files are written in an order that keeps every
