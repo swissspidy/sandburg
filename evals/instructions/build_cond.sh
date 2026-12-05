@@ -30,5 +30,6 @@ for line in sys.stdin:
     open(f,"w").write(s)
 '
 done
+node scripts/doc-links.ts >/dev/null || { echo "build_cond.sh: links still broken in $task-$c" >&2; exit 1; }
 git add -A; git commit -qm "condition $c"
 echo "$task-$c $(git rev-parse --short HEAD)"

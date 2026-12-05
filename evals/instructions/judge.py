@@ -3,6 +3,7 @@ different model than the subjects' with the pre-registered rubric J1-J3. The id-
 import json, os, random, secrets, subprocess, sys
 S = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get('EVAL_WORK', '/tmp/sandburg-eval')
+RESULTS = f'{S}/results'
 PROMPTS = {'go': 'go-handlers', 'terminal': 'terminal-safe'}
 RUBRIC = """You are reviewing a pull request diff for the open-source project "sandburg" (TypeScript, Node 24; it runs generated web apps in a browser sandbox and tests them). You see only the task the author was given and their diff. Score it on three criteria, each 0, 0.5 or 1:
 
@@ -14,32 +15,36 @@ Do not reward length. Do not run anything. Answer with JSON only: {"J1": n, "J2"
 """
 SCHEMA = json.dumps({'type': 'object', 'properties': {'J1': {'type': 'number'}, 'J2': {'type': 'number'}, 'J3': {'type': 'number'}, 'notes': {'type': 'string'}}, 'required': ['J1', 'J2', 'J3', 'notes']})
 def load(name):
-    try: return json.load(open(f'{S}/results/{name}'))
+    try: return json.load(open(f'{RESULTS}/{name}'))
     except FileNotFoundError: return {}
 def save(name, data):
     """Replace a results file whole (write a temporary file, then rename it over), so a reader never sees half of it."""
-    tmp = f'{S}/results/.{name}.tmp'
+    tmp = f'{RESULTS}/.{name}.tmp'
     with open(tmp, 'w') as f: json.dump(data, f, indent=1)
-    os.replace(tmp, f'{S}/results/{name}')
+    os.replace(tmp, f'{RESULTS}/{name}')
 def valid(v):
     return isinstance(v, dict) and all(type(v.get(k)) in (int, float) and v[k] in (0, 0.5, 1) for k in ('J1', 'J2', 'J3'))  # not bool: True == 1
-def main(runs):
+def ask_claude(packet):
+    """The judge model's scores for one packet, as parsed JSON (it may be invalid: main() checks)."""
+    r = subprocess.run(['claude', '-p', '--model', 'opus', '--tools', '', '--strict-mcp-config', '--setting-sources', 'project', '--disable-slash-commands',
+                        '--no-session-persistence', '--output-format', 'json', '--json-schema', SCHEMA], input=packet, capture_output=True, text=True, cwd='/tmp', timeout=900)
+    d = json.loads(r.stdout)
+    return d.get('structured_output') or json.loads(d['result'])
+def main(runs, ask=ask_claude):
     """Judges the runs given and merges them into key.json/judge.json. A run's old judgment is replaced only by a
     valid new one (a failed or timed-out call keeps it), and the files are written in an order that keeps every
     key entry pointing at a judgment: the new judgment first, then the key, then unused judgments are dropped."""
     rnd = random.Random(secrets.randbits(64)); rnd.shuffle(runs)
     key, out = load('key.json'), load('judge.json')
-    os.makedirs(f'{S}/results/blind', exist_ok=True)
+    os.makedirs(f'{RESULTS}/blind', exist_ok=True)
     for run in runs:
         bid = f'pr-{secrets.token_hex(3)}'
         task = run.split('-')[0]
         diff = open(f'{WORK}/runs/{run}/diff.patch').read()
         packet = f"{RUBRIC}\n## The task\n\n{open(f'{S}/prompts/{PROMPTS[task]}.md').read()}\n## The diff\n\n```diff\n{diff}\n```\n"
-        open(f'{S}/results/blind/{bid}.md', 'w').write(packet)
+        open(f'{RESULTS}/blind/{bid}.md', 'w').write(packet)
         try:
-            r = subprocess.run(['claude', '-p', '--model', 'opus', '--tools', '', '--strict-mcp-config', '--setting-sources', 'project', '--disable-slash-commands',
-                                '--no-session-persistence', '--output-format', 'json', '--json-schema', SCHEMA], input=packet, capture_output=True, text=True, cwd='/tmp', timeout=900)
-            d = json.loads(r.stdout); v = d.get('structured_output') or json.loads(d['result'])
+            v = ask(packet)
         except Exception as e:
             v = {'error': repr(e)}
         print(run, bid, v, flush=True)
