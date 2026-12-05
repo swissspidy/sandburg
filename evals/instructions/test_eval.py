@@ -169,6 +169,13 @@ class Score(unittest.TestCase):
         for bad in ({b: v for b, v in j.items() if b != bid}, {**j, bid: {**j[bid], 'J2': False}}):
             with self.subTest(), self.assertRaisesRegex(SystemExit, 'no valid judgment'): score.scorecard(RUNS, key, bad, load('audit.json'))
 
+    def test_run_without_a_transcript_stops(self):
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copytree(RUNS, f'{d}/runs')
+            os.remove(f'{d}/runs/go-B-2/transcript.jsonl.gz')
+            with self.assertRaisesRegex(SystemExit, 'go-B-2: no transcript'):
+                score.scorecard(f'{d}/runs', load('key.json'), load('judge.json'), load('audit.json'))
+
     def test_a_judgment_the_key_does_not_name_is_ignored(self):
         j = {**load('judge.json'), 'pr-stray': {'J1': 'x'}}
         self.assertEqual(score.scorecard(RUNS, load('key.json'), j, load('audit.json')), load('scorecard.json'))

@@ -4,10 +4,11 @@ from judge import valid
 S = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get('EVAL_WORK', '/tmp/sandburg-eval')
 def result_line(d):
-    """The last stream-json result event of a run in directory d (transcript.jsonl, or results/' gzipped copy)."""
+    """The last stream-json result event of a run in directory d (transcript.jsonl, or results/' gzipped copy);
+    None if the run ended without one. A run without a transcript stops the scorecard: it is no evidence of a run."""
     p = f'{d}/transcript.jsonl'
     f = open(p, encoding='utf-8') if os.path.exists(p) else gzip.open(p + '.gz', 'rt', encoding='utf-8') if os.path.exists(p + '.gz') else None
-    if f is None: return None
+    if f is None: raise SystemExit(f'{os.path.basename(d)}: no transcript (transcript.jsonl or transcript.jsonl.gz)')
     with f: res = [json.loads(l) for l in f if '"type":"result"' in l]
     return res[-1] if res else None
 def prune(cond):
