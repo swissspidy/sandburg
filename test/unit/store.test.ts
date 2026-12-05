@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { SnapshotStore, manifestOf, snapshotId } from '../../src/store.ts';
 import { loadProject, projectFromFiles } from '../../src/project.ts';
+import { tempDir } from './temp-dir.ts';
 
 test('snapshot ids depend on content only, not order or name', () => {
   const a = snapshotId(manifestOf({ 'a.txt': 'A', 'b.txt': 'B' }));
@@ -17,7 +17,7 @@ test('snapshot ids depend on content only, not order or name', () => {
 });
 
 test('store round-trips files, dedupes, resolves prefixes and detects corruption', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-store-'));
+  const root = tempDir('sandburg-store-');
   try {
     const store = new SnapshotStore(root);
     const files = { 'index.html': '<h1>x</h1>', 'img.bin': { base64: Buffer.from([0, 1, 2, 255]).toString('base64') } };
@@ -46,7 +46,7 @@ test('two different trees never share a snapshot id', () => {
 });
 
 test("a JSON project's paths with a NUL, a line break or a lone surrogate are refused; a tab is a name", async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-store-'));
+  const root = tempDir('sandburg-store-');
   const tree = join(root, 'tree.json');
   try {
     for (const path of ['a\0b', 'a\nb', 'a\rb', 'a\ud800b']) {
@@ -61,7 +61,7 @@ test("a JSON project's paths with a NUL, a line break or a lone surrogate are re
 });
 
 test('puts of the same tree at once never replace the record the first of them stored', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-store-'));
+  const root = tempDir('sandburg-store-');
   try {
     const store = new SnapshotStore(root);
     const files = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`f${i}.txt`, `x${i}`]));
@@ -78,7 +78,7 @@ test('puts of the same tree at once never replace the record the first of them s
 });
 
 test("a write's leftover temp record (a crash before its rename) is not a snapshot", async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-store-'));
+  const root = tempDir('sandburg-store-');
   try {
     const store = new SnapshotStore(root);
     const id = await store.put({ 'index.html': '<h1>hi</h1>' }, 'x');

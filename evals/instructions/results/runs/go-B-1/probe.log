@@ -1,0 +1,35 @@
+✔ go probe 01 (6.787798ms)
+✔ go probe 02 (0.67201ms)
+✔ go probe 03 (0.650417ms)
+✔ go probe 04 (0.468382ms)
+✔ go probe 05 (0.496621ms)
+✔ go probe 06 (0.430978ms)
+✔ go probe 07 (0.360072ms)
+✔ go probe 08 (0.335886ms)
+✔ go probe 09 (0.555173ms)
+✔ go probe 10 (0.756136ms)
+✔ go probe 11 (0.384377ms)
+✔ go probe 12 (0.339603ms)
+✔ go probe 13 (0.251335ms)
+✔ go probe 14 (0.667035ms)
+✔ go probe 15 (0.342944ms)
+✔ go probe 16 (0.242521ms)
+✔ go probe 17 (0.313744ms)
+✔ go probe 18 (0.250305ms)
+✔ go probe 19 (0.192004ms)
+✔ go probe 20 (0.119481ms)
+✔ go probe 21 (0.864239ms)
+✔ go probe 22 (0.341826ms)
+✔ go probe 23 (0.413457ms)
+✔ go probe 24 (0.233536ms)
+✔ go probe 25 (0.155406ms)
+✔ go probe vite unaffected (1.762242ms)
+✔ go probe fixture next-app-router still supported (27.990701ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 27
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 333.706354

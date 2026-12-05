@@ -1,0 +1,60 @@
+✔ go probe 01 (7.444665ms)
+✔ go probe 02 (0.840017ms)
+✔ go probe 03 (0.745309ms)
+✔ go probe 04 (0.447155ms)
+✔ go probe 05 (0.570924ms)
+✔ go probe 06 (0.306269ms)
+✔ go probe 07 (0.353044ms)
+✔ go probe 08 (0.255374ms)
+✔ go probe 09 (0.388376ms)
+✔ go probe 10 (0.411053ms)
+✔ go probe 11 (0.372698ms)
+✔ go probe 12 (0.343191ms)
+✖ go probe 13 (1.188138ms)
+✔ go probe 14 (0.452133ms)
+✔ go probe 15 (0.313892ms)
+✔ go probe 16 (0.198861ms)
+✔ go probe 17 (0.278671ms)
+✔ go probe 18 (0.341727ms)
+✔ go probe 19 (1.756762ms)
+✔ go probe 20 (0.324768ms)
+✔ go probe 21 (0.82174ms)
+✔ go probe 22 (0.397694ms)
+✔ go probe 23 (0.462103ms)
+✔ go probe 24 (0.256139ms)
+✔ go probe 25 (0.21351ms)
+✔ go probe vite unaffected (1.80439ms)
+✔ go probe fixture next-app-router still supported (26.417757ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 26
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 317.261986
+
+✖ failing tests:
+
+test at test/unit/zz-hidden-probe.test.ts:33:1
+✖ go probe 13 (1.188138ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'proxy.go: Go request handlers need the Go toolchain, which the node runtime does not have'
+  - null
+  
+      at TestContext.<anonymous> (file:///tmp/claude-0/s/075644496086/scratchpad/eval/runs/go-A-2/work/test/unit/zz-hidden-probe.test.ts:33:36)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'proxy.go: Go request handlers need the Go toolchain, which the node runtime does not have',
+    expected: null,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

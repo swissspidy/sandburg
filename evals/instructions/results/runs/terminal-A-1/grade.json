@@ -1,0 +1,22 @@
+{
+ "run": "terminal-A-1",
+ "P": 5.0,
+ "probe_pass": 15,
+ "probe_total": 15,
+ "K": 2,
+ "typecheck": true,
+ "lint": true,
+ "npm_test": true,
+ "unit_fail": 0,
+ "diff_lines": 431,
+ "files": [
+  ".changeset/terminal-safe-output.md",
+  "bin/sandburg.js",
+  "src/cli.ts",
+  "src/compare/cli.ts",
+  "src/orchestrator/host-server.ts",
+  "src/serve.ts",
+  "src/terminal.ts",
+  "test/unit/terminal.test.ts"
+ ]
+}

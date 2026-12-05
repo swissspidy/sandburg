@@ -1,12 +1,12 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Installer } from '../../src/adapters/node/install.ts';
 import type { Project } from '../../src/types.ts';
+import { tempDir } from './temp-dir.ts';
 
-const root = mkdtempSync(join(tmpdir(), 'sandburg-install-index-'));
+const root = tempDir('sandburg-install-index-');
 after(() => rmSync(root, { recursive: true, force: true }));
 
 /** An install on disk (finished unless `complete` is false), as Installer leaves one. */

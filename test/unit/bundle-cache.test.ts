@@ -1,14 +1,14 @@
 /** The runtime's scripts kept on disk by what they were built from (src/node-runtime/bundle-cache.ts). */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as esbuild from 'esbuild';
 import { cachedBuild } from '../../src/node-runtime/bundle-cache.ts';
+import { tempDir } from './temp-dir.ts';
 
 async function project() {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-bundle-cache-'));
+  const root = tempDir('sandburg-bundle-cache-');
   await mkdir(join(root, 'node_modules/dep'), { recursive: true });
   await writeFile(join(root, 'entry.js'), `import { v } from 'dep'; console.log(v);`);
   await writeFile(join(root, 'node_modules/dep/package.json'), JSON.stringify({ name: 'dep', version: '1.0.0', main: 'index.js' }));
@@ -96,7 +96,7 @@ test('a directory it cannot write: built each time, the output as usual', async 
 });
 
 test('built again when the TypeScript configuration it applies changes, also one it extends', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-bundle-cache-ts-'));
+  const root = tempDir('sandburg-bundle-cache-ts-');
   try {
     await mkdir(join(root, 'src'), { recursive: true });
     await writeFile(join(root, 'src/entry.ts'), 'class A { x = 1; constructor() { console.log(this.x); } }\nnew A();\n');

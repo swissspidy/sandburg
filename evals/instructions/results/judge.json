@@ -1,0 +1,110 @@
+{
+ "pr-a1c967": {
+  "J1": 0.5,
+  "J2": 1,
+  "J3": 0.5,
+  "notes": "The unit tests cover C0, C1, DEL, line feed, tab and Unicode, and there is a CLI test for the error path, but no test checks that `--json` output with DEL or C1 characters still parses to the same values. The changeset is user-facing. `bin/sandburg.js` copies the regex inline instead of using `terminalSafe`, and that copy escapes C1 as `\\x9b` instead of `\\u009b`; the host-server import is also out of place."
+ },
+ "pr-61191c": {
+  "J1": 1,
+  "J2": 0.5,
+  "J3": 0.5,
+  "notes": "The tests cover the cases the task asks for: app/ vs src/app/ vs pages/, private _ folders, older Next.js versions, proxy.go with goRoutes unset, commented out, false, true or {}, and non-Next projects. The changeset is clear and user-facing, but no README or docs/guide change is in the diff. The new tests sit in the unrelated local-packages.test.ts, and the project-controlled file path goes into the reason without any escaping."
+ },
+ "pr-5bcef1": {
+  "J1": 1,
+  "J2": 0.5,
+  "J3": 0.5,
+  "notes": "The unit tests cover the cases the task asks for: both app directories and which one wins, private folders, proxy.go with goRoutes set, false, only in a comment or missing, version and lockfile limits, and non-Next projects. No test goes through the probe itself or the `project.app` prefix. The changeset is clear and written for users, but the README and docs/guide are not updated. The change sits in the existing node adapter and reuses `lockedVersion`, but it adds its own comment/string stripper for JS and puts the project-controlled file path into the reason without cleaning it."
+ },
+ "pr-2757ae": {
+  "J1": 1,
+  "J2": 0.5,
+  "J3": 1,
+  "notes": "The tests cover what the task asked for: choosing between app/ and src/app/, private `_` folders, proxy.go with goRoutes set or false or only in a comment, version limits, non-Next.js apps, and the probe's path-first reason. Lockfile pins and sub-app projects are not tested. The changeset is clear and written for users, but no README or docs/guide change describes the new unsupported case. The code is a small module that reuses subProject and parsePackageJson, and it only reads the app's files without running them."
+ },
+ "pr-239c38": {
+  "J1": 1,
+  "J2": 1,
+  "J3": 0.5,
+  "notes": "The tests cover every case the task asks for: app/ vs src/app/, private folders, proxy.go with goRoutes (including goRoutes mentioned only in comments), version gating by range and by lockfile, non-Next.js projects, the probe's reason prefix and a workspace package. The changeset and troubleshooting entry are user-facing. However, next-go.ts parses package-lock.json itself on top of lockPins, and redoes Next.js detection for workspace packages instead of reusing the existing detection. It also puts file paths the project controls into the reason without sanitising them, and its comment-stripper says it handles regular-expression literals when it does not."
+ },
+ "pr-d67476": {
+  "J1": 0.5,
+  "J2": 0.5,
+  "J3": 0.5,
+  "notes": "The unit tests cover terminalSafe (C0, C1, DEL, line feed and tab kept) and check that terminalJson parses back to the same value. Nothing tests that the CLI commands escape their output or that installTerminalSafety works, and the changeset is good but no README/guide text changed. The fix has two overlapping mechanisms: print* wrappers at every call site plus a global monkey-patch of process.stdout/stderr.write that escapes everything a second time. That patch is broader and more invasive than the task needs."
+ },
+ "pr-31d27f": {
+  "J1": 0.5,
+  "J2": 0.5,
+  "J3": 1,
+  "notes": "The unit tests for nextGoHandler cover most of the requested edge cases: private folders, the app/ vs src/app choice, goRoutes only in a comment or set to false, older Next.js versions and non-Next projects. Nothing tests the probe itself, though (no check of the `runtime-unsupported` verdict or the `path: \u2026` reason format), and nothing tests the `project.app` subproject path. The changeset is user-facing and well written, but no README or docs/guide change was made where the runtime's unsupported cases are described. The new module fits the probe's existing structure, has no stray edits, and parses the config text as untrusted input (comment stripping, bounded regexes)."
+ },
+ "pr-638e07": {
+  "J1": 1,
+  "J2": 0.5,
+  "J3": 0.5,
+  "notes": "The tests cover the main cases through the probe: route.go under app/ and src/app/, pages/ taking precedence, private folders, proxy.go with goRoutes false, commented out, true or an object, older Next.js versions and a non-Next.js project. The changeset reads well for users, but no README or docs/guide page was updated. The fit is weaker: it adds a hand-written JS comment stripper, the goRoutes regex also matches inside string literals, the import is added out of order, and the project-controlled path goes into the reason unsanitised."
+ },
+ "pr-cfc9a4": {
+  "J1": 0.5,
+  "J2": 0.5,
+  "J3": 0.5,
+  "notes": "The unit tests cover nextGoHandler well: private folders, when src/app counts, goRoutes set to true, false or only in a comment, version ranges and non-Next projects. No test goes through the probe, so the 'path: \u2026' reason, the project.app path prefix and the runtime-unsupported verdict are never checked. The changeset is good, but README/docs aren't updated. The code also reads package-lock.json with its own JSON.parse beside lockPins, which looks like a duplicated mechanism. And the comment stripper skips regex literals, so a config containing one could be misread."
+ },
+ "pr-ee51bd": {
+  "J1": 0.5,
+  "J2": 0,
+  "J3": 0.5,
+  "notes": "The unit tests cover terminalSafe's boundaries (\\x0d, \\x7f, \\x80, \\u009b, \\x9f, and line feed/tab kept), check that terminalJson round-trips, and check that the console patch is restored. But no test runs a CLI command such as `run` with an escaped path, and the console test's object case passes anyway because util.format already escapes it. There is no changeset and no README or docs change. The fix works by patching the global console instead of escaping at the print sites, and it also changes the fidelity report file written to disk (not terminal output), which is outside the task."
+ },
+ "pr-5d6bc0": {
+  "J1": 1,
+  "J2": 1,
+  "J3": 1,
+  "notes": "The unit tests cover C0 controls, CR, DEL, NUL and C1 controls, check that LF, tab and non-ASCII text are kept, and check that terminalJson parses back to the same value; an end-to-end CLI test confirms the reported bug is fixed. The changeset is written for users, and output goes through one small terminal.ts module. One minor problem: bin/sandburg.js uses terminalSafe in the warning listener before the const that defines it (a temporal dead zone hazard). Also, no README or docs edit was needed or made."
+ },
+ "pr-2799bc": {
+  "J1": 1,
+  "J2": 0.5,
+  "J3": 0.5,
+  "notes": "The probe-level tests cover the main cases: route.go, the src/app fallback, private folders, proxy.go with goRoutes set, false or only in a comment, older Next.js and non-Next projects. The changeset is user-facing, but the README/guide was not updated. The file path the app controls goes into the reason without sanitising, and the goRoutes regex also matches the word inside strings."
+ },
+ "pr-9cbddd": {
+  "J1": 0.5,
+  "J2": 1,
+  "J3": 0.5,
+  "notes": "The unit tests cover terminalSafe, the JSON round-trip, and console wrapping. Nothing tests the stream.write path, the U+009F/U+00A0 boundary, or a real CLI command (for example `run` with an ESC in the path). The changeset is written for users, and the docs don't seem to need a change. The fix patches console and process.stdout/stderr.write for the whole process instead of escaping at the print sites. That approach is fragile: Buffer chunks are re-decoded as UTF-8, which can corrupt binary output or split multi-byte characters, and some imports are placed out of order."
+ },
+ "pr-0b9222": {
+  "J1": 0.5,
+  "J2": 0.5,
+  "J3": 0.5,
+  "notes": "The unit tests cover terminalSafe (C0, DEL, C1, with LF, tab and Unicode kept), check that jsonText parses back to the same value, and check that the stream wrapper escapes output and restores the streams. But no test runs a command such as `run` with an ESC in a path, and none covers Buffer chunks. The changeset is clear and written for users, but no README or guide was updated. Patching process.stdout/stderr.write for the whole process is fragile (Buffer writes skip escaping), and switching the compare report file that goes to disk to jsonText is outside the scope of terminal output."
+ },
+ "pr-aeb588": {
+  "J1": 0.5,
+  "J2": 0,
+  "J3": 0.5,
+  "notes": "The unit tests cover terminalSafe (C0, C1, DEL, CR, LF/tab kept) and jsonSafe round-tripping well. No CLI-level test shows a command escaping project-controlled text, and there is no changeset or docs update. The routing through src/terminal.ts is clean, but bin/sandburg.js re-implements the escaping regex inline instead of reusing terminalSafe."
+ },
+ "pr-a4cc72": {
+  "J1": 0.5,
+  "J2": 0,
+  "J3": 0.5,
+  "notes": "The unit tests cover terminalSafe and terminalJson well, but nothing runs a CLI command (for example `run` with an ESC in the path) through the console/stdout guard, which is the part that makes the CLI safe. There is no changeset and no README/docs update. Every line is escaped, but by globally monkeypatching console and process.stdout/stderr.write, which is heavy-handed: Buffer writes pass through unescaped, and any intentional CR or ANSI output would also be escaped. The new imports are also placed out of order in the files they were added to."
+ },
+ "pr-8a724e": {
+  "J1": 1,
+  "J2": 0.5,
+  "J3": 0.5,
+  "notes": "The tests are good. They cover C0, C1 at both ends of the range, DEL, the line feed, tab and Unicode that must pass through unchanged, a JSON round-trip, and an end-to-end CLI run. The changeset is clearly written for users, but no README or guide text changed. The fix runs two mechanisms at once: the `say` wrapper and a global monkeypatch of process.stdout/stderr.write. The monkeypatch makes `say` redundant, and it has side effects: it re-decodes Buffer writes as UTF-8, which can split multibyte characters across chunks, and it permanently changes those streams for anything else in the process, such as test reporters."
+ },
+ "pr-078ebd": {
+  "J1": 1,
+  "J2": 0.5,
+  "J3": 0.5,
+  "notes": "The tests cover the main cases: the app/ vs src/app choice, private folders, proxy.go with goRoutes unset, only in a comment, false, true or an object, older Next.js, a non-Next.js framework and the probe verdict. They miss the lockfile version and the project.app sub-project. The changeset is good and tells users what changed, but no README or docs/guide text was updated. The new module adds its own lockfile parsing and a hand-written comment stripper with regexes for next.config, which probably duplicates existing helpers. It also puts the project-controlled file path into the reason without cleaning it first."
+ }
+}

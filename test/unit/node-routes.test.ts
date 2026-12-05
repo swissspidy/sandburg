@@ -5,11 +5,11 @@
  */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { access, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { HostRequest, HostResponse } from '../../src/types.ts';
+import { tempDir } from './temp-dir.ts';
 
 let root: string;
 let serve: (req: HostRequest) => Promise<HostResponse | null>;
@@ -18,7 +18,7 @@ const KEY = '0123456789abcdef01234567';
 const OTHER = 'fedcba9876543210fedcba98';
 
 before(async () => {
-  root = await mkdtemp(join(tmpdir(), 'sandburg-routes-'));
+  root = tempDir('sandburg-routes-');
   // The adapter keeps its installs, caches and compiles beside SANDBURG_INSTALL_DIR.
   process.env.SANDBURG_INSTALL_DIR = join(root, 'installs');
   const install = join(root, 'installs', KEY);

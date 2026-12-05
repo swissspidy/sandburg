@@ -91,6 +91,7 @@ test('a git fetch slower than the install may fails the install, never installin
   const sources = node.sources!;
   // Done only after mounting gave up waiting for it.
   node.sources = async (project, options) => {
+    // oxlint-disable-next-line sandburg/test-no-fixed-wait -- a stub git fetch, slower than mounting waits on purpose
     await new Promise((resolve) => setTimeout(resolve, 1500));
     return sources(project, options);
   };

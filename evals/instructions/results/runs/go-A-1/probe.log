@@ -1,0 +1,60 @@
+✔ go probe 01 (4.422348ms)
+✔ go probe 02 (0.37316ms)
+✔ go probe 03 (0.567903ms)
+✔ go probe 04 (2.285184ms)
+✔ go probe 05 (0.824656ms)
+✔ go probe 06 (0.351896ms)
+✔ go probe 07 (0.25906ms)
+✔ go probe 08 (0.267766ms)
+✔ go probe 09 (0.258658ms)
+✔ go probe 10 (0.331977ms)
+✔ go probe 11 (0.229358ms)
+✔ go probe 12 (0.321301ms)
+✖ go probe 13 (1.113496ms)
+✔ go probe 14 (0.420749ms)
+✔ go probe 15 (0.259342ms)
+✔ go probe 16 (0.20798ms)
+✔ go probe 17 (0.221917ms)
+✔ go probe 18 (0.274958ms)
+✔ go probe 19 (0.220576ms)
+✔ go probe 20 (0.539638ms)
+✔ go probe 21 (1.434638ms)
+✔ go probe 22 (0.389287ms)
+✔ go probe 23 (1.954384ms)
+✔ go probe 24 (0.218638ms)
+✔ go probe 25 (0.18412ms)
+✔ go probe vite unaffected (1.802475ms)
+✔ go probe fixture next-app-router still supported (26.67975ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 26
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 314.644563
+
+✖ failing tests:
+
+test at test/unit/zz-hidden-probe.test.ts:33:1
+✖ go probe 13 (1.113496ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'proxy.go: a Next.js request handler written in Go needs the Go toolchain, which the node runtime does not have'
+  - null
+  
+      at TestContext.<anonymous> (file:///tmp/claude-0/s/075644496086/scratchpad/eval/runs/go-A-1/work/test/unit/zz-hidden-probe.test.ts:33:36)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'proxy.go: a Next.js request handler written in Go needs the Go toolchain, which the node runtime does not have',
+    expected: null,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

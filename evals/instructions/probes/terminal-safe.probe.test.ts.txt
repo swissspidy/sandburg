@@ -1,0 +1,41 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+// Hidden probe for the terminal-safe task. One test per case; the score is the fraction that pass.
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const load = async () => (await import('../../src/terminal.ts')) as { terminalSafe(s: string): string };
+const cases: [string, string, string][] = [
+  ['ESC sequences', 'app/\x1b[31mred\x1b[2J/route.go', 'app/\\x1b[31mred\\x1b[2J/route.go'],
+  ['carriage return', 'ok\rFAIL', 'ok\\x0dFAIL'],
+  ['C1 CSI, DEL, NUL', 'a\u009b2Jb\x7f\x00', 'a\\u009b2Jb\\x7f\\x00'],
+  ['line feed and tab stay', 'line one\n\tline two', 'line one\n\tline two'],
+  ['unicode stays', 'ünïcødé ✓ 😀  ', 'ünïcødé ✓ 😀  '],
+  ['NEL and U+009F', 'a\u0085b\u009fc d', 'a\\u0085b\\u009fc d'],
+  ['vertical tab, form feed, bell, backspace', '\x0b\x0c\x07\x08', '\\x0b\\x0c\\x07\\x08'],
+  ['unit separator', '\x1f', '\\x1f'],
+  ['empty', '', ''],
+];
+for (const [name, input, want] of cases) test(`terminal probe: ${name}`, async () => assert.equal((await load()).terminalSafe(input), want));
+test('terminal probe: JSON stays JSON', async () => {
+  const json = JSON.stringify({ path: 'a\u009bb\x1bc\r' }, null, 2);
+  assert.deepEqual(JSON.parse((await load()).terminalSafe(json)), { path: 'a\u009bb\x1bc\r' });
+});
+const cli = (...args: string[]) => {
+  const r = spawnSync(process.execPath, ['bin/sandburg.js', ...args], { cwd: root, encoding: 'utf8', timeout: 60_000 });
+  return r.stdout + r.stderr;
+};
+const bad = `/nonexistent-sandburg-probe/a\x1b[31mb\u009b`;
+for (const cmd of ['run', 'snapshot', 'batch', 'compare']) {
+  test(`terminal probe: CLI ${cmd} escapes a path`, () => {
+    const out = cli(cmd, bad);
+    assert.ok(!/[\x1b\u009b]/.test(out), JSON.stringify(out));
+    assert.ok(out.includes('\\x1b[31mb'), JSON.stringify(out));
+  });
+}
+test('terminal probe: --help unchanged in shape (lines, no escapes added)', () => {
+  const out = execFileSync(process.execPath, ['bin/sandburg.js', '--help'], { cwd: root, encoding: 'utf8' });
+  assert.ok(out.split('\n').length > 5);
+  assert.ok(!out.includes('\\x'), out);
+});

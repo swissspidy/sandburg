@@ -8,8 +8,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { createRequire } from 'node:module';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as esbuild from 'esbuild';
 import { createNativeTransform, NATIVE_MAX_BYTES, nativeOptions, nativeVersion } from '../../src/node-runtime/native-transform.ts';
@@ -17,6 +16,7 @@ import { nativeTransform } from '../../src/adapters/node/native-transform.ts';
 import { HostServer } from '../../src/orchestrator/host-server.ts';
 import { WASM_BUILDS } from '../../src/adapters/node/install-rules.ts';
 import type { AdapterDescriptor, HostRequest } from '../../src/types.ts';
+import { tempDir } from './temp-dir.ts';
 
 const TSX = 'import { useState } from "react";\nexport function App(): JSX.Element { const [n, setN] = useState<number>(0); return <button onClick={() => setN(n + 1)}>{n}</button>; }\n';
 const OPTIONS = { loader: 'tsx', jsx: 'automatic', target: 'esnext', sourcemap: true, sourcefile: '/app/src/App.tsx', tsconfigRaw: { compilerOptions: { useDefineForClassFields: true } } };
@@ -223,7 +223,7 @@ test("only the sandbox's own pages reach the route", async () => {
 
 test("the esbuild shim asks the runtime's hook first, and its own esbuild for anything the hook does not answer", async () => {
   // An install's esbuild as the shim makes it: lib/main.js, with esbuild-wasm (the host's version) beside it.
-  const root = mkdtempSync(join(tmpdir(), 'sandburg-esbuild-shim-'));
+  const root = tempDir('sandburg-esbuild-shim-');
   const pkg = join(root, 'node_modules', 'esbuild');
   mkdirSync(join(pkg, 'lib'), { recursive: true });
   mkdirSync(join(pkg, 'node_modules'));

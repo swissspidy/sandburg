@@ -44,6 +44,7 @@ test('another sandbox does not shape the install\'s bundles, by reports or by th
   grantReads('e'.repeat(24), Promise.resolve('s-else'));
   await new Promise((r) => setImmediate(r));
   assert.equal((await report(key, ['t/node_modules/p/a.js'], 's-else'))?.status, 204);
+  // oxlint-disable-next-line sandburg/test-no-fixed-wait -- asserts another install's report changes nothing: no state to poll for
   await new Promise((r) => setTimeout(r, 50));
   assert.equal((await preloadEntries(key)).length, 4);
 });
@@ -75,6 +76,7 @@ test('a large file the helper downloads on the side is not read until a run says
   assert.equal((await report(key, ['f/node_modules/p/package.json']))?.status, 204);
   assert.ok((await preloadEntries(key)).includes('f:node_modules/p/package.json'));
   assert.equal((await request(`/__sandburg/nm/${key}/f/node_modules/p/package.json`, { side: '1' }, 's-other'))?.status, 200);
+  // oxlint-disable-next-line sandburg/test-no-fixed-wait -- asserts another sandbox does not unmark it: no state to poll for
   await new Promise((r) => setTimeout(r, 50));
   assert.ok((await preloadEntries(key)).includes('f:node_modules/p/package.json'), 'another sandbox does not unmark it');
   assert.equal((await request(`/__sandburg/nm/${key}/f/node_modules/p/package.json`, { side: '1' }))?.status, 200);
@@ -94,6 +96,7 @@ test("a side download never empties the read list (that would mean no run said w
   await new Promise((r) => setImmediate(r));
   assert.equal((await report(lone, ['f/node_modules/p/big.wasm']))?.status, 204);
   assert.equal((await request(`/__sandburg/nm/${lone}/f/node_modules/p/big.wasm`, { side: '1' }))?.status, 200);
+  // oxlint-disable-next-line sandburg/test-no-fixed-wait -- asserts the lone read is kept: no state to poll for
   await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(await preloadEntries(lone), ['f:node_modules/p/big.wasm']);
 });

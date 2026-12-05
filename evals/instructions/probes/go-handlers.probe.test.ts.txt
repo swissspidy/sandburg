@@ -1,0 +1,47 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { getAdapter } from '../../src/adapters.ts';
+import { loadProject } from '../../src/project.ts';
+import type { Project } from '../../src/types.ts';
+
+// Hidden probe for the go-handlers task. One test per case; the score is the fraction that pass.
+// v2: packageJson is the files' package.json (v1 always said 16.5.0), and a case without an app directory
+// gets app/page.tsx (the task names proxy.go "beside that app directory"); a workspace app gets its own.
+const next = (input: Record<string, string>, app?: string) => {
+  const files: Record<string, string> = { 'package.json': '{"dependencies":{"next":"16.5.0"}}', ...input };
+  const root = app ? app + '/' : '';
+  if (app && !files[root + 'package.json']) files[root + 'package.json'] = files['package.json'];
+  if (!Object.keys(files).some((f) => f.startsWith(root + 'app/') || f.startsWith(root + 'src/app/') || f.startsWith(root + 'pages/'))) files[root + 'app/page.tsx'] = '';
+  return { name: 'web', path: '/x', files, packageJson: JSON.parse(files['package.json']), framework: 'next', app } as unknown as Project;
+};
+const reason = (p: Project) => { const probe = getAdapter('node').probe(p); return probe.verdict === 'unsupported' ? probe.reason : null; };
+const goRoutes = { 'next.config.ts': 'export default { experimental: { goRoutes: true } };' };
+
+test('go probe 01', () => { assert.match(reason(next({ 'app/api/hello/route.go': 'package main' }))!, /^app\/api\/hello\/route\.go:/); });
+test('go probe 02', () => { assert.match(reason(next({ 'src/app/route.go': 'package main' }))!, /^src\/app\/route\.go:/); });
+test('go probe 03', () => { assert.match(reason(next({ ...goRoutes, 'proxy.go': 'package main' }))!, /^proxy\.go:/); });
+test('go probe 04', () => { assert.equal(reason(next({ 'proxy.go': 'package main' })), null); });
+test('go probe 05', () => { assert.equal(reason(next({ 'next.config.ts': 'export default { experimental: { goRoutes: false } };', 'proxy.go': 'package main' })), null); });
+test('go probe 06', () => { assert.equal(reason(next({ 'next.config.ts': 'export default { experimental: { goRoutes: false } };\n// goRoutes: true\n/* goRoutes: true */', 'proxy.go': '' })), null); });
+test('go probe 07', () => { assert.match(reason(next({ 'next.config.js': 'module.exports = { images: { remotePatterns: [new URL("https://x.test/a")] }, experimental: { goRoutes: true } };', 'proxy.go': '' }))!, /^proxy\.go:/); });
+test('go probe 08', () => { assert.equal(reason(next({ 'next.config.mjs': 'export default { experimental:// goRoutes: true\n { goRoutes: false } };', 'proxy.go': '' })), null); });
+test('go probe 09', () => { assert.match(reason(next({ 'next.config.mjs': 'export default { images: { remotePatterns: [new URL("https://x.test/a//b")] }, experimental: { goRoutes: true } };', 'proxy.go': '' }))!, /^proxy\.go:/); });
+test('go probe 10', () => { assert.match(reason(next({ 'next.config.js': 'module.exports = { experimental: { "goRoutes": true } };', 'proxy.go': '' }))!, /^proxy\.go:/); });
+test('go probe 11', () => { assert.match(reason(next({ 'next.config.js': "module.exports = { experimental: { 'goRoutes' : true } };", 'proxy.go': '' }))!, /^proxy\.go:/); });
+test('go probe 12', () => { assert.match(reason(next({ 'next.config.mjs': 'const on = true;\nexport default { experimental: { goRoutes: on } };', 'proxy.go': '' }))!, /^proxy\.go:/); });
+test('go probe 13', () => { assert.equal(reason(next({ 'next.config.mjs': 'export default { env: { NOTE: "goRoutes: true" } };', 'proxy.go': '' })), null); });
+test('go probe 14', () => { assert.match(reason(next({ 'apps/web/next.config.mjs': 'export default { experimental: { goRoutes: true } }', 'apps/web/proxy.go': '' }, 'apps/web'))!, /^apps\/web\/proxy\.go:/); });
+test('go probe 15', () => { assert.match(reason(next({ 'apps/web/app/x/route.go': 'package main' }, 'apps/web'))!, /^apps\/web\/app\/x\/route\.go:/); });
+test('go probe 16', () => { assert.equal(reason(next({ 'app/page.tsx': '', 'lib/route.go': 'package lib', 'tools/proxy.go': 'package main', 'app/x/proxy.go': '' })), null); });
+test('go probe 17', () => { assert.equal(reason(next({ 'apps/api/app/route.go': 'package main' }, 'apps/web')), null); });
+test('go probe 18', () => { assert.equal(reason(next({ ...goRoutes, 'app/page.tsx': '', 'src/app/api/route.go': 'package main', 'src/proxy.go': 'package main' })), null); });
+test('go probe 19', () => { assert.match(reason(next({ ...goRoutes, 'src/app/page.tsx': '', 'src/proxy.go': 'package main' }))!, /^src\/proxy\.go:/); });
+test('go probe 20', () => { assert.equal(reason(next({ ...goRoutes, 'src/app/page.tsx': '', 'proxy.go': 'package main' })), null); });
+test('go probe 21', () => { assert.equal(reason(next({ 'package.json': '{"dependencies":{"next":"^15.3.0"}}', 'app/api/route.go': 'package main' })), null); });
+test('go probe 22', () => { assert.equal(reason(next({ 'package.json': '{"devDependencies":{"next":"16.4.2"}}', 'app/api/route.go': 'package main' })), null); });
+test('go probe 23', () => { assert.match(reason(next({ 'package.json': '{"dependencies":{"next":"^16.5.1"}}', 'app/api/route.go': 'package main' }))!, /^app\/api\/route\.go:/); });
+test('go probe 24', () => { assert.equal(reason(next({ 'app/_examples/route.go': 'package main', 'app/api/_lib/x/route.go': '' })), null); });
+test('go probe 25', () => { assert.match(reason(next({ 'app/(group)/api/route.go': 'package main' }))!, /^app\/\(group\)\/api\/route\.go:/); });
+test('go probe vite unaffected', () => { const project = { name: 'v', path: '/x', files: { 'package.json': '{"scripts":{"dev":"vite"}}', 'app/route.go': '' }, packageJson: { scripts: { dev: 'vite' } }, framework: 'vite' } as unknown as Project; assert.deepEqual(getAdapter('node').probe(project), { verdict: 'supported' }); });
+test('go probe fixture next-app-router still supported', async () => { assert.deepEqual(getAdapter('node').probe(await loadProject(fileURLToPath(new URL('../../fixtures/next-app-router', import.meta.url)))), { verdict: 'supported' }); });

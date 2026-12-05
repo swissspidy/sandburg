@@ -1,10 +1,10 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import { tempDir } from './temp-dir.ts';
 
 // The synchronous fs calls a write makes (writeNow), counted on this (the main) thread: they are the
 // writer thread's to make. Set before file-writes.ts is loaded, its named imports bound to the spies.
@@ -20,7 +20,7 @@ after(() => {
 });
 
 test('writeSoon writes each file whole, in directories it makes, and does not wait for the write', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-writes-'));
+  const root = tempDir('sandburg-writes-');
   const files = Array.from({ length: 200 }, (_, i) => join(root, (i % 16).toString(16).padStart(2, '0'), `f${i}.js`));
   const writes = files.map((f, i) => writeSoon(f, i % 2 ? `text ${i}` : Buffer.from(`bytes ${i}`)));
   // Each call returns before its write is made: its promise is still pending in the turn that asked.
@@ -36,7 +36,7 @@ test('writeSoon writes each file whole, in directories it makes, and does not wa
 });
 
 test('a write that cannot be made resolves false and leaves nothing; a directory removed since is made again', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sandburg-writes-'));
+  const root = tempDir('sandburg-writes-');
   // A file where a directory should be.
   await writeFile(join(root, 'blocked'), '');
   assert.equal(await writeSoon(join(root, 'blocked', 'a.js'), 'x'), false);

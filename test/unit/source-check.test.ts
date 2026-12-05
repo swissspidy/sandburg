@@ -2,11 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { checkSources, checkSourcesHere, describeFinding, publiclyHoisted, strictLayout } from '../../src/source-check.ts';
+import { tempDir } from './temp-dir.ts';
 
 const pkg = (deps: Record<string, string> = {}, extra: object = {}) => JSON.stringify({ name: 'app', dependencies: deps, ...extra });
 /** A Vite app's page, whose script is the app's entry. */
@@ -481,7 +481,7 @@ test(
   // A shell script stands in for esbuild here (ESBUILD_BINARY_PATH), which Windows cannot run as one; there the tree is killed (taskkill /T).
   { skip: process.platform === 'win32' ? 'a shell script cannot stand in for esbuild on Windows' : false },
   async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'sandburg-fake-esbuild-'));
+    const dir = tempDir('sandburg-fake-esbuild-');
     const fake = join(dir, 'esbuild');
     // Answers nothing (the check waits on it), and ignores hangups, terminations and its input's end.
     writeFileSync(fake, "#!/bin/sh\ntrap '' HUP TERM INT PIPE\nwhile :; do sleep 1; done\n");
@@ -508,7 +508,7 @@ test(
   // The same stand-in esbuild (it never answers): POSIX only, for the same reason.
   { skip: process.platform === 'win32' ? 'a shell script cannot stand in for esbuild on Windows' : false },
   async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'sandburg-fake-esbuild-'));
+    const dir = tempDir('sandburg-fake-esbuild-');
     const fake = join(dir, 'esbuild');
     writeFileSync(fake, "#!/bin/sh\ntrap '' HUP TERM INT PIPE\nwhile :; do sleep 1; done\n");
     chmodSync(fake, 0o755);

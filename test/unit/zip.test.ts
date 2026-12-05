@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateRawSync, crc32 } from 'node:zlib';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readZip, stripCommonRoot } from '../../src/zip.ts';
 import { loadProject } from '../../src/project.ts';
+import { tempDir } from './temp-dir.ts';
 
 /**
  * Builds a zip in memory (stored or deflated entries), as zip tools write them: by default with
@@ -79,7 +79,7 @@ test('rejects non-zips and bombs', () => {
 });
 
 test('a zip is a project: junk skipped, traversal rejected', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'sandburg-zip-'));
+  const dir = tempDir('sandburg-zip-');
   try {
     const good = join(dir, 'app.zip');
     await writeFile(
@@ -140,7 +140,7 @@ test("backslash separators (PowerShell 5.1's Compress-Archive) are folders, and 
 });
 
 test('a zip from Linux, Windows or macOS loads with its names, without its root folder or its junk', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'sandburg-zip-'));
+  const dir = tempDir('sandburg-zip-');
   try {
     const pkg = JSON.stringify({ name: 'zipped', devDependencies: { vite: '^6' } });
     const cases: [string, Buffer][] = [

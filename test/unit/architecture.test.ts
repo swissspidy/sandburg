@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { matchesGlob } from 'node:path';
 import { cycleChanges, cycles, DOC, environments, ENVIRONMENTS, type Graph, importGraph, KNOWN_CYCLES, updatedDoc, violations } from '../../scripts/architecture.ts';
+import { tempDir } from './temp-dir.ts';
 
 // The architecture's rules (docs/architecture.md, scripts/architecture.ts) over src/'s import graph.
 const graph = importGraph();
@@ -106,10 +107,9 @@ test('a cycle of value imports is found; type imports and dynamic imports make n
 });
 
 test('a statement is type-only only as `import type` or `export type`: `{ type A }` stays an import of the module', async () => {
-  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { writeFileSync, rmSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const { tmpdir } = await import('node:os');
-  const dir = mkdtempSync(join(tmpdir(), 'sandburg-arch-'));
+  const dir = tempDir('sandburg-arch-');
   try {
     writeFileSync(join(dir, 'b.ts'), 'export type B = 1;\nexport const c = 1;\n');
     writeFileSync(

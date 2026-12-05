@@ -148,6 +148,7 @@ test('a file written in pieces a task apart (a WASI program\'s writes) is sent o
   // The first piece went as a file written at once does; the rest wait for the writes to stop.
   await tick();
   assert.equal(sent.filter((m) => m.path === file).length, 1);
+  // oxlint-disable-next-line sandburg/test-no-fixed-wait -- asserts the later pieces wait out the debounce and no third send follows
   await new Promise((r) => setTimeout(r, 120));
   const sends = sent.filter((m) => m.path === file);
   assert.equal(sends.length, 2);
@@ -177,6 +178,7 @@ test('a file written in pieces for longer than the streaming window is still sen
     await new Promise((r) => setTimeout(r, 20));
     vfs.writeAt(file, new TextEncoder().encode(piece), 'end');
   }
+  // oxlint-disable-next-line sandburg/test-no-fixed-wait -- asserts one send after the writes stop and no more
   await new Promise((r) => setTimeout(r, 120));
   const sends = sent.filter((m) => m.path === file);
   assert.equal(sends.length, 2);

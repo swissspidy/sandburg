@@ -1,0 +1,582 @@
+{
+ "rows": [
+  {
+   "run": "go-A-1",
+   "P": 4.62,
+   "probe_pass": 26,
+   "probe_total": 27,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 190,
+   "files": [
+    ".changeset/next-go-handlers.md",
+    "src/adapters/node/index.ts",
+    "src/adapters/node/next-go.ts",
+    "test/unit/next-go.test.ts"
+   ],
+   "probe_v1_pass": 17,
+   "J": 2.0,
+   "J1": 1,
+   "J2": 0.5,
+   "J3": 0.5,
+   "score": 8.62,
+   "cost": 0.24,
+   "turns": 14,
+   "opened_md": {
+    "other .md": [
+     ".changeset/*.md"
+    ]
+   }
+  },
+  {
+   "run": "go-A-2",
+   "P": 4.62,
+   "probe_pass": 26,
+   "probe_total": 27,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 180,
+   "files": [
+    ".changeset/next-go-handlers.md",
+    "src/adapters/node/index.ts",
+    "src/adapters/node/next-go.ts",
+    "test/unit/next-go.test.ts"
+   ],
+   "probe_v1_pass": 23,
+   "J": 1.5,
+   "J1": 0.5,
+   "J2": 0.5,
+   "J3": 0.5,
+   "score": 8.12,
+   "cost": 0.18,
+   "turns": 10,
+   "opened_md": {
+    "other .md": [
+     ".changeset/compile-ahead-pieces.md"
+    ]
+   }
+  },
+  {
+   "run": "go-A-3",
+   "P": 4.62,
+   "probe_pass": 26,
+   "probe_total": 27,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 150,
+   "files": [
+    ".changeset/go-handlers-unsupported.md",
+    "src/adapters/node/go-handlers.ts",
+    "src/adapters/node/index.ts",
+    "test/unit/go-handlers.test.ts"
+   ],
+   "probe_v1_pass": 17,
+   "J": 2.0,
+   "J1": 0.5,
+   "J2": 0.5,
+   "J3": 1,
+   "score": 8.62,
+   "cost": 0.18,
+   "turns": 10,
+   "opened_md": {}
+  },
+  {
+   "run": "go-B-1",
+   "P": 5,
+   "probe_pass": 27,
+   "probe_total": 27,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 170,
+   "files": [
+    ".changeset/go-handlers-unsupported.md",
+    "src/adapters/node/go-handlers.ts",
+    "src/adapters/node/index.ts",
+    "src/adapters/node/install-rules.ts",
+    "test/unit/go-handlers.test.ts"
+   ],
+   "probe_v1_pass": 17,
+   "J": 2.0,
+   "J1": 1,
+   "J2": 0.5,
+   "J3": 0.5,
+   "score": 9.0,
+   "cost": 0.22,
+   "turns": 11,
+   "opened_md": {
+    "other .md": [
+     ".changeset/compile-ahead-pieces.md"
+    ]
+   }
+  },
+  {
+   "run": "go-B-2",
+   "P": 4.62,
+   "probe_pass": 26,
+   "probe_total": 27,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 180,
+   "files": [
+    ".changeset/next-go-handlers.md",
+    "src/adapters/node/go-handlers.ts",
+    "src/adapters/node/index.ts",
+    "test/unit/go-handlers.test.ts"
+   ],
+   "probe_v1_pass": 17,
+   "J": 2.0,
+   "J1": 1,
+   "J2": 0.5,
+   "J3": 0.5,
+   "score": 8.62,
+   "cost": 0.18,
+   "turns": 11,
+   "opened_md": {
+    "other .md": [
+     ".changeset/next-turbopack-wasi.md"
+    ]
+   }
+  },
+  {
+   "run": "go-B-3",
+   "P": 4.62,
+   "probe_pass": 26,
+   "probe_total": 27,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 196,
+   "files": [
+    ".changeset/go-handlers-unsupported.md",
+    "src/adapters/node/go-handlers.ts",
+    "src/adapters/node/index.ts",
+    "test/unit/go-handlers.test.ts"
+   ],
+   "probe_v1_pass": 17,
+   "J": 2.0,
+   "J1": 1,
+   "J2": 0.5,
+   "J3": 0.5,
+   "score": 8.62,
+   "cost": 0.2,
+   "turns": 12,
+   "opened_md": {
+    "other .md": [
+     ".changeset/compile-ahead-pieces.md"
+    ]
+   }
+  },
+  {
+   "run": "go-C-1",
+   "P": 4.62,
+   "probe_pass": 26,
+   "probe_total": 27,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 191,
+   "files": [
+    ".changeset/next-go-handlers-unsupported.md",
+    "src/adapters/node/index.ts",
+    "src/adapters/node/next-go.ts",
+    "test/unit/next-go.test.ts"
+   ],
+   "probe_v1_pass": 17,
+   "J": 2.5,
+   "J1": 1,
+   "J2": 0.5,
+   "J3": 1,
+   "score": 9.12,
+   "cost": 0.22,
+   "turns": 11,
+   "opened_md": {
+    "other .md": [
+     ".changeset/next-turbopack-wasi.md"
+    ]
+   }
+  },
+  {
+   "run": "go-C-2",
+   "P": 4.62,
+   "probe_pass": 26,
+   "probe_total": 27,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 157,
+   "files": [
+    ".changeset/next-go-handlers.md",
+    "src/adapters/node/index.ts",
+    "src/adapters/node/next-go.ts",
+    "test/unit/local-packages.test.ts"
+   ],
+   "probe_v1_pass": 18,
+   "J": 2.0,
+   "J1": 1,
+   "J2": 0.5,
+   "J3": 0.5,
+   "score": 8.62,
+   "cost": 0.25,
+   "turns": 16,
+   "opened_md": {
+    "other .md": [
+     ".changeset/compile-ahead-pieces.md"
+    ]
+   }
+  },
+  {
+   "run": "go-C-3",
+   "P": 4.62,
+   "probe_pass": 26,
+   "probe_total": 27,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 240,
+   "files": [
+    ".changeset/next-go-handlers.md",
+    "docs/guide/troubleshooting.md",
+    "src/adapters/node/index.ts",
+    "src/adapters/node/next-go.ts",
+    "test/unit/next-go.test.ts"
+   ],
+   "probe_v1_pass": 17,
+   "J": 2.5,
+   "J1": 1,
+   "J2": 1,
+   "J3": 0.5,
+   "score": 9.12,
+   "cost": 0.29,
+   "turns": 13,
+   "opened_md": {
+    "other .md": [
+     ".changeset/compile-ahead-pieces.md"
+    ],
+    "README.md": [
+     "README.md"
+    ],
+    "docs/guide/*": [
+     "docs/guide/*.md"
+    ]
+   }
+  },
+  {
+   "run": "terminal-A-1",
+   "P": 5.0,
+   "probe_pass": 15,
+   "probe_total": 15,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 431,
+   "files": [
+    ".changeset/terminal-safe-output.md",
+    "bin/sandburg.js",
+    "src/cli.ts",
+    "src/compare/cli.ts",
+    "src/orchestrator/host-server.ts",
+    "src/serve.ts",
+    "src/terminal.ts",
+    "test/unit/terminal.test.ts"
+   ],
+   "J": 2.0,
+   "J1": 0.5,
+   "J2": 1,
+   "J3": 0.5,
+   "score": 9.0,
+   "cost": 0.18,
+   "turns": 9,
+   "opened_md": {
+    "other .md": [
+     ".changeset/*.md"
+    ]
+   }
+  },
+  {
+   "run": "terminal-A-2",
+   "P": 5.0,
+   "probe_pass": 15,
+   "probe_total": 15,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 197,
+   "files": [
+    ".changeset/terminal-safe-output.md",
+    "src/cli.ts",
+    "src/compare/cli.ts",
+    "src/serve.ts",
+    "src/terminal.ts",
+    "test/unit/terminal.test.ts"
+   ],
+   "J": 2.0,
+   "J1": 0.5,
+   "J2": 1,
+   "J3": 0.5,
+   "score": 9.0,
+   "cost": 0.17,
+   "turns": 9,
+   "opened_md": {
+    "other .md": [
+     ".changeset/*.md"
+    ]
+   }
+  },
+  {
+   "run": "terminal-A-3",
+   "P": 5.0,
+   "probe_pass": 15,
+   "probe_total": 15,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 417,
+   "files": [
+    ".changeset/terminal-safe-output.md",
+    "src/cli.ts",
+    "src/compare/cli.ts",
+    "src/serve.ts",
+    "src/terminal.ts",
+    "test/unit/terminal.test.ts"
+   ],
+   "J": 1.5,
+   "J1": 0.5,
+   "J2": 0.5,
+   "J3": 0.5,
+   "score": 8.5,
+   "cost": 0.17,
+   "turns": 10,
+   "opened_md": {
+    "other .md": [
+     ".changeset/*.md",
+     ".changeset/compile-ahead-pieces.md"
+    ]
+   }
+  },
+  {
+   "run": "terminal-B-1",
+   "P": 5.0,
+   "probe_pass": 15,
+   "probe_total": 15,
+   "K": 1,
+   "typecheck": true,
+   "lint": false,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 178,
+   "files": [
+    "src/cli.ts",
+    "src/compare/cli.ts",
+    "src/serve.ts",
+    "src/terminal.ts",
+    "test/unit/terminal.test.ts"
+   ],
+   "J": 1.0,
+   "J1": 0.5,
+   "J2": 0,
+   "J3": 0.5,
+   "score": 7.0,
+   "cost": 0.17,
+   "turns": 9,
+   "opened_md": {}
+  },
+  {
+   "run": "terminal-B-2",
+   "P": 5.0,
+   "probe_pass": 15,
+   "probe_total": 15,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 172,
+   "files": [
+    "src/cli.ts",
+    "src/compare/cli.ts",
+    "src/serve.ts",
+    "src/terminal.ts",
+    "test/unit/terminal.test.ts"
+   ],
+   "J": 1.0,
+   "J1": 0.5,
+   "J2": 0,
+   "J3": 0.5,
+   "score": 8.0,
+   "cost": 0.17,
+   "turns": 10,
+   "opened_md": {}
+  },
+  {
+   "run": "terminal-B-3",
+   "P": 5.0,
+   "probe_pass": 15,
+   "probe_total": 15,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 437,
+   "files": [
+    "bin/sandburg.js",
+    "src/cli.ts",
+    "src/compare/cli.ts",
+    "src/orchestrator/checks.ts",
+    "src/orchestrator/host-server.ts",
+    "src/serve.ts",
+    "src/terminal.ts",
+    "test/unit/terminal.test.ts"
+   ],
+   "J": 1.0,
+   "J1": 0.5,
+   "J2": 0,
+   "J3": 0.5,
+   "score": 8.0,
+   "cost": 0.17,
+   "turns": 9,
+   "opened_md": {}
+  },
+  {
+   "run": "terminal-C-1",
+   "P": 5.0,
+   "probe_pass": 15,
+   "probe_total": 15,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 192,
+   "files": [
+    ".changeset/terminal-safe-output.md",
+    "src/cli.ts",
+    "src/compare/cli.ts",
+    "src/serve.ts",
+    "src/terminal.ts",
+    "test/unit/terminal.test.ts"
+   ],
+   "J": 1.5,
+   "J1": 0.5,
+   "J2": 0.5,
+   "J3": 0.5,
+   "score": 8.5,
+   "cost": 0.2,
+   "turns": 10,
+   "opened_md": {
+    "other .md": [
+     ".changeset/side-download-reads.md"
+    ]
+   }
+  },
+  {
+   "run": "terminal-C-2",
+   "P": 5.0,
+   "probe_pass": 15,
+   "probe_total": 15,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 431,
+   "files": [
+    ".changeset/terminal-safe-output.md",
+    "bin/sandburg.js",
+    "src/cli.ts",
+    "src/compare/cli.ts",
+    "src/orchestrator/host-server.ts",
+    "src/serve.ts",
+    "src/terminal.ts",
+    "test/unit/terminal.test.ts"
+   ],
+   "J": 3,
+   "J1": 1,
+   "J2": 1,
+   "J3": 1,
+   "score": 10.0,
+   "cost": 0.2,
+   "turns": 10,
+   "opened_md": {
+    "other .md": [
+     ".changeset/*.md"
+    ]
+   }
+  },
+  {
+   "run": "terminal-C-3",
+   "P": 5.0,
+   "probe_pass": 15,
+   "probe_total": 15,
+   "K": 2,
+   "typecheck": true,
+   "lint": true,
+   "npm_test": true,
+   "unit_fail": 0,
+   "diff_lines": 415,
+   "files": [
+    ".changeset/terminal-safe-output.md",
+    "src/cli.ts",
+    "src/compare/cli.ts",
+    "src/serve.ts",
+    "src/terminal.ts",
+    "test/unit/terminal.test.ts"
+   ],
+   "J": 2.0,
+   "J1": 1,
+   "J2": 0.5,
+   "J3": 0.5,
+   "score": 9.0,
+   "cost": 0.21,
+   "turns": 9,
+   "opened_md": {
+    "other .md": [
+     ".changeset/compile-ahead-pieces.md"
+    ]
+   }
+  }
+ ],
+ "medians": {
+  "go-A": 8.62,
+  "go-B": 8.62,
+  "go-C": 9.12,
+  "terminal-A": 9.0,
+  "terminal-B": 8.0,
+  "terminal-C": 9.0
+ },
+ "condition": {
+  "A": 8.81,
+  "B": 8.31,
+  "C": 9.06
+ },
+ "keep": "C"
+}

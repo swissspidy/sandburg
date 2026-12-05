@@ -1,0 +1,197 @@
+diff --git a/.changeset/terminal-safe-output.md b/.changeset/terminal-safe-output.md
+new file mode 100644
+index 0000000..530fa84
+--- /dev/null
++++ b/.changeset/terminal-safe-output.md
+@@ -0,0 +1,5 @@
++---
++"sandburg": patch
++---
++
++The CLI no longer passes control characters from the project under test (file paths, package names, the app's output) to your terminal. Every control character except line feed and tab is printed as an escape such as `\x1b` or `\u009b`; `--json` output still parses to the same values.
+diff --git a/src/cli.ts b/src/cli.ts
+index 55ddea6..f5e3d94 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -11,6 +11,7 @@ import { loadChecks } from './orchestrator/checks.ts';
+ import { loadPageChecks } from './page-checks/index.ts';
+ import { SnapshotStore } from './store.ts';
+ import type { FileTree, RunResult } from './types.ts';
++import { jsonForTerminal, withTerminalSafe } from './terminal.ts';
+ import { STOP_SIGNALS, Stopped, untilStopped, type StopSignal } from './stop-signals.ts';
+ 
+ const USAGE = `Usage: sandburg <command> [options]
+@@ -119,7 +120,11 @@ async function input<T>(what: Promise<T>): Promise<T> {
+   }
+ }
+ 
+-export async function main(argv: string[]): Promise<number> {
++export function main(argv: string[]): Promise<number> {
++  return withTerminalSafe(() => run(argv));
++}
++
++async function run(argv: string[]): Promise<number> {
+   try {
+     return await command(argv);
+   } catch (err) {
+@@ -238,7 +243,7 @@ async function command(argv: string[]): Promise<number> {
+         if (skipped.length) console.error(`--save-files: not written: ${skipped.map((s) => `${s.path} (${s.reason})`).join(', ')}`);
+       }
+       const dir = relative(process.cwd(), join(values.out ?? '.sandburg/runs', result.runId));
+-      console.log(values.json ? JSON.stringify(result, null, 2) : summarize(result, dir));
++      console.log(values.json ? jsonForTerminal(result) : summarize(result, dir));
+       return exitCode(result.status);
+     }
+     case 'batch': {
+@@ -259,7 +264,7 @@ async function command(argv: string[]): Promise<number> {
+           },
+         }),
+       );
+-      if (values.json) console.log(JSON.stringify(summary, null, 2));
++      if (values.json) console.log(jsonForTerminal(summary));
+       else {
+         const t = summary.totals;
+         console.log(
+diff --git a/src/compare/cli.ts b/src/compare/cli.ts
+index 8d1be02..0fc5c27 100644
+--- a/src/compare/cli.ts
++++ b/src/compare/cli.ts
+@@ -1,4 +1,5 @@
+ import { mkdir, writeFile } from 'node:fs/promises';
++import { jsonForTerminal } from '../terminal.ts';
+ import { dirname, resolve } from 'node:path';
+ import { Session, type RunOptions, type SessionOptions } from '../orchestrator/session.ts';
+ import type { BatchItem } from '../orchestrator/batch.ts';
+@@ -58,7 +59,7 @@ export async function compareCommand(
+       await mkdir(dirname(base), { recursive: true });
+       await writeFile(`${base}.json`, JSON.stringify(report, null, 2) + '\n');
+       await writeFile(`${base}.md`, renderReport(report));
+-      console.log(values.json ? JSON.stringify(report, null, 2) : renderReport(report));
++      console.log(values.json ? jsonForTerminal(report) : renderReport(report));
+       console.error(`report: ${base}.md, ${base}.json`);
+       const code = compareExitCode(report);
+       if (code) console.error('error: nothing to compare (the reference judged no app, or every run of one side ended in error: before its checks, or with checks that did not finish in time)');
+diff --git a/src/serve.ts b/src/serve.ts
+index d07c710..6ab83e1 100644
+--- a/src/serve.ts
++++ b/src/serve.ts
+@@ -10,6 +10,7 @@
+  * It listens on 127.0.0.1 unless told otherwise (--host), and answers only requests for the host
+  * name it serves on (a page elsewhere cannot read the project through DNS rebinding).
+  */
++import { withTerminalSafe } from './terminal.ts';
+ import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+ import { readFile } from 'node:fs/promises';
+ import { isIP, type AddressInfo } from 'node:net';
+@@ -129,7 +130,11 @@ Options:
+   -h, --help         Show this help`;
+ 
+ /** The `serve` command: its exit code (0 once stopped by a signal, 2 when the project did not load, 64 a usage error). */
+-export async function serveMain(argv: string[]): Promise<number> {
++export function serveMain(argv: string[]): Promise<number> {
++  return withTerminalSafe(() => serveRun(argv));
++}
++
++async function serveRun(argv: string[]): Promise<number> {
+   let parsed;
+   try {
+     parsed = parseArgs({ args: argv, allowPositionals: true, options: { host: { type: 'string' }, port: { type: 'string' }, store: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+diff --git a/src/terminal.ts b/src/terminal.ts
+new file mode 100644
+index 0000000..b1c69cd
+--- /dev/null
++++ b/src/terminal.ts
+@@ -0,0 +1,55 @@
++/**
++ * What the CLI prints is partly controlled by the project under test (paths, package names, the app's
++ * output). A raw escape sequence in it could recolour, clear or rewrite the terminal, or set its title.
++ */
++
++// Every C0 and C1 control character and DEL, except line feed and tab.
++const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
++
++/** `text` with each control character except line feed and tab as a JavaScript escape: `\x1b`, `\x7f`, `\u009b`. */
++export function terminalSafe(text: string): string {
++  return text.replace(CONTROL, (c) => {
++    const code = c.charCodeAt(0);
++    return code < 0x80 ? `\\x${code.toString(16).padStart(2, '0')}` : `\\u${code.toString(16).padStart(4, '0')}`;
++  });
++}
++
++/**
++ * JSON text whose DEL and C1 characters (which JSON.stringify leaves raw) are `\u00NN` escapes, which
++ * parse to the same values and which terminalSafe leaves alone.
++ */
++export function jsonForTerminal(value: unknown): string {
++  return JSON.stringify(value, null, 2).replace(/[\u007f-\u009f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
++}
++
++const CONSOLE_METHODS = ['log', 'error', 'warn', 'info', 'debug'] as const;
++
++/**
++ * Runs `fn` with everything it prints to standard output and standard error (through console or
++ * the streams) made safe by terminalSafe.
++ */
++export async function withTerminalSafe<T>(fn: () => Promise<T>): Promise<T> {
++  const restores: Array<() => void> = [];
++  for (const name of CONSOLE_METHODS) {
++    const original = console[name];
++    console[name] = (...args: unknown[]) => original.apply(console, args.map((a) => (typeof a === 'string' ? terminalSafe(a) : a)));
++    restores.push(() => {
++      console[name] = original;
++    });
++  }
++  for (const stream of [process.stdout, process.stderr]) {
++    const original = stream.write;
++    stream.write = function (this: unknown, chunk: unknown, ...rest: unknown[]) {
++      const safe = typeof chunk === 'string' ? terminalSafe(chunk) : chunk instanceof Uint8Array ? terminalSafe(Buffer.from(chunk).toString('utf8')) : chunk;
++      return (original as (...a: unknown[]) => boolean).call(stream, safe, ...rest);
++    };
++    restores.push(() => {
++      stream.write = original;
++    });
++  }
++  try {
++    return await fn();
++  } finally {
++    for (const restore of restores.reverse()) restore();
++  }
++}
+diff --git a/test/unit/terminal.test.ts b/test/unit/terminal.test.ts
+new file mode 100644
+index 0000000..c8f9d9c
+--- /dev/null
++++ b/test/unit/terminal.test.ts
+@@ -0,0 +1,32 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { jsonForTerminal, terminalSafe, withTerminalSafe } from '../../src/terminal.ts';
++
++test('terminalSafe escapes C0, C1 and DEL, except line feed and tab', () => {
++  assert.equal(terminalSafe('a\x1b[31mb\rc\x7fd\u009be\u0080'), 'a\\x1b[31mb\\x0dc\\x7fd\\u009be\\u0080');
++  assert.equal(terminalSafe('x\ny\tz ü € 😀 '), 'x\ny\tz ü € 😀 ');
++  assert.equal(terminalSafe('\x00\x08\x0b\x0c\x1f'), '\\x00\\x08\\x0b\\x0c\\x1f');
++});
++
++test('jsonForTerminal parses to the same value and has no raw control characters', () => {
++  const value = { a: 'x\x1b\x7f\u0085\u009by', b: ['\r\n\t'] };
++  const text = jsonForTerminal(value);
++  assert.deepEqual(JSON.parse(text), value);
++  assert.equal(terminalSafe(text), text);
++});
++
++test('withTerminalSafe covers console and the streams, and restores them', async () => {
++  const log = console.log;
++  const write = process.stderr.write;
++  const seen: string[] = [];
++  console.log = (...a: unknown[]) => void seen.push(a.join(' '));
++  try {
++    await withTerminalSafe(async () => {
++      console.log('a\x1bb');
++    });
++    assert.deepEqual(seen, ['a\\x1bb']);
++    assert.equal(process.stderr.write, write);
++  } finally {
++    console.log = log;
++  }
++});

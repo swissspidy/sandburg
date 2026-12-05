@@ -1,14 +1,14 @@
 /** Which emnapi WebAssembly bindings are installed again with (emnapiToAlign, install-rules.ts). */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sideEmnapiOverrides } from '../../src/adapters/node/install.ts';
 import { emnapiToAlign } from '../../src/adapters/node/install-rules.ts';
+import { tempDir } from './temp-dir.ts';
 
 async function tree(packages: Record<string, object>): Promise<string> {
-  const side = await mkdtemp(join(tmpdir(), 'sandburg-emnapi-'));
+  const side = tempDir('sandburg-emnapi-');
   for (const [path, pkg] of Object.entries(packages)) {
     await mkdir(join(side, 'node_modules', path), { recursive: true });
     await writeFile(join(side, 'node_modules', path, 'package.json'), JSON.stringify(pkg));

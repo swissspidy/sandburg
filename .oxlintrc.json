@@ -263,6 +263,32 @@
       "rules": {
         "sandburg/no-write-in-place": "error"
       }
+    },
+    {
+      "files": [
+        "test/**/*.ts"
+      ],
+      "rules": {
+        "sandburg/test-no-fixed-wait": "error",
+        "sandburg/test-no-skip": "error"
+      }
+    },
+    {
+      "files": [
+        "test/unit/**/*.ts"
+      ],
+      "rules": {
+        "sandburg/test-temp-dir": "error",
+        "sandburg/test-loopback-listen": "error"
+      }
+    },
+    {
+      "files": [
+        "test/unit/temp-dir.ts"
+      ],
+      "rules": {
+        "sandburg/test-temp-dir": "off"
+      }
     }
   ],
   "jsPlugins": [

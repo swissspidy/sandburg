@@ -180,6 +180,7 @@ test('a run disposed while the image is still pulling never creates its containe
   assert.equal(await mounting, 'rejected');
   assert.equal(pullSignal?.aborted, true, 'the pull no run waits for any more is stopped');
   pulled();
+  // oxlint-disable-next-line sandburg/test-no-fixed-wait -- asserts the aborted pull starts no container: no state to poll for
   await new Promise((r) => setTimeout(r, 10));
   assert.ok(!commands().includes('run -d'), commands().join(', '));
 });

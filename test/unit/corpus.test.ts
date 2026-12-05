@@ -1,18 +1,18 @@
 /** The fidelity corpus: scripts/corpus/generate.ts's output, generated here (it is not committed). */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { corpusDrift, floatPins, writeCorpus, type AppMeta } from '../../scripts/corpus/generate.ts';
+import { tempDir } from './temp-dir.ts';
 
-const corpus = await mkdtemp(join(tmpdir(), 'sandburg-corpus-'));
+const corpus = tempDir('sandburg-corpus-');
 await writeCorpus(corpus, 232, 1);
 process.on('exit', () => void rm(corpus, { recursive: true, force: true }));
 
 test("a generated corpus is the generator's output; an app's file edited, removed or added is not", async () => {
   assert.equal(await corpusDrift(corpus), null);
-  const latest = await mkdtemp(join(tmpdir(), 'sandburg-corpus-latest-'));
+  const latest = tempDir('sandburg-corpus-latest-');
   try {
     await writeCorpus(latest, 3, 1, true);
     assert.equal(await corpusDrift(latest), null, '--latest, as _corpus.json records it');
