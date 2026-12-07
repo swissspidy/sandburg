@@ -6,7 +6,7 @@
 import { AdapterError, type AdapterContext, type RuntimeAdapter } from '../../host/types.ts';
 import type { FileTree, Framework, InstallReport } from '../../types.ts';
 import { frameworkInfo } from '../../framework.ts';
-import { connectServiceWorker, registerServiceWorker } from '../sw-bridge.ts';
+import { connectServiceWorker, disconnectServiceWorker, registerServiceWorker } from '../sw-bridge.ts';
 import { NodeProcess, exposeWebSockets, hostBase, webSocketPort, type CacheSnapshot } from './process.ts';
 import { WORKSPACE_FILE, type WorkspaceInfo } from '../../node-runtime/links.ts';
 import { DEV_ENV, matchProxy, type ProxyRule } from './scripts.ts';
@@ -119,8 +119,15 @@ const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const root = process.cwd();
 http
   .createServer((req, res) => {
-    let file = path.join(root, decodeURIComponent(new URL(req.url, 'http://localhost').pathname));
-    if (!file.startsWith(root)) file = root;
+    let file;
+    try {
+      file = path.join(root, decodeURIComponent(new URL(req.url, 'http://localhost').pathname));
+    } catch {
+      res.writeHead(400, { 'content-type': 'text/plain' });
+      res.end('Bad request');
+      return;
+    }
+    if (file !== root && !file.startsWith(root + path.sep)) file = root;
     try {
       if (fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
       const body = fs.readFileSync(file);
@@ -512,6 +519,7 @@ export function createAdapter(): RuntimeAdapter {
           if (sent && waitFor) unstored(sent);
         } else if (waitFor && complete && !devCache.token) unstored('the run has no token to store it');
       }
+      disconnectServiceWorker();
       proc?.terminate();
       proc = null;
       compiler?.terminate();

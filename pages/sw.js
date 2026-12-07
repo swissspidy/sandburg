@@ -163,7 +163,8 @@ self.sandburgHooks = {
     const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
     if (e.defaultPrevented || !a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (a.target && a.target !== '_self') || a.hasAttribute('download')) return;
     const to = new URL(a.href, location.href);
-    if (to.origin !== location.origin || to.pathname.startsWith(prefix) || (to.pathname === location.pathname && to.search === location.search)) return;
+    const sameDoc = to.pathname === location.pathname && to.search === location.search && (to.hash !== '' || a.getAttribute('href')?.startsWith('#'));
+    if (to.origin !== location.origin || to.pathname === prefix || to.pathname.startsWith(prefix + '/') || sameDoc) return;
     e.preventDefault();
     location.assign(prefix + to.pathname + to.search + to.hash);
   });

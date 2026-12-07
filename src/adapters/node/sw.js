@@ -11,6 +11,7 @@
  * request the worker asks the host page for a new one.
  */
 let port = null;
+let portWait = null;
 let waiting = [];
 /**
  * A static deployment (the demos, site/) sets these before it imports this file: its own answers to
@@ -31,8 +32,17 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'sandburg-port' && event.ports[0]) {
     event.waitUntil(self.clients.claim());
+    if (port) {
+      port.close();
+      // The host page closed the previous port when it sent this one: settle any in-flight requests
+      // sent over the replaced port so their respondWith promises never hang.
+      for (const [id, reply] of [...replies]) {
+        replies.delete(id);
+        reply({ type: 'error', message: 'the runtime connection was reset' });
+      }
+    }
     port = event.ports[0];
-    // Replies to requests sent on any port the page gave, the current one or an earlier one.
+    portWait = null;
     port.onmessage = (e) => replies.get(e.data.id)?.(e.data);
     // The app is about to load: every app page loads the shim first thing (a script that blocks parsing).
     if (!hooks.fetch) void runtimeScript(new Request(WS_SHIM), WS_SHIM);
@@ -49,15 +59,34 @@ let nextRequestId = 1;
 
 async function getPort() {
   if (port) return port;
-  const clients = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
-  for (const client of clients) {
-    const at = new URL(client.url);
-    if (hooks.isHost ? hooks.isHost(at) : at.pathname.startsWith('/__sandburg/')) client.postMessage({ type: 'sandburg-need-port' });
+  // Coalesce concurrent requests after an idle service-worker restart so only one
+  // sandburg-need-port is sent and the host page hands out a single port.
+  if (!portWait) {
+    portWait = (async () => {
+      const clients = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
+      if (port) return port;
+      for (const client of clients) {
+        const at = URL.parse(client.url);
+        if (at && (hooks.isHost ? hooks.isHost(at) : at.pathname.startsWith('/__sandburg/'))) client.postMessage({ type: 'sandburg-need-port' });
+      }
+      if (port) return port;
+      return new Promise((resolve, reject) => {
+        const onPort = (p) => {
+          clearTimeout(timer);
+          resolve(p);
+        };
+        const timer = setTimeout(() => {
+          const i = waiting.indexOf(onPort);
+          if (i >= 0) waiting.splice(i, 1);
+          reject(new Error('the runtime did not reconnect'));
+        }, 10000);
+        waiting.push(onPort);
+      });
+    })().finally(() => {
+      portWait = null;
+    });
   }
-  return new Promise((resolve, reject) => {
-    waiting.push(resolve);
-    setTimeout(() => reject(new Error('the runtime did not reconnect')), 10000);
-  });
+  return portWait;
 }
 
 self.addEventListener('fetch', (event) => {
@@ -94,7 +123,8 @@ self.addEventListener('fetch', (event) => {
 async function sentByProgram(event) {
   if (!event.clientId) return false;
   const client = await self.clients.get(event.clientId);
-  return client?.type === 'worker' && isRuntime(new URL(client.url));
+  const url = client ? URL.parse(client.url) : null;
+  return client?.type === 'worker' && !!url && isRuntime(url);
 }
 
 /**
@@ -215,6 +245,21 @@ const HAS_FRAME_ANCESTORS = /(^|[;,])[\t\n\f\r ]*frame-ancestors(?=[\t\n\f\r ;,]
 
 const SHIM = (hooks.shim ?? '') + `<script src="${WS_SHIM}"></script>`;
 
+/** How many trailing bytes of `bytes` belong to an incomplete UTF-8 sequence (0..3). */
+function incompleteUtf8Tail(bytes) {
+  const len = bytes.length;
+  for (let back = 1; back <= 3 && back <= len; back++) {
+    const b = bytes[len - back];
+    if ((b & 0xc0) !== 0x80) {
+      const need = b >= 0xc2 && b <= 0xdf ? 2 : b >= 0xe0 && b <= 0xef ? 3 : b >= 0xf0 && b <= 0xf4 ? 4 : 1;
+      return back < need ? back : 0;
+    }
+  }
+  return 0;
+}
+
+const EMPTY_BYTES = new Uint8Array(0);
+
 /**
  * Inserts the WebSocket shim (ws-shim.js) into an HTML page, first thing in <head>, so it runs
  * before any app script. Streams through: only the bytes before <head …> are held back.
@@ -223,6 +268,7 @@ function injectShim() {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let pending = '';
+  let carry = EMPTY_BYTES;
   let done = false;
   const place = (text, final) => {
     const head = /<head\b[^>]*>/i.exec(text);
@@ -234,15 +280,29 @@ function injectShim() {
   return new TransformStream({
     transform(chunk, controller) {
       if (done) return controller.enqueue(chunk);
-      pending += decoder.decode(chunk, { stream: true });
+      let buf = chunk;
+      if (carry.length) {
+        buf = new Uint8Array(carry.length + chunk.length);
+        buf.set(carry);
+        buf.set(chunk, carry.length);
+      }
+      const tail = incompleteUtf8Tail(buf);
+      const head = tail ? buf.subarray(0, buf.length - tail) : buf;
+      carry = tail ? buf.slice(buf.length - tail) : EMPTY_BYTES;
+      pending += decoder.decode(head, { stream: true });
       const out = place(pending, false);
       if (out !== null) {
         done = true;
+        pending = '';
         controller.enqueue(encoder.encode(out));
+        if (carry.length) {
+          controller.enqueue(carry);
+          carry = EMPTY_BYTES;
+        }
       }
     },
     flush(controller) {
-      if (!done) controller.enqueue(encoder.encode(place(pending + decoder.decode(), true)));
+      if (!done) controller.enqueue(encoder.encode(place(pending + decoder.decode(carry), true)));
     },
   });
 }
@@ -252,21 +312,21 @@ function injectShim() {
  * (a server's localhost URL, served by its port): the browser treats its answer as cross-origin.
  */
 async function forward(request, url, path, fromProgram = false) {
+  const body = request.method === 'GET' || request.method === 'HEAD' ? null : await request.arrayBuffer();
   let p;
   try {
     p = await getPort();
   } catch (e) {
     return new Response(String(e.message), { status: 503 });
   }
-  const body = request.method === 'GET' || request.method === 'HEAD' ? null : await request.arrayBuffer();
   const id = nextRequestId++;
   const headers = [];
   request.headers.forEach((value, name) => headers.push([name, value]));
   // Forbidden headers are not in request.headers; servers read Referer (SolidStart's single-flight actions).
   // On a static deployment, the app's own path (without the site's prefix), as the app sees itself.
   if (request.referrer && request.referrer !== 'about:client' && !headers.some(([n]) => n === 'referer')) {
-    const referrer = new URL(request.referrer);
-    headers.push(['referer', hooks.appPath && referrer.origin === self.location.origin ? referrer.origin + hooks.appPath(referrer) : request.referrer]);
+    const referrer = URL.parse(request.referrer);
+    headers.push(['referer', referrer && hooks.appPath && referrer.origin === self.location.origin ? referrer.origin + hooks.appPath(referrer) : request.referrer]);
   }
   p.postMessage({ type: 'request', id, method: request.method, url: path ?? (hooks.appPath ? hooks.appPath(url) : url.pathname + url.search), headers, body, fromProgram }, body ? [body] : []);
   return new Promise((resolve) => {
@@ -311,6 +371,7 @@ async function forward(request, url, path, fromProgram = false) {
         // (A server's localhost URL resolves it against its own origin, which comes back here.)
         if (hooks.sitePath && !path && h.has('location')) h.set('location', hooks.sitePath(h.get('location')));
         let body = NULL_BODY.has(m.status) || request.method === 'HEAD' ? null : stream;
+        if (!body) replies.delete(id);
         // A whole response (the runtime had it all in one task): no more messages for it.
         if (m.type === 'full') {
           replies.delete(id);
@@ -324,7 +385,11 @@ async function forward(request, url, path, fromProgram = false) {
         }
         resolve(new Response(body, { status: m.status, statusText: m.statusText, headers: h }));
       } else if (m.type === 'chunk') {
-        controller.enqueue(new Uint8Array(m.chunk));
+        try {
+          controller.enqueue(m.chunk instanceof Uint8Array ? m.chunk : new Uint8Array(m.chunk));
+        } catch {
+          replies.delete(id);
+        }
       } else if (m.type === 'end') {
         try {
           controller.close();

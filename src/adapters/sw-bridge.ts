@@ -24,6 +24,7 @@ export interface BridgeReply {
 
 /** The current run's handler: a page may run several projects, one after another. */
 let handler: ((r: BridgedRequest, reply: BridgeReply) => void) | null = null;
+let activePort: MessagePort | null = null;
 let listening = false;
 
 let registered: Promise<ServiceWorkerRegistration> | null = null;
@@ -45,6 +46,11 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration> {
   return registered;
 }
 
+/** Clears the active request handler when a run is disposed. */
+export function disconnectServiceWorker(): void {
+  handler = null;
+}
+
 /** Registers the service worker and keeps handing it a port for app requests; resolves once it controls the page. */
 export async function connectServiceWorker(onRequest: (r: BridgedRequest, reply: BridgeReply) => void): Promise<void> {
   handler = onRequest;
@@ -55,10 +61,13 @@ export async function connectServiceWorker(onRequest: (r: BridgedRequest, reply:
   const give = () => {
     const channel = new MessageChannel();
     const port = channel.port1;
+    activePort?.close();
+    activePort = port;
     port.onmessage = (e) => {
       const request = e.data as BridgedRequest;
       const id = request.id;
-      handler?.(request, { postMessage: (m, transfer = []) => port.postMessage({ ...(m as object), id }, transfer), close() {} });
+      if (handler) handler(request, { postMessage: (m, transfer = []) => port.postMessage({ ...(m as object), id }, transfer), close() {} });
+      else port.postMessage({ type: 'error', id, message: 'no app is running' });
     };
     (navigator.serviceWorker.controller ?? registration.active)!.postMessage({ type: 'sandburg-port' }, [channel.port2]);
   };

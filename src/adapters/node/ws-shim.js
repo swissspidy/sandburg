@@ -77,6 +77,8 @@ if (!('__sandburg_ac' in globalThis)) {
       this.binaryType = 'blob';
       this.onopen = this.onmessage = this.onclose = this.onerror = null;
       this._port = channel.port1;
+      this._sending = Promise.resolve();
+      this._pendingSends = 0;
       this._port.onmessage = (e) => this._receive(e.data);
     }
 
@@ -109,19 +111,43 @@ if (!('__sandburg_ac' in globalThis)) {
     send(data) {
       if (this.readyState === CONNECTING) throw new DOMException("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError');
       if (this.readyState !== OPEN) return;
-      if (typeof data === 'string') this._port.postMessage({ type: 'send', data });
-      else if (data instanceof Blob) void data.arrayBuffer().then((buf) => this._port.postMessage({ type: 'send', data: buf }, [buf]));
-      else {
+      const post = (payload, transfer = []) => {
+        if (this.readyState === CLOSED) return;
+        this._port.postMessage({ type: 'send', data: payload }, transfer);
+      };
+      const enqueue = (task) => {
+        this._pendingSends++;
+        this._sending = this._sending.then(task).finally(() => {
+          this._pendingSends--;
+        });
+      };
+      if (typeof data === 'string') {
+        if (this._pendingSends > 0) enqueue(() => post(data));
+        else post(data);
+      } else if (data instanceof Blob) {
+        const read = data.arrayBuffer();
+        enqueue(() =>
+          read.then(
+            (buf) => post(buf, [buf]),
+            () => {},
+          ),
+        );
+      } else {
         const view = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
         const copy = view.slice().buffer;
-        this._port.postMessage({ type: 'send', data: copy }, [copy]);
+        if (this._pendingSends > 0) enqueue(() => post(copy, [copy]));
+        else post(copy, [copy]);
       }
     }
 
     close(code = 1000, reason = '') {
       if (this.readyState === CLOSING || this.readyState === CLOSED) return;
       this.readyState = CLOSING;
-      this._port.postMessage({ type: 'close', code, reason });
+      const sendClose = () => {
+        if (this.readyState !== CLOSED) this._port.postMessage({ type: 'close', code, reason });
+      };
+      if (this._pendingSends > 0) this._sending = this._sending.then(sendClose);
+      else sendClose();
     }
   }
   for (const [name, value] of Object.entries({ CONNECTING, OPEN, CLOSING, CLOSED })) {
@@ -139,10 +165,12 @@ if (!('__sandburg_ac' in globalThis)) {
  */
 (() => {
   if (window.fetch.__sandburg) return;
-  const re = /^(?:https?:)?\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d+)(\/[^#]*)?/;
+  const re = /^(?:https?:)?\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d+)(?:([/?][^#]*)|(?=#|$))/;
   const map = (u) => {
     const m = re.exec(String(u instanceof Request ? u.url : u));
-    return m ? `/__sandburg_backend/${m[1]}${m[2] || '/'}` : null;
+    if (!m) return null;
+    const rest = !m[2] ? '/' : m[2].startsWith('?') ? `/${m[2]}` : m[2];
+    return `/__sandburg_backend/${m[1]}${rest}`;
   };
   const fetch = window.fetch;
   window.fetch = function (input, init) {

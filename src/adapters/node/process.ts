@@ -73,8 +73,8 @@ const PREFETCH_MAX = 1 << 30;
  * failed) and length, then the bytes; the memory grows to the bundle's size (its maximum reserves
  * address space only). Null where there is no shared memory.
  */
-function prefetchBundle(url: string | null | undefined, done?: (bytes: Uint8Array | null) => void): SharedArrayBuffer | null {
-  if (!url || !globalThis.crossOriginIsolated) return null;
+function prefetchBundle(url: string | null | undefined, signal: AbortSignal, done?: (bytes: Uint8Array | null) => void): SharedArrayBuffer | null {
+  if (!url || !globalThis.crossOriginIsolated || signal.aborted) return null;
   let sab: SharedArrayBuffer;
   try {
     sab = new SharedArrayBuffer(8, { maxByteLength: 8 + PREFETCH_MAX });
@@ -82,7 +82,10 @@ function prefetchBundle(url: string | null | undefined, done?: (bytes: Uint8Arra
     return null;
   }
   const state = new Int32Array(sab, 0, 2);
+  let settled = false;
   const settle = (status: number, length = 0) => {
+    if (settled) return;
+    settled = true;
     Atomics.store(state, 1, length);
     Atomics.store(state, 0, status);
     Atomics.notify(state, 0);
@@ -91,16 +94,24 @@ function prefetchBundle(url: string | null | undefined, done?: (bytes: Uint8Arra
   };
   const t0 = performance.now();
   void (async () => {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     if (!res.ok || !res.body) return settle(2);
     const declared = Number(res.headers.get('content-length'));
+    if (declared > PREFETCH_MAX) {
+      await res.body.cancel().catch(() => {});
+      return settle(2);
+    }
     let length = 0;
     if (declared > 0) sab.grow(8 + declared);
     // Written as it arrives: no copy of the whole body first.
     const reader = res.body.getReader();
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      const { done: finished, value } = await reader.read();
+      if (finished) break;
+      if (signal.aborted || length + value.length > PREFETCH_MAX) {
+        await reader.cancel().catch(() => {});
+        return settle(2);
+      }
       if (8 + length + value.length > sab.byteLength) sab.grow(Math.min(8 + PREFETCH_MAX, Math.max(8 + length + value.length, sab.byteLength * 2)));
       new Uint8Array(sab, 8 + length, value.length).set(value);
       length += value.length;
@@ -207,6 +218,8 @@ export class NodeProcess {
   private exitWaiters: ((exited: boolean) => void)[] = [];
   private worker: Worker;
   private terminated = false;
+  private abort = new AbortController();
+  private sideCompiledPort: MessagePort | null = null;
   private crashes = new BroadcastChannel('sandburg-wasm-thread-crash');
   private ready = false;
   private waiters = new Set<() => void>();
@@ -225,8 +238,8 @@ export class NodeProcess {
   private nextId = 1;
   private label: string;
   private partial = { stdout: '', stderr: '' };
-  private trees = new Map<number, (files: Record<string, CacheFile>) => void>();
-  private projectReadsAnswers = new Map<number, (answer: { reads: string[] | null; installed: boolean[] }) => void>();
+  private trees = new Map<number, { resolve: (files: Record<string, CacheFile>) => void; reject: (err: Error) => void }>();
+  private projectReadsAnswers = new Map<number, (answer: { reads: string[] | null; installed: boolean[] } | null) => void>();
   private caches = new Map<number, (cache: CacheSnapshot | null) => void>();
   /** When the page last sent the runtime a request or heard from it (see activity()). */
   private lastActivity = performance.now();
@@ -237,23 +250,27 @@ export class NodeProcess {
     this.worker = opts.worker ?? new Worker(`${base}/node-worker.js`);
     const prefetched: Record<string, SharedArrayBuffer> = {};
     for (const url of [opts.preload, opts.filesBundle]) {
-      const sab = prefetchBundle(url);
+      const sab = prefetchBundle(url, this.abort.signal);
       if (url && sab) prefetched[url] = sab;
     }
     // The bundle's large files, from the start (the runtime would ask for them only once it has read
     // the bundle, ~0.4 s later): Turbopack's 146 MB WebAssembly binary, which the page also compiles
     // off its thread, for the program's synchronous compile to take (compiledOnSide in host-files.ts).
     const sideCompiled = opts.installKey && opts.sideFiles?.length ? new MessageChannel() : null;
+    this.sideCompiledPort = sideCompiled?.port1 ?? null;
+    const postCompiled = (rel: string, module: WebAssembly.Module | null) => {
+      if (!this.terminated) this.sideCompiledPort?.postMessage({ rel, module });
+    };
     for (const rel of opts.installKey ? (opts.sideFiles ?? []) : []) {
       const url = sideFileUrl(base, opts.installKey!, rel);
-      const sab = prefetchBundle(url, (bytes) => {
-        if (!rel.endsWith('.wasm')) return;
+      const sab = prefetchBundle(url, this.abort.signal, (bytes) => {
+        if (!rel.endsWith('.wasm') || this.terminated) return;
         // Answered whatever becomes of it: Next.js waits for the module before it loads its bindings.
-        if (!bytes) return sideCompiled!.port1.postMessage({ rel, module: null });
+        if (!bytes) return postCompiled(rel, null);
         // A copy: WebAssembly does not compile from shared memory.
         void WebAssembly.compile(bytes.slice()).then(
-          (module) => sideCompiled!.port1.postMessage({ rel, module }),
-          () => sideCompiled!.port1.postMessage({ rel, module: null }),
+          (module) => postCompiled(rel, module),
+          () => postCompiled(rel, null),
         );
       });
       if (sab) prefetched[url] = sab;
@@ -540,6 +557,12 @@ export class NodeProcess {
    * send/close from the page and open/message/close back.
    */
   connectWebSocket(port: number, url: string, protocols: string[], channel: MessagePort): void {
+    const gone = this.terminated ? `${this.label} stopped` : this.failure ? `${this.label} crashed: ${this.failure.message.split('\n')[0]}` : null;
+    if (gone) {
+      channel.postMessage({ type: 'close', code: 1006, reason: gone, wasClean: false, error: true });
+      channel.close();
+      return;
+    }
     const id = this.nextId++;
     this.sockets.set(id, channel);
     const target = new URL(url);
@@ -564,9 +587,10 @@ export class NodeProcess {
 
   /** The project's files whose path matches `match` (a regular expression's source), outside node_modules and dot directories, as base64. */
   readTree(match: string): Promise<Record<string, CacheFile>> {
+    if (this.terminated || this.failure) return Promise.reject(this.failure ?? new Error(`${this.label} stopped`));
     const id = this.nextId++;
-    return new Promise((resolve) => {
-      this.trees.set(id, resolve);
+    return new Promise((resolve, reject) => {
+      this.trees.set(id, { resolve, reject });
       this.send({ type: 'read-tree', id, match });
     });
   }
@@ -577,6 +601,7 @@ export class NodeProcess {
    * null when the runtime does not answer within `timeoutMs` (it is not waited for after that).
    */
   projectReads(packages: { name: string; from: string }[], timeoutMs = 3_000): Promise<{ reads: string[] | null; installed: boolean[] } | null> {
+    if (this.terminated || this.failure) return Promise.resolve(null);
     const id = this.nextId++;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -602,6 +627,7 @@ export class NodeProcess {
    * run() tracks changed since the program started.
    */
   readCache(dirs: string[], { bytes, ifChanged = false }: { bytes: boolean; ifChanged?: boolean }): Promise<CacheSnapshot | null> {
+    if (this.terminated || this.failure) return Promise.resolve(null);
     const id = this.nextId++;
     return new Promise((resolve) => {
       this.caches.set(id, resolve);
@@ -635,6 +661,9 @@ export class NodeProcess {
   /** Stops the runtime: requests still waiting, and any sent after, are answered with an error. */
   terminate(): void {
     this.terminated = true;
+    this.abort.abort();
+    this.sideCompiledPort?.close();
+    this.sideCompiledPort = null;
     this.crashes.close();
     this.worker.terminate();
     this.settlePending(`${this.label} stopped`);
@@ -698,7 +727,7 @@ export class NodeProcess {
         break;
       case 'tree':
         if (tracing()) traceTransfer({ hop: 'runtime→page postMessage', what: 'tree', bytes: Object.values(m.files).reduce((n, f) => n + f.base64.length, 0), encoding: 'base64', ms: 0 });
-        this.trees.get(m.id)?.(m.files);
+        this.trees.get(m.id)?.resolve(m.files);
         this.trees.delete(m.id);
         break;
       case 'project-reads':
@@ -763,15 +792,25 @@ export class NodeProcess {
       case 'ws-message':
         this.sockets.get(m.id)?.postMessage({ type: 'message', data: m.data }, typeof m.data === 'string' ? [] : [m.data]);
         break;
-      case 'ws-reject':
+      case 'ws-reject': {
         opts.log('stderr', `WebSocket connection refused (${m.status}): ${m.message}`);
-        this.sockets.get(m.id)?.postMessage({ type: 'close', code: 1006, reason: '', wasClean: false, error: true });
-        this.sockets.delete(m.id);
+        const port = this.sockets.get(m.id);
+        if (port) {
+          port.postMessage({ type: 'close', code: 1006, reason: '', wasClean: false, error: true });
+          port.close();
+          this.sockets.delete(m.id);
+        }
         break;
-      case 'ws-closed':
-        this.sockets.get(m.id)?.postMessage({ type: 'close', code: m.code, reason: m.reason, wasClean: m.wasClean });
-        this.sockets.delete(m.id);
+      }
+      case 'ws-closed': {
+        const port = this.sockets.get(m.id);
+        if (port) {
+          port.postMessage({ type: 'close', code: m.code, reason: m.reason, wasClean: m.wasClean });
+          port.close();
+          this.sockets.delete(m.id);
+        }
         break;
+      }
       case 'response-chunk':
         this.pending.get(m.id)?.postMessage({ type: 'chunk', chunk: m.chunk }, [m.chunk.buffer]);
         break;
@@ -822,6 +861,20 @@ export class NodeProcess {
     }
     this.pending.clear();
     this.sent.clear();
+    this.answering.clear();
+    this.fromProgram.clear();
+    for (const { reject } of this.trees.values()) reject(new Error(message));
+    this.trees.clear();
+    for (const resolve of this.caches.values()) resolve(null);
+    this.caches.clear();
+    for (const resolve of this.projectReadsAnswers.values()) resolve(null);
+    this.projectReadsAnswers.clear();
+    for (const resolve of this.exitWaiters.splice(0)) resolve(false);
+    for (const port of this.sockets.values()) {
+      port.postMessage({ type: 'close', code: 1006, reason: message, wasClean: false });
+      port.close();
+    }
+    this.sockets.clear();
   }
 
   private until(cond: () => boolean): Promise<void> {
