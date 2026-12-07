@@ -36,8 +36,9 @@ const ERRORS: Record<string, string> = {
   ENOTEMPTY: 'directory not empty',
   EINVAL: 'invalid argument',
   EBADF: 'bad file descriptor',
+  EBUSY: 'resource busy or locked',
 };
-const ERRNO: Record<string, number> = { EFBIG: 27, ENOENT: 2, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, ENOTEMPTY: 39, EINVAL: 22, EBADF: 9 };
+const ERRNO: Record<string, number> = { EFBIG: 27, ENOENT: 2, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, ENOTEMPTY: 39, EINVAL: 22, EBADF: 9, EBUSY: 16 };
 
 interface FileNode {
   data: Uint8Array | null; // null: not fetched yet (remote)

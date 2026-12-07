@@ -89,13 +89,21 @@ export class RemoteVfs extends Vfs {
         this.rpcHeader = header;
       }
       this.post({ type: 'vfs-rpc', sab, op, args });
-      if (Atomics.wait(header, 0, 0, PARENT_PATIENCE_MS) === 'timed-out') {
+      const patienceDeadline = performance.now() + PARENT_PATIENCE_MS;
+      while (Atomics.load(header, 0) === 0) {
+        const left = patienceDeadline - performance.now();
+        if (left <= 0 || Atomics.wait(header, 0, 0, left) === 'timed-out') break;
+      }
+      if (Atomics.load(header, 0) === 0) {
         if (!this.stalled || Atomics.load(this.stalled, 0) !== 0) this.stalledSince = performance.now() - PARENT_PATIENCE_MS;
         this.stalled = header;
         let answer = READ_OPS.has(op) ? this.fallback(op, args, false) : undefined;
         if (!answer && READ_OPS.has(op)) {
-          const left = this.blockedMs - (performance.now() - this.stalledSince);
-          if (left <= 0 || Atomics.wait(header, 0, 0, left) === 'timed-out') answer = this.fallback(op, args, true);
+          while (Atomics.load(header, 0) === 0) {
+            const left = this.blockedMs - (performance.now() - this.stalledSince);
+            if (left <= 0 || Atomics.wait(header, 0, 0, left) === 'timed-out') break;
+          }
+          if (Atomics.load(header, 0) === 0) answer = this.fallback(op, args, true);
         }
         if (answer) {
           // Detach the stalled buffer so a late reply from the parent cannot overwrite the next call.
@@ -108,6 +116,7 @@ export class RemoteVfs extends Vfs {
         }
         while (Atomics.load(header, 0) === 0) Atomics.wait(header, 0, 0);
       }
+      if (this.stalled === header) this.stalled = null;
       const status = Atomics.load(header, 0); // 1 ok, 2 error, 3 needs a bigger buffer
       const length = Atomics.load(header, 1);
       if (status === 3) {

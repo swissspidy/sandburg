@@ -650,6 +650,9 @@ test('npm run run passes args after script name, exit defaults to $? and rejects
 
   assert.equal(await run('false; exit').exit, 1);
   assert.equal(await run('true; exit').exit, 0);
+  assert.equal(await run('exit -1').exit, 255);
+  assert.equal(await run('exit +5').exit, 5);
+  assert.equal(await run('exit 9007199254740993').exit, 1);
   const badExit = run('exit nope');
   assert.equal(await badExit.exit, 2);
   assert.match(badExit.err.join(''), /numeric argument required/);

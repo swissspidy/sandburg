@@ -75,7 +75,7 @@ export function patchUtf8(): void {
   };
   const slice = (buf: Uint8Array, start?: unknown, end?: unknown) => {
     const s = typeof start === 'number' && !Number.isNaN(start) ? Math.max(0, Math.min(buf.length, Math.trunc(start))) : 0;
-    const e = typeof end === 'number' && !Number.isNaN(end) ? Math.max(0, Math.min(buf.length, Math.trunc(end))) : buf.length;
+    const e = typeof end !== 'number' ? buf.length : Number.isNaN(end) ? 0 : Math.max(0, Math.min(buf.length, Math.trunc(end)));
     if (e <= s) return '';
     const view = buf.subarray(s, e);
     return decoder.decode(typeof SharedArrayBuffer !== 'undefined' && view.buffer instanceof SharedArrayBuffer ? new Uint8Array(view) : view);
@@ -208,7 +208,7 @@ export function patchBase64(): void {
     const name = typeof enc === 'string' && this.length > 64 ? enc.toLowerCase() : '';
     if (name !== 'base64' && name !== 'base64url') return toString.call(this, enc, start, end);
     const s = typeof start === 'number' && !Number.isNaN(start) ? Math.max(0, Math.min(this.length, Math.trunc(start))) : 0;
-    const e = typeof end === 'number' && !Number.isNaN(end) ? Math.max(0, Math.min(this.length, Math.trunc(end))) : this.length;
+    const e = typeof end !== 'number' ? this.length : Number.isNaN(end) ? 0 : Math.max(0, Math.min(this.length, Math.trunc(end)));
     return e <= s ? '' : native.call(this.subarray(s, e), name === 'base64url' ? URL_SAFE : undefined);
   };
 }

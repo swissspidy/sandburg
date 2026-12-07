@@ -191,7 +191,7 @@ test('a file is installed until it is written, renamed or read into memory; a la
 test('rmdir refuses to remove the root directory even recursively', () => {
   const vfs = new Vfs(() => new Uint8Array());
   vfs.mkdir('/app');
-  assert.throws(() => vfs.rmdir('/', true), { code: 'EBUSY' });
+  assert.throws(() => vfs.rmdir('/', true), { code: 'EBUSY', errno: -16, message: /resource busy or locked/ });
   assert.equal(vfs.kind('/'), 'dir');
   assert.deepEqual(vfs.readdir('/'), ['app']);
 });

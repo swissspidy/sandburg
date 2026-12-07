@@ -24,12 +24,13 @@ function settle(shared: SharedArrayBuffer, out: string | null): void {
 
 class StubWorker {
   onerror: ((e: { preventDefault(): void }) => void) | null = null;
-  postMessage(m: { alive?: SharedArrayBuffer } & Partial<Sent>): void {
-    if (m.alive) {
-      alive = m.alive;
+  postMessage(m: { alive?: SharedArrayBuffer } & Partial<Sent>, transfer?: Transferable[]): void {
+    const cloned = transfer?.length ? structuredClone(m, { transfer }) : m;
+    if (cloned.alive) {
+      alive = cloned.alive;
       return;
     }
-    const message = m as Sent;
+    const message = cloned as Sent;
     sent.push(message);
     const out = answer?.(message);
     // undefined: no answer (a helper that hangs)
@@ -183,4 +184,16 @@ test('a file written in pieces for longer than the streaming window is still sen
   const sends = sent.filter((m) => m.path === file);
   assert.equal(sends.length, 2);
   assert.equal(new TextDecoder().decode(sends[1].bytes), pieces.join(''));
+});
+
+test('transferring a Buffer-backed VFS file copies its bytes without detaching the VFS pool', async () => {
+  start();
+  answer = (m) => `compiled:${new TextDecoder().decode(m.bytes)}`;
+  const file = `${DIR}/pooled.js`;
+  const source = Buffer.from('module.exports = async () => "pooled";');
+  vfs.write(file, source);
+  await tick();
+  assert.equal(source.buffer.byteLength > 0, true);
+  assert.equal(new TextDecoder().decode(vfs.read(file)), 'module.exports = async () => "pooled";');
+  assert.equal(compiledAhead(file), 'compiled:module.exports = async () => "pooled";');
 });

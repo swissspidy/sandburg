@@ -325,10 +325,12 @@ test('node-runtime core: Request/Response Content-Type, AsyncLocalStorage bind/d
           sabView.set(Buffer.from('x'.repeat(80)));
           const sabBuf = Buffer.from(sab, 0, 80);
           assert.equal(sabBuf.toString('utf8'), 'x'.repeat(80));
-          assert.equal(sabBuf.toString('utf8', NaN, NaN), 'x'.repeat(80));
+          assert.equal(sabBuf.toString('utf8', NaN, NaN), '');
+          assert.equal(sabBuf.toString('utf8', NaN), 'x'.repeat(80));
+          assert.equal(sabBuf.toString('base64', 0, NaN), '');
           assert.throws(() => Buffer.alloc(100).write('a'.repeat(80), -1));
 
-          // 4. MessagePort transfer GAP + hasRef + once after receiveMessageOnPort
+          // 4. MessagePort transfer GAP + hasRef + once after receiveMessageOnPort + normal/once dedupe
           const { port1, port2 } = new MessageChannel();
           assert.equal(port1.hasRef(), false);
           port1.ref();
@@ -348,13 +350,25 @@ test('node-runtime core: Request/Response Content-Type, AsyncLocalStorage bind/d
           p3.port2.start();
           const onceVal = await new Promise((r) => p3.port2.addEventListener('message', (e) => r(e.data), { once: true }));
           assert.equal(onceVal, 'event-read');
-          port1.close(); port2.close(); extra.port2.close(); p3.port1.close(); p3.port2.close();
+          const p4 = new MessageChannel();
+          let dedupeHits = 0;
+          const dupFn = () => { dedupeHits++; };
+          p4.port2.addEventListener('message', dupFn);
+          p4.port2.addEventListener('message', dupFn, { once: true });
+          p4.port2.start();
+          p4.port1.postMessage('ping');
+          await new Promise((r) => setTimeout(r, 20));
+          assert.equal(dedupeHits, 1);
+          port1.close(); port2.close(); extra.port2.close(); p3.port1.close(); p3.port2.close(); p4.port1.close(); p4.port2.close();
 
           // 5. util, url, crypto, zlib, events, stream
           await util.aborted(AbortSignal.abort());
           assert.equal(util.types.isAnyArrayBuffer(new SharedArrayBuffer(4)), true);
           assert.equal(url.domainToUnicode('xn--mnchen-3ya.de'), 'münchen.de');
           assert.equal(url.domainToASCII('bad host!'), '');
+          assert.equal(url.domainToASCII('[::1]'), '[::1]');
+          assert.equal(url.domainToASCII('%65xample.com'), 'example.com');
+          assert.equal(url.domainToASCII('example.com:80'), '');
           assert.equal(new crypto.Hash('sha256').update('hi').digest('hex'), crypto.createHash('sha256').update('hi').digest('hex'));
           assert.equal(new crypto.Hmac('sha256', 'k').update('hi').digest('hex'), crypto.createHmac('sha256', 'k').update('hi').digest('hex'));
           assert.equal(zlib.crc32(new Uint16Array([0x6261])), zlib.crc32('ab'));
@@ -364,6 +378,17 @@ test('node-runtime core: Request/Response Content-Type, AsyncLocalStorage bind/d
           ee.on('error', () => { errCount++; });
           ee.emit('error', new Error('boom'));
           assert.equal(errCount, 1);
+          // Explicit 'error' emit still routes async rejection to captureRejectionSymbol.
+          const eeCap = new EventEmitter({ captureRejections: true });
+          const captured = new Promise((r) => { eeCap[EventEmitter.captureRejectionSymbol] = (e) => r(e.message); });
+          eeCap.on('error', async () => { throw new Error('async-err'); });
+          eeCap.emit('error', new Error('trigger'));
+          assert.equal(await captured, 'async-err');
+
+          // Writable.toWeb abort on idle writable does not emit an unhandled 'error'.
+          const idleWritable = new stream.Writable({ write(_c, _e, cb) { cb(); } });
+          await stream.Writable.toWeb(idleWritable).abort(new Error('cancel-idle'));
+          assert.equal(idleWritable.destroyed, true);
 
           // stream.Readable.fromWeb objectMode & zero-length chunk
           const objWeb = new ReadableStream({

@@ -82,6 +82,7 @@ export class WsClientCodec {
     if (this.start === this.len) {
       this.start = 0;
       this.len = 0;
+      if (this.buffer.length > 65536) this.buffer = new Uint8Array(0);
     } else if (this.start >= this.buffer.length >>> 1 && this.start >= 4096) {
       this.buffer.copyWithin(0, this.start, this.len);
       this.len -= this.start;

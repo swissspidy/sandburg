@@ -246,44 +246,57 @@ export function installNodeMessagePorts(): void {
     seen.set(e, out);
     return out;
   };
-  const wrappers = new WeakMap<object, EventListener>();
-  const onceWrappers = new WeakMap<object, EventListener>();
+  interface ListenerEntry {
+    wrapper: EventListener;
+    once: boolean;
+    registered: boolean;
+  }
+  const registrations = new WeakMap<MessagePort, WeakMap<object, { bubble?: ListenerEntry; capture?: ListenerEntry }>>();
+  const captureFlag = (options: unknown) => (typeof options === 'boolean' ? options : !!(options as AddEventListenerOptions | undefined)?.capture);
   type Listen = (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) => void;
   const addEventListener = MessagePort.prototype.addEventListener as Listen;
   const removeEventListener = MessagePort.prototype.removeEventListener as Listen;
   P.addEventListener = function (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) {
     if (type !== 'message' || !listener) return addEventListener.call(this, type, listener, options);
+    const capture = captureFlag(options);
     const isOnce = typeof options === 'object' && options !== null && !!(options as AddEventListenerOptions).once;
-    if (isOnce) {
-      const opts = { ...(options as AddEventListenerOptions), once: false };
-      let wrapper = onceWrappers.get(listener);
-      if (!wrapper) {
-        wrapper = function (this: MessagePort, e: Event) {
-          const event = unwrap(this, e as MessageEvent);
-          if (!event) return;
-          removeEventListener.call(this, type, wrapper!, opts);
-          if (typeof listener === 'function') listener.call(this, event);
-          else listener.handleEvent(event);
-        };
-        onceWrappers.set(listener, wrapper);
-      }
-      return addEventListener.call(this, type, wrapper, opts);
-    }
-    let wrapper = wrappers.get(listener);
-    if (!wrapper) {
-      wrapper = function (this: MessagePort, e: Event) {
+    const signal = typeof options === 'object' && options !== null ? (options as AddEventListenerOptions).signal : undefined;
+    if (signal?.aborted) return;
+    let byListener = registrations.get(this);
+    if (!byListener) registrations.set(this, (byListener = new WeakMap()));
+    let slots = byListener.get(listener);
+    if (!slots) byListener.set(listener, (slots = {}));
+    const slot = capture ? 'capture' : 'bubble';
+    if (slots[slot]?.registered) return;
+    const entry: ListenerEntry = {
+      once: isOnce,
+      registered: true,
+      wrapper: function (this: MessagePort, e: Event) {
         const event = unwrap(this, e as MessageEvent);
         if (!event) return;
+        if (entry.once) {
+          entry.registered = false;
+          removeEventListener.call(this, type, entry.wrapper, capture);
+        }
         if (typeof listener === 'function') listener.call(this, event);
         else listener.handleEvent(event);
-      };
-      wrappers.set(listener, wrapper);
-    }
-    return addEventListener.call(this, type, wrapper, options);
+      },
+    };
+    slots[slot] = entry;
+    if (signal) signal.addEventListener('abort', () => { entry.registered = false; }, { once: true });
+    const nativeOpts = typeof options === 'object' && options !== null ? { ...(options as AddEventListenerOptions), once: false } : options;
+    return addEventListener.call(this, type, entry.wrapper, nativeOpts);
   };
   P.removeEventListener = function (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) {
-    if (listener && onceWrappers.has(listener)) removeEventListener.call(this, type, onceWrappers.get(listener)!, options);
-    return removeEventListener.call(this, type, (listener && wrappers.get(listener)) ?? listener, options);
+    if (type === 'message' && listener) {
+      const slot = captureFlag(options) ? 'capture' : 'bubble';
+      const entry = registrations.get(this)?.get(listener)?.[slot];
+      if (entry) {
+        entry.registered = false;
+        return removeEventListener.call(this, type, entry.wrapper, options);
+      }
+    }
+    return removeEventListener.call(this, type, listener, options);
   };
   const handlers = new WeakMap<MessagePort, EventListener>();
   Object.defineProperty(P, 'onmessage', {

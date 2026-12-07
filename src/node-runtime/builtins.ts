@@ -243,7 +243,31 @@ export function buildBuiltins() {
           });
         }),
       abort(reason) {
-        (node as unknown as { destroy?: (err?: unknown) => void }).destroy?.(reason);
+        const destroyable = node as unknown as { destroy?: (err?: unknown) => void; destroyed?: boolean };
+        const destroy = destroyable.destroy;
+        if (typeof destroy !== 'function' || destroyable.destroyed) return;
+        return new Promise<void>((resolve) => {
+          const swallow = () => {};
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            node.removeListener('close', finish);
+            node.removeListener('error', onError);
+            node.removeListener('error', swallow);
+            resolve();
+          };
+          const onError = () => finish();
+          if (reason !== undefined) node.once('error', onError);
+          else node.once('error', swallow);
+          node.once('close', finish);
+          if (reason === undefined) destroy.call(node);
+          else destroy.call(node, reason);
+          // Streams with emitClose: false and no error never emit 'close' or 'error'.
+          queueMicrotask(() => {
+            if (!settled && destroyable.destroyed) finish();
+          });
+        });
       },
     });
 
@@ -325,10 +349,13 @@ export function buildBuiltins() {
       return new URL(`file://${abs.split('/').map(encodeURIComponent).join('/')}`);
     },
     domainToASCII: (d: string) => {
-      if (!d || /[\0-\x20#%/:<>?@[\\\]^|]/.test(d)) return '';
+      if (!d || /[\0-\x08\x0b\x0c\x0e-\x20<>^|]/.test(d)) return '';
+      const authority = d.split(/[/?#]/, 1)[0];
+      if (!authority || authority.includes('@') || (!authority.startsWith('[') && authority.includes(':')) || (authority.startsWith('[') && /\]:/.test(authority))) return '';
       try {
-        const host = new URL(`http://${d}`).hostname;
-        return host.includes('%') ? '' : host;
+        const parsed = new URL(`http://${d}`);
+        if (parsed.port || parsed.username || parsed.password) return '';
+        return parsed.hostname;
       } catch {
         return '';
       }

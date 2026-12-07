@@ -806,7 +806,6 @@ const requestBodies = new Map<number, Dispatched>();
 function settle(id: number) {
   inflight.delete(id);
   requestAborts.delete(id);
-  requestBodies.delete(id);
 }
 
 /** The client of a request from the parent went away: its server learns it (or the nested runtime it went on to). */

@@ -297,7 +297,6 @@ function loopbackRequest(m: Extract<ToParent, { type: 'lb-request' }>, from: glo
     open = false;
     servingLoopback.delete(bridge);
     cancels.delete(id);
-    bodies.delete(id);
     return was;
   };
   const cancels = loopbackCancels.get(from) ?? new Map<number, () => void>();

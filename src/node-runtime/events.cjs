@@ -47,7 +47,7 @@ EventEmitter.init = function init(opts) {
 const baseEmit = Base.prototype.emit;
 Base.prototype.emit = function emit(type, ...args) {
   if (type === 'error' && this._events?.[errorMonitor] !== undefined) baseEmit.call(this, errorMonitor, ...args);
-  if (this[kCapture] !== true || type === 'error') return baseEmit.call(this, type, ...args);
+  if (this[kCapture] !== true) return baseEmit.call(this, type, ...args);
   const handler = this._events?.[type];
   if (handler === undefined) return baseEmit.call(this, type, ...args);
   for (const listener of typeof handler === 'function' ? [handler] : handler.slice()) {

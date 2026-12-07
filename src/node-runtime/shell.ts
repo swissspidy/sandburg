@@ -585,7 +585,8 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
           host.write(2, `sh: exit: ${args[0]}: numeric argument required\n`);
           return later(2, undefined, true);
         }
-        return later(((Number(args[0]) % 256) + 256) % 256, undefined, true);
+        const raw = args[0].startsWith('+') ? args[0].slice(1) : args[0];
+        return later(Number(((BigInt(raw) % 256n) + 256n) % 256n), undefined, true);
       }
       case 'sleep': {
         const seconds = sleepSeconds(args);
