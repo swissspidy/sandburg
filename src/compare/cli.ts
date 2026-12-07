@@ -23,18 +23,18 @@ export async function compareCommand(
 ): Promise<number> {
   const session = testing.session?.(sessionOptions) ?? new Session(sessionOptions);
   const reference = testing.reference ?? dockerReference();
-  /** The session's open, once started; whether it opened (then it is closed at the end). */
   let opening: Promise<void> | null = null;
+  let closing: Promise<void> | null = null;
   let opened = false;
+  const close = () => (closing ??= session.close());
   // Ctrl-C (Ctrl-Break on Windows, or a kill) removes the reference's containers and project copies
   // and closes the browser, then exits 130 (149, 143: see STOP_SIGNALS). Runs it cut short are not
   // reported. One while the browser launches closes it once it has.
-  const stop = (signal: StopSignal) => {
+  const stop = async (signal: StopSignal) => {
     warn(`${signal}: removing the reference's containers`);
-    return reference
-      .disposeAll()
-      .then(() => opening?.catch(() => {}))
-      .then(() => session.close());
+    await reference.disposeAll().catch(() => {});
+    await opening?.catch(() => {});
+    await close();
   };
   try {
     return await untilStopped(Object.keys(STOP_SIGNALS) as StopSignal[], stop, async (stopping) => {
@@ -68,7 +68,7 @@ export async function compareCommand(
   } finally {
     // A session that did not open has nothing to close (its open's error is the outcome). A signal
     // can no longer come meanwhile: untilStopped has given the signals back.
-    if (opened) await session.close();
+    if (opened) await close();
   }
 }
 

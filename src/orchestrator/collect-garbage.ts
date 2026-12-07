@@ -105,7 +105,10 @@ function relay(send: Send, listen: On, sessionId: string, timeoutMs: number): [S
     const list = listeners.get(event) ?? [];
     list.push(listener);
     listeners.set(event, list);
-    return () => list.splice(list.indexOf(listener), 1);
+    return () => {
+      const idx = list.indexOf(listener);
+      if (idx >= 0) list.splice(idx, 1);
+    };
   };
   return [childSend, childOn];
 }

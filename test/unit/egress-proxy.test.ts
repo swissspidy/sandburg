@@ -291,3 +291,46 @@ test("an HTTPS_PROXY password that does not percent-decode fails its CONNECT wit
     await proxy.close();
   }
 });
+
+test('an upstream proxy sending unbounded CONNECT headers without CRLFCRLF fails with 502', { timeout: 10_000 }, async () => {
+  const upstream = await upstreamProxy((sock) => {
+    sock.write('HTTP/1.1 200 OK\r\nX-Pad: ' + 'a'.repeat(20_000));
+  });
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    assert.match(await rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'), / 502 /);
+    assert.match(stats.failed[0]?.reason ?? '', /exceeded/);
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
+});
+
+test('NO_PROXY=* bypasses HTTPS_PROXY', { timeout: 10_000 }, async () => {
+  let hitUpstream = false;
+  const upstream = await upstreamProxy((sock) => {
+    hitUpstream = true;
+    sock.end('HTTP/1.1 500 Nope\r\n\r\n');
+  });
+  const prevNoProxy = process.env.NO_PROXY;
+  process.env.NO_PROXY = '*';
+  const target = createServer((sock) => sock.end('direct'));
+  await new Promise<void>((r) => target.listen(0, '127.0.0.1', r));
+  const targetPort = (target.address() as { port: number }).port;
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    const res = await rawRequest(proxy.port, `CONNECT 127.0.0.1:${targetPort} HTTP/1.1\r\nHost: 127.0.0.1:${targetPort}\r\n\r\n`);
+    assert.match(res, / 200 /);
+    assert.equal(hitUpstream, false);
+  } finally {
+    if (prevNoProxy === undefined) delete process.env.NO_PROXY;
+    else process.env.NO_PROXY = prevNoProxy;
+    upstream.restore();
+    await proxy.close();
+    await new Promise<void>((r) => target.close(() => r()));
+  }
+});

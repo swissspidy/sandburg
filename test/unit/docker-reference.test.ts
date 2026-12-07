@@ -353,3 +353,13 @@ test('an Angular project with a start script and no dev script is one the refere
   assert.deepEqual(run.probe(project('angular', { build: 'ng build' })), { verdict: 'unsupported', reason: 'package.json has no "start" script' });
   assert.deepEqual(run.probe(project('vite', { start: 'vite' })), { verdict: 'unsupported', reason: 'package.json has no "dev" script' });
 });
+
+test('mount rejects project file paths that escape the mount directory', async () => {
+  const workDir = tempDir('sandburg-ref-');
+  const run = dockerReference({ workDir, docker: fakeDocker({}).docker })();
+  const badProject: Project = { ...project, files: { '../outside.txt': 'x' } };
+  await withProxy(undefined, async () => {
+    await assert.rejects(run.mount(badProject), /escapes mount directory/);
+  });
+  await run.dispose();
+});

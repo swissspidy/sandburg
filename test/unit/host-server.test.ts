@@ -327,3 +327,8 @@ test("a file channel's client that ends its side ends the channel: no socket out
     await Promise.race([host.close(), new Promise((r) => setTimeout(r, 2000).unref())]);
   }
 });
+
+test('multi-label subdomains under sandburg.localhost do not match a registered sandbox', async () => {
+  const res = await get('/__sandburg/anything', { host: `one.evil.sandburg.localhost:${host.port}`, 'sec-fetch-site': 'same-origin' });
+  assert.equal(res.status, 403);
+});

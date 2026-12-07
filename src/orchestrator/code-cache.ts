@@ -18,9 +18,10 @@
  *   damaged entry is produced again.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Browser, CDPSession, Frame, Page } from 'playwright-core';
+import { renameRetrying } from '../rename-retrying.ts';
 
 /** A host script that a run loads into its pages, the same text in every run. */
 export interface HostScript {
@@ -86,13 +87,18 @@ export class CodeCache {
       const bytes = Buffer.from(data, 'base64');
       // Two sessions in one process may produce the same entry at once: each writes a file of its own.
       const tmp = `${file}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
-      await mkdir(dirname(file), { recursive: true })
-        .then(() => writeFile(tmp, Buffer.concat([createHash('sha256').update(bytes).digest(), bytes])))
-        .then(() => rename(tmp, file))
+      try {
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(tmp, Buffer.concat([createHash('sha256').update(bytes).digest(), bytes]));
+        await renameRetrying(tmp, file);
         // The script's entries for other browsers, flags or versions of it go.
-        .then(() => readdir(this.dir!))
-        .then((names) => Promise.all(names.filter((n) => n.startsWith(`${script.name}-`) && n.endsWith('.bin') && join(this.dir!, n) !== file).map((n) => rm(join(this.dir!, n), { force: true }))))
-        .catch(() => {}); // not kept (a read-only directory): produced again by the next session
+        const names = await readdir(this.dir!);
+        await Promise.all(names.filter((n) => n.startsWith(`${script.name}-`) && n.endsWith('.bin') && join(this.dir!, n) !== file).map((n) => rm(join(this.dir!, n), { force: true })));
+      } catch {
+        // not kept (a read-only directory): produced again by the next session
+      } finally {
+        await rm(tmp, { force: true }).catch(() => {});
+      }
     }
     return data;
   }

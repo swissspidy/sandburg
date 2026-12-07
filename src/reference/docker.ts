@@ -8,7 +8,7 @@ import { createServer } from 'node:net';
 import { readFileSync, readlinkSync } from 'node:fs';
 import { lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { contentBytes } from '../store.ts';
 import { DEV_ENV } from '../adapters/node/scripts.ts';
@@ -294,10 +294,13 @@ class DockerRun implements NodeRuntime {
     const signal = this.abort.signal;
     const setup = await this.prepare(signal);
     this.project = project;
-    this.dir = join(this.workRoot, this.id);
+    this.dir = resolve(this.workRoot, this.id);
+    const rootPrefix = this.dir.endsWith(sep) ? this.dir : this.dir + sep;
     for (const [path, content] of Object.entries(project.files)) {
       signal.throwIfAborted();
-      const abs = join(this.dir, path);
+      if (!path || /[\0\n\r]/.test(path) || /^[a-z]:/i.test(path)) throw new Error(`invalid project file path: ${JSON.stringify(path)}`);
+      const abs = resolve(this.dir, path);
+      if (!abs.startsWith(rootPrefix)) throw new Error(`project file path escapes mount directory: ${path}`);
       await mkdir(dirname(abs), { recursive: true });
       await writeFile(abs, contentBytes(content));
     }
@@ -331,7 +334,7 @@ class DockerRun implements NodeRuntime {
     const cmd = lock ? ['npm', 'ci'] : ['npm', 'install'];
     const t0 = performance.now();
     try {
-      await this.exec(['exec', this.id, ...cmd, '--no-audit', '--no-fund', '--loglevel=error'], 600_000);
+      await this.exec(['exec', this.id, ...cmd, '--no-audit', '--no-fund', '--loglevel=error'], 600_000, this.abort.signal);
     } catch (err) {
       const text = (err as Error).message;
       // The registry says the dependency does not exist or cannot be resolved: the project's fault.
@@ -355,15 +358,18 @@ class DockerRun implements NodeRuntime {
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
     let exited: string | null = null;
+    child.on('error', (err) => (exited = `docker exec failed: ${err.message}`));
     child.on('exit', (code) => (exited = `dev server exited with code ${code}`));
     // Ready when the dev server answers "/" (dev servers compile on the first request).
     for (;;) {
+      this.abort.signal.throwIfAborted();
       if (exited) throw new AdapterError('APP', `${exited}: ${tail(this.lines.join('\n'))}`);
       try {
-        const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(60_000) });
+        const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.any([AbortSignal.timeout(60_000), this.abort.signal]) });
         await res.arrayBuffer();
         return { port };
       } catch {
+        this.abort.signal.throwIfAborted();
         await new Promise((r) => setTimeout(r, 300));
       }
     }
@@ -412,11 +418,17 @@ function runDocker(args: string[], options: { timeoutMs: number; signal?: AbortS
     child.stderr.on('data', onData);
     const kill = () => child.kill('SIGKILL');
     const timer = setTimeout(kill, options.timeoutMs);
-    options.signal?.addEventListener('abort', kill, { once: true });
-    child.on('error', reject);
-    child.on('close', (code) => {
+    const cleanup = () => {
       clearTimeout(timer);
       options.signal?.removeEventListener('abort', kill);
+    };
+    options.signal?.addEventListener('abort', kill, { once: true });
+    child.on('error', (err) => {
+      cleanup();
+      reject(err);
+    });
+    child.on('close', (code) => {
+      cleanup();
       if (code === 0) resolve(out);
       else reject(new Error(`docker ${args.slice(0, 3).join(' ')} exited with ${code}\n${out}`));
     });

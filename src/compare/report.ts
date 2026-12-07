@@ -20,7 +20,7 @@ export function renderReport(report: CompareReport, title = 'Sandburg fidelity r
     '',
     '| Framework | Apps | Agreement | Both pass | Both fail | Browser stricter | Browser lenient |',
     '|---|---|---|---|---|---|---|',
-    ...Object.entries(report.byFramework).map(([fw, r]) => ratesRow(fw, r)),
+    ...Object.entries(report.byFramework).map(([fw, r]) => ratesRow(escape(fw), r)),
     ratesRow('**All**', report.overall),
     '',
     '"Browser stricter": the browser run failed and the reference passed (a false alarm if the browser is used as a pre-filter). ' +
@@ -36,19 +36,19 @@ export function renderReport(report: CompareReport, title = 'Sandburg fidelity r
       '',
     );
   }
-  lines.push('## Disagreements by cause', '', '| Cause | Apps |', '|---|---|', ...Object.entries(report.causes).map(([c, n]) => `| \`${c}\` | ${n} |`), '');
+  lines.push('## Disagreements by cause', '', '| Cause | Apps |', '|---|---|', ...Object.entries(report.causes).map(([c, n]) => `| \`${escape(c)}\` | ${n} |`), '');
   const dis = report.pairs.filter((p) => p.disagreement);
   if (dis.length) {
     lines.push('| App | Direction | Cause | Browser failure | Reference failure |', '|---|---|---|---|---|');
     for (const p of dis) {
       const b = p.browser.failedChecks.length ? `checks: ${p.browser.failedChecks.join(', ')}` : (p.browser.message ?? '');
       const r = p.reference.failedChecks.length ? `checks: ${p.reference.failedChecks.join(', ')}` : (p.reference.message ?? '');
-      lines.push(`| ${p.label} | ${p.disagreement} | \`${p.cause}\` | ${escape(b)} | ${escape(r)} |`);
+      lines.push(`| ${escape(p.label)} | ${p.disagreement} | \`${escape(p.cause ?? '')}\` | ${escape(b)} | ${escape(r)} |`);
     }
     lines.push('');
   }
   if (report.excluded.length) {
-    lines.push('## Excluded', '', 'The reference could not judge these apps (infrastructure errors):', '', ...report.excluded.map((e) => `- ${e.label}: ${escape(e.reason)}`), '');
+    lines.push('## Excluded', '', 'The reference could not judge these apps (infrastructure errors):', '', ...report.excluded.map((e) => `- ${escape(e.label)}: ${escape(e.reason)}`), '');
   }
   lines.push(
     '## Time and cost per run',

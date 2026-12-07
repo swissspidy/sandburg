@@ -63,3 +63,13 @@ test('checks a checks phase out of time skipped are not listed as failed', async
   const report = await compare(session, [{ project: 'late', label: 'late' }], { reference: { name: 'docker', factory: () => ({}) as NodeRuntime }, prewarm: false, batchDir: tempDir('sandburg-compare-'), vcpus: 1 });
   assert.deepEqual(report.pairs[0].browser.failedChecks, ['hangs', 'breaks']);
 });
+
+test('empty compare avoids undefined reference label and renderReport escapes table delimiters in labels', async () => {
+  const { renderReport } = await import('../../src/compare/report.ts');
+  const session = fakeSession({ 'a|b\nc': ['passed', 'failed'] });
+  const empty = await compare(session, [], { reference: { name: 'docker', factory: () => ({}) as NodeRuntime }, prewarm: false, batchDir: tempDir('sandburg-compare-'), vcpus: 1 });
+  assert.equal(empty.reference, 'docker');
+  const report = await compare(session, [{ project: 'a|b\nc', label: 'a|b\nc' }], { reference: { name: 'docker', factory: () => ({}) as NodeRuntime }, prewarm: false, batchDir: tempDir('sandburg-compare-'), vcpus: 1 });
+  const md = renderReport(report);
+  assert.ok(md.includes('| a\\|b c |'), md);
+});

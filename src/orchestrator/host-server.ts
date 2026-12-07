@@ -105,7 +105,10 @@ const bodyBytes = new WeakMap<IncomingMessage, number>();
 
 function readBody(req: IncomingMessage, max = BODY_MAX): Promise<Buffer> {
   const declared = req.headers['content-length'];
-  if (declared !== undefined && !(Number(declared) <= max)) return Promise.reject(new BodyTooLargeError(max));
+  if (declared !== undefined && !(Number(declared) <= max)) {
+    req.on('data', () => {}).on('error', () => {});
+    return Promise.reject(new BodyTooLargeError(max));
+  }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let length = 0;
@@ -181,6 +184,7 @@ export class HostServer {
     // HTTP routes answer the sandbox's pages without one (installed files, compiles, transforms), and
     // a compile that may write the compile cache carries that write's own token, as over HTTP.
     this.server.on('upgrade', (req: IncomingMessage, socket: Duplex) => {
+      socket.on('error', () => socket.destroy());
       try {
         const id = this.sandboxOf(req);
         const adapter = id ? this.sandboxes.get(id) : undefined;
@@ -217,10 +221,11 @@ export class HostServer {
     });
   }
 
-  /** The sandbox a request is for, by its Host. */
+  /** The sandbox a request is for, by its Host (single DNS label only). */
   private sandboxOf(req: IncomingMessage): string | null {
     const host = (req.headers.host ?? '').toLowerCase();
-    return host.endsWith(`.${SANDBOX_DOMAIN}:${this.port}`) ? host.split('.')[0] : null;
+    const suffix = `.${SANDBOX_DOMAIN}:${this.port}`;
+    return host.endsWith(suffix) ? host.slice(0, -suffix.length) : null;
   }
 
   async listen(): Promise<void> {

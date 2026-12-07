@@ -346,7 +346,15 @@ export class Session {
   private rendererMemory(tab: Tab): RendererMemory | null {
     const browser = this.browser;
     if (!browser) return null;
-    return pageRendererMemory(tab.page, () => (this.browserCdp ??= browser.newBrowserCDPSession()), this.browserSandbox);
+    return pageRendererMemory(
+      tab.page,
+      () =>
+        (this.browserCdp ??= browser.newBrowserCDPSession().catch((err) => {
+          this.browserCdp = null;
+          throw err;
+        })),
+      this.browserSandbox,
+    );
   }
 
   private async closeTab(tab: Tab): Promise<void> {
@@ -366,7 +374,9 @@ export class Session {
     this.spare = null;
     if (spare) await this.closeTab(spare);
     this.browserCdp = null;
-    await this.browser?.close();
+    const browser = this.browser;
+    this.browser = null;
+    await browser?.close();
     await this.host.close();
     await this.egress.close();
   }
@@ -656,26 +666,37 @@ export class Session {
             // Over once the phase has its answer or its deadline passed: what still waits for it stops (the
             // wait for a render would go on loading the app again in a tab `hold` keeps open).
             const over = new AbortController();
-            deadline.addEventListener('abort', () => over.abort(), { once: true });
-            const render = (async () => {
-              await host('ready', url);
-              await waitForRender(frame, options.readySelector, () => host('ready', url), loading, rendered, over.signal);
-            })();
-            // pnpm's isolated layout, Yarn's Plug'n'Play, a Bun workspace: a package imports only what it declares (source-check.ts, strictLayout).
-            const strict = strictLayout(project.files, project.app);
-            // What the app's processes read, and whether undeclared packages are installed after all (relevantFindings).
-            const relevant = async (found: SourceFinding[]) => {
-              const packages = found.filter((f) => f.rule === 'undeclared-import').map((f) => ({ name: f.message, from: f.file }));
-              const answer = (await Promise.race([host('projectReads', packages), sleep(PROJECT_READS_MS).then(() => null)])) as ProjectReads | null;
-              return relevantFindings(found, answer, strict);
+            const phaseDone = new AbortController();
+            const onDeadline = () => {
+              over.abort();
+              phaseDone.abort();
             };
-            // In a strict layout, the sources are checked from the start: an undeclared import fails the page there, not here.
-            const early = strict !== null ? checkSources(project.files, { app: project.app }, { signal: deadline }) : null;
-            // The project's sources, checked if the app has not rendered after 20 s: what classifies the phase if it times out.
-            watchSources(run, (signal) => checkSources(project.files, { app: project.app }, { signal }), relevant, over.signal);
-            await failFastOnAppError(render, run, loadingPage, frame).finally(() => over.abort());
-            if (early && strict) await failOnUndeclaredImport(run, strict, early, relevant);
-            return frame;
+            deadline.addEventListener('abort', onDeadline, { once: true });
+            try {
+              const render = (async () => {
+                await host('ready', url);
+                await waitForRender(frame, options.readySelector, () => host('ready', url), loading, rendered, over.signal);
+              })();
+              // pnpm's isolated layout, Yarn's Plug'n'Play, a Bun workspace: a package imports only what it declares (source-check.ts, strictLayout).
+              const strict = strictLayout(project.files, project.app);
+              // What the app's processes read, and whether undeclared packages are installed after all (relevantFindings).
+              const relevant = async (found: SourceFinding[]) => {
+                const packages = found.filter((f) => f.rule === 'undeclared-import').map((f) => ({ name: f.message, from: f.file }));
+                const answer = (await Promise.race([host('projectReads', packages), sleep(PROJECT_READS_MS, null, { ref: false })])) as ProjectReads | null;
+                return relevantFindings(found, answer, strict);
+              };
+              // In a strict layout, the sources are checked from the start: an undeclared import fails the page there, not here.
+              const early = strict !== null ? checkSources(project.files, { app: project.app }, { signal: phaseDone.signal }) : null;
+              // The project's sources, checked if the app has not rendered after 20 s: what classifies the phase if it times out.
+              watchSources(run, (signal) => early ?? checkSources(project.files, { app: project.app }, { signal }), relevant, over.signal);
+              await failFastOnAppError(render, run, loadingPage, frame).finally(() => over.abort());
+              if (early && strict) await failOnUndeclaredImport(run, strict, early, relevant);
+              return frame;
+            } finally {
+              deadline.removeEventListener('abort', onDeadline);
+              over.abort();
+              phaseDone.abort();
+            }
           });
           // The app is idle (see settlingExpect): its servers have no request in flight and have been
           // quiet for a moment, and its page has no timer due before the assertion's time is up and

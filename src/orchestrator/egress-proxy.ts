@@ -93,7 +93,12 @@ export class EgressProxy {
     // socket is read meanwhile to see that (what it sends before the answer goes upstream after).
     let opening: Socket | null = null;
     const early: Buffer[] = [head];
-    const keep = (chunk: Buffer) => early.push(chunk);
+    let earlyBytes = head.length;
+    const keep = (chunk: Buffer) => {
+      early.push(chunk);
+      earlyBytes += chunk.length;
+      if (earlyBytes >= MAX_EARLY_BYTES) socket.pause();
+    };
     // With an error: a connect still under way settles (tcp waits for `connect` or `error` alone).
     const hungUp = () => opening?.destroy(new Error('the browser hung up before the connection upstream was made'));
     const waited = () => {
@@ -138,6 +143,10 @@ export class EgressProxy {
   }
 }
 
+/** Bound on client data buffered before an upstream CONNECT completes (pauses socket beyond this). */
+const MAX_EARLY_BYTES = 256 * 1024;
+/** Bound on an upstream proxy's CONNECT response header block. */
+const MAX_CONNECT_HEADER = 16 * 1024;
 /** The longest CONNECT target taken: a DNS name (253) or a bracketed IPv6 literal, a colon and a port. */
 const MAX_TARGET = 261;
 /** A DNS name: dot-separated labels of letters, digits, '-' and '_' (1-63 characters each). */
@@ -192,7 +201,9 @@ function openUpstream(host: string, port: number, track: (s: Socket) => void): P
     return Promise.reject(new Error("HTTPS_PROXY's user name or password is not percent-encoded"));
   }
   const authority = host.includes(':') ? `[${host}]` : host;
-  return tcp(p.hostname, Number(p.port || 80), track).then(
+  const proxyHost = p.hostname.replace(/^\[(.*)\]$/, '$1');
+  const proxyPort = Number(p.port || (p.protocol === 'https:' ? 443 : 80));
+  return tcp(proxyHost, proxyPort, track).then(
     (sock) =>
       new Promise<Socket>((resolve, reject) => {
         // The proxy closes without answering, or never answers: the tunnel fails, and is recorded.
@@ -209,7 +220,10 @@ function openUpstream(host: string, port: number, track: (s: Socket) => void): P
         const onData = (chunk: Buffer) => {
           buf += chunk.toString('latin1');
           const end = buf.indexOf('\r\n\r\n');
-          if (end === -1) return;
+          if (end === -1) {
+            if (buf.length > MAX_CONNECT_HEADER) fail(new Error(`upstream proxy CONNECT response headers exceeded ${MAX_CONNECT_HEADER} bytes`));
+            return;
+          }
           clearTimeout(timer);
           sock.off('data', onData);
           sock.off('error', fail);
@@ -250,9 +264,10 @@ function tcp(host: string, port: number, track: (s: Socket) => void): Promise<So
 
 function noProxy(host: string): boolean {
   const list = (process.env.NO_PROXY ?? process.env.no_proxy ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-  const h = host.toLowerCase();
+  const h = host.toLowerCase().replace(/^\[(.*)\]$/, '$1');
   return list.some((entry) => {
-    const e = entry.replace(/^\*?\./, '');
+    if (entry === '*') return true;
+    const e = entry.replace(/^\[(.*)\]$/, '$1').replace(/^\*?\./, '');
     return h === e || h.endsWith(`.${e}`);
   });
 }

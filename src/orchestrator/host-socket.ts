@@ -40,6 +40,7 @@ const DRAIN_TIMEOUT_MS = 30_000;
  * open one to any host) and answers requests with `serve`. Returns whether the upgrade was accepted.
  */
 export function acceptFileChannel(req: IncomingMessage, socket: Duplex, origin: string, serve: (req: HostRequest) => Promise<HostResponse | null>, options: { drainTimeoutMs?: number } = {}): boolean {
+  if (!socket.listenerCount('error')) socket.on('error', () => socket.destroy());
   const key = req.headers['sec-websocket-key'];
   if (req.headers.origin !== origin || typeof key !== 'string' || req.headers.upgrade?.toLowerCase() !== 'websocket') {
     socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
@@ -48,7 +49,6 @@ export function acceptFileChannel(req: IncomingMessage, socket: Duplex, origin: 
   const accept = createHash('sha1').update(key + GUID).digest('base64');
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   (socket as Duplex & { setNoDelay?: (on: boolean) => void }).setNoDelay?.(true);
-  socket.on('error', () => socket.destroy());
   const channel = {};
   // A client that sends requests and does not read the answers is not answered without bound: a
   // request is read only while what waits to be sent, and MAX_BODY for each request in progress and

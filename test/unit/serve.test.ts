@@ -79,3 +79,25 @@ test('its command line: usage errors exit 64, a project that does not load exits
   assert.equal(await serveMain([join(tempDir('sandburg-serve-'), 'missing')]), 2);
   assert.match(errors.at(-1)!, /^error: /);
 });
+
+test('returns 400 on malformed percent-encoding and closes promptly with open keep-alive sockets', async () => {
+  const served = await serve({ project, port: 0, runtimeDir: runtime() });
+  const bad = await get(served.url, '/sandburg/%ZZ');
+  assert.equal(bad.status, 400);
+  // Open a keep-alive connection and verify close() does not hang waiting for it to idle out.
+  const { connect } = await import('node:net');
+  const u = new URL(served.url);
+  const sock = connect(Number(u.port), '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    sock.once('error', reject);
+    sock.once('connect', () => {
+      sock.write(`GET / HTTP/1.1\r\nHost: ${u.host}\r\nConnection: keep-alive\r\n\r\n`);
+    });
+    sock.once('data', () => resolve());
+  });
+  sock.on('error', () => {});
+  const started = performance.now();
+  await served.close();
+  assert.ok(performance.now() - started < 2_000, 'close() hung on keep-alive connection');
+  sock.destroy();
+});
