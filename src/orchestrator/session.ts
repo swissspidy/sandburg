@@ -366,22 +366,34 @@ export class Session {
 
   /** Waits for the host installs and seed runs it started, then closes the browser and the host's servers. */
   close(): Promise<void> {
-    return (this.closing ??= (async () => {
-      // A seed run started beside an app (adapters/node/index.ts) finishes first: later runs start from it.
-      // So does a host install still running (started before the browser context, so a run that
-      // failed before its install phase may not have waited for it).
-      while (this.installs.size) await Promise.allSettled([...this.installs]);
-      await this.seeded();
-      const spare = await this.spare?.catch(() => null);
-      this.spare = null;
-      if (spare) await this.closeTab(spare);
-      this.browserCdp = null;
-      const browser = this.browser;
-      this.browser = null;
-      await browser?.close();
-      await this.host.close();
-      await this.egress.close();
-    })());
+    if (!this.closing) {
+      this.closing = (async () => {
+        // A seed run started beside an app (adapters/node/index.ts) finishes first: later runs start from it.
+        // So does a host install still running (started before the browser context, so a run that
+        // failed before its install phase may not have waited for it).
+        while (this.installs.size) await Promise.allSettled([...this.installs]);
+        await this.seeded();
+        const spare = await this.spare?.catch(() => null);
+        this.spare = null;
+        if (spare) await this.closeTab(spare);
+        this.browserCdp = null;
+        const browser = this.browser;
+        this.browser = null;
+        try {
+          await browser?.close();
+        } finally {
+          try {
+            await this.host.close();
+          } finally {
+            await this.egress.close();
+          }
+        }
+      })().catch((err) => {
+        this.closing = null;
+        throw err;
+      });
+    }
+    return this.closing;
   }
 
   /**

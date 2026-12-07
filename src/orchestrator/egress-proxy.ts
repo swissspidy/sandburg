@@ -140,6 +140,7 @@ export class EgressProxy {
       this.track(upstream);
     })
       .then((upstream) => {
+        if (rejectedEarly) return void upstream.destroy();
         waited();
         if (aborted || socket.destroyed || socket.readableEnded) return void upstream.destroy();
         socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -155,8 +156,8 @@ export class EgressProxy {
         socket.on('error', close);
       })
       .catch((err: Error) => {
-        waited();
         if (rejectedEarly) return;
+        waited();
         if (aborted || socket.destroyed || socket.readableEnded) return void socket.destroy(); // the browser's own hang-up, not a failure
         record(policy.stats.failed, { url: origin, method: 'CONNECT', reason: err.message });
         socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
