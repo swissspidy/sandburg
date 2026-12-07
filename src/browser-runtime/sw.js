@@ -27,7 +27,7 @@ const appPrefix = (config.get('app') ?? scope.pathname + 'app').replace(/\/+$/, 
  * for the embedder's (nor a file name as a prefix: the app's /index.json is not /index.js).
  */
 const OWN = new Set(['index.js', 'sw.js', 'sw-core.js', 'compile.js', 'host.js', 'frame-guard.js', 'isolation.js'].map((f) => site.pathname + f));
-const pass = [site.pathname + 'runtime/', ...(config.get('pass') ?? '').split(',').filter(Boolean)];
+const pass = [site.pathname + 'runtime/', ...config.getAll('pass').flatMap((v) => v.split(',')).filter(Boolean)];
 
 const inApp = (url) => url.pathname === appPrefix || url.pathname.startsWith(appPrefix + '/');
 
@@ -132,6 +132,8 @@ self.sandburgHooks = {
   },
   // The embedding page: a window in the scope, outside the app.
   isHost: (url) => url.pathname.startsWith(scope.pathname) && !inApp(url),
+  // The runtime's workers: node-worker.js and node-spare.js from the scope's __sandburg/, not the app's.
+  isRuntime: (url) => url.pathname === scope.pathname + '__sandburg/node-worker.js' || url.pathname === scope.pathname + '__sandburg/node-spare.js',
   appPath: (url) => (inApp(url) ? url.pathname.slice(appPrefix.length) || '/' : url.pathname) + url.search,
   // The reverse, for a redirect's Location: an absolute path of the app goes under the app's path.
   sitePath(location) {
@@ -149,7 +151,8 @@ self.sandburgHooks = {
     const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
     if (e.defaultPrevented || !a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (a.target && a.target !== '_self') || a.hasAttribute('download')) return;
     const to = new URL(a.href, location.href);
-    if (to.origin !== location.origin || to.pathname.startsWith(prefix) || (to.pathname === location.pathname && to.search === location.search)) return;
+    const sameDoc = to.pathname === location.pathname && to.search === location.search && (to.hash !== '' || a.getAttribute('href')?.startsWith('#'));
+    if (to.origin !== location.origin || to.pathname === prefix || to.pathname.startsWith(prefix + '/') || sameDoc) return;
     e.preventDefault();
     location.assign(prefix + to.pathname + to.search + to.hash);
   });

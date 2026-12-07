@@ -66,8 +66,9 @@ function resolveOptions(options: EmbedOptions): Resolved {
   // A directory: the host's base (<scope>__sandburg) and the app's default path are under it.
   const scope = new URL(options.scope ?? './', location.href).pathname.replace(/\/?$/, '/');
   const app = (options.app ?? scope + 'app').replace(/\/+$/, '');
+  if (!app) throw new Error('EmbedOptions.app must be a non-root path under scope (for example, "/play/app")');
   const query = new URLSearchParams({ app });
-  if (options.pass?.length) query.set('pass', options.pass.join(','));
+  for (const p of options.pass ?? []) if (p) query.append('pass', p);
   return { base, scope, app, sw: { url: `${new URL('sw.js', base).pathname}?${query}`, scope } };
 }
 
@@ -89,24 +90,49 @@ const RELOADED = 'sandburg-browser-runtime-reloaded';
 export async function isolate(options: EmbedOptions = {}): Promise<boolean> {
   if (!('serviceWorker' in navigator)) throw new Error('This page needs service workers, which this browser (or this private window) does not offer.');
   const { sw } = resolveOptions(options);
-  const session = (() => {
+  const readReloaded = () => {
     try {
-      return sessionStorage;
+      return !!sessionStorage.getItem(RELOADED);
     } catch {
-      return null;
+      try {
+        return window.name.split('\0').includes(RELOADED);
+      } catch {
+        return true;
+      }
     }
-  })();
+  };
+  const markReloaded = () => {
+    try {
+      sessionStorage.setItem(RELOADED, '1');
+      return true;
+    } catch {
+      try {
+        if (!window.name.split('\0').includes(RELOADED)) window.name = window.name ? `${window.name}\0${RELOADED}` : RELOADED;
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
+  const clearReloaded = () => {
+    try {
+      sessionStorage.removeItem(RELOADED);
+    } catch {
+      try {
+        window.name = window.name.split('\0').filter((s) => s !== RELOADED).join('\0');
+      } catch {}
+    }
+  };
   if (self.crossOriginIsolated) {
-    session?.removeItem(RELOADED);
+    clearReloaded();
     return true;
   }
   await navigator.serviceWorker.register(sw.url, { scope: sw.scope });
   await navigator.serviceWorker.ready;
-  if (session?.getItem(RELOADED)) {
-    session.removeItem(RELOADED);
+  if (readReloaded() || !markReloaded()) {
+    clearReloaded();
     throw new Error(isolationFailure());
   }
-  session?.setItem(RELOADED, '1');
   location.reload();
   return false;
 }

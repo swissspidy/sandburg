@@ -8,36 +8,47 @@
  * Returns a function that reports the app's address (/path?query) whenever the frame changes it.
  */
 export function guardAppFrame(frame, prefix, onAddress = () => {}) {
+  const base = prefix.replace(/\/+$/, '');
   let last = '/';
-  let restored = 0;
+  let restored = -Infinity;
+  const hooked = new WeakSet();
   const remember = (win) => {
-    last = win.location.pathname + win.location.search + win.location.hash;
+    const p = win.location.pathname;
+    const path = base && (p === base || p.startsWith(base + '/')) ? p.slice(base.length) || '/' : p;
+    last = path + win.location.search + win.location.hash;
     onAddress(last);
   };
-  frame.addEventListener('load', () => {
-    let win = null;
-    try {
-      win = frame.contentWindow;
-      if (win.location.href === 'about:blank') return;
-      if (win.navigator.serviceWorker?.controller) {
+  const attach = (win) => {
+    remember(win);
+    if (hooked.has(win)) return;
+    hooked.add(win);
+    // Client-side navigations change the address without a load.
+    for (const method of ['pushState', 'replaceState']) {
+      const original = win.history[method].bind(win.history);
+      win.history[method] = (...args) => {
+        original(...args);
         remember(win);
-        // Client-side navigations change the address without a load.
-        for (const method of ['pushState', 'replaceState']) {
-          const original = win.history[method].bind(win.history);
-          win.history[method] = (...args) => {
-            original(...args);
-            remember(win);
-          };
-        }
-        win.addEventListener('popstate', () => remember(win));
+      };
+    }
+    win.addEventListener('popstate', () => remember(win));
+  };
+  const check = (initial) => {
+    try {
+      const win = frame.contentWindow;
+      if (!win || win.location.href === 'about:blank') return;
+      if (win.navigator.serviceWorker?.controller) {
+        attach(win);
         return;
       }
     } catch {
       // an error page (cross-origin): the load failed
     }
+    if (initial) return;
     // Not twice in a row: an app that really cannot load stays as it is.
     if (performance.now() - restored < 2000) return;
     restored = performance.now();
-    frame.src = prefix + last;
-  });
+    frame.src = base + last;
+  };
+  frame.addEventListener('load', () => check(false));
+  check(true);
 }

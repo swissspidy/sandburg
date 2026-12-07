@@ -77,6 +77,8 @@ if (!('__sandburg_ac' in globalThis)) {
       this.binaryType = 'blob';
       this.onopen = this.onmessage = this.onclose = this.onerror = null;
       this._port = channel.port1;
+      this._sending = Promise.resolve();
+      this._pendingBlobs = 0;
       this._port.onmessage = (e) => this._receive(e.data);
     }
 
@@ -109,12 +111,30 @@ if (!('__sandburg_ac' in globalThis)) {
     send(data) {
       if (this.readyState === CONNECTING) throw new DOMException("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError');
       if (this.readyState !== OPEN) return;
-      if (typeof data === 'string') this._port.postMessage({ type: 'send', data });
-      else if (data instanceof Blob) void data.arrayBuffer().then((buf) => this._port.postMessage({ type: 'send', data: buf }, [buf]));
-      else {
+      const post = (payload, transfer = []) => {
+        if (this.readyState !== OPEN) return;
+        this._port.postMessage({ type: 'send', data: payload }, transfer);
+      };
+      if (typeof data === 'string') {
+        if (this._pendingBlobs > 0) this._sending = this._sending.then(() => post(data));
+        else post(data);
+      } else if (data instanceof Blob) {
+        this._pendingBlobs++;
+        const read = data.arrayBuffer();
+        this._sending = this._sending
+          .then(() => read)
+          .then(
+            (buf) => post(buf, [buf]),
+            () => {},
+          )
+          .finally(() => {
+            this._pendingBlobs--;
+          });
+      } else {
         const view = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
         const copy = view.slice().buffer;
-        this._port.postMessage({ type: 'send', data: copy }, [copy]);
+        if (this._pendingBlobs > 0) this._sending = this._sending.then(() => post(copy, [copy]));
+        else post(copy, [copy]);
       }
     }
 
@@ -139,10 +159,12 @@ if (!('__sandburg_ac' in globalThis)) {
  */
 (() => {
   if (window.fetch.__sandburg) return;
-  const re = /^(?:https?:)?\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d+)(\/[^#]*)?/;
+  const re = /^(?:https?:)?\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d+)(?:([/?][^#]*)|(?=#|$))/;
   const map = (u) => {
     const m = re.exec(String(u instanceof Request ? u.url : u));
-    return m ? `/__sandburg_backend/${m[1]}${m[2] || '/'}` : null;
+    if (!m) return null;
+    const rest = !m[2] ? '/' : m[2].startsWith('?') ? `/${m[2]}` : m[2];
+    return `/__sandburg_backend/${m[1]}${rest}`;
   };
   const fetch = window.fetch;
   window.fetch = function (input, init) {

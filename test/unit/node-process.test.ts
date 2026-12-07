@@ -160,3 +160,30 @@ test("a probe's answer that ends by itself after the probe decided is not cancel
   t.mock.timers.tick(2_000);
   assert.deepEqual(cancels(), []);
 });
+
+test('terminate and fail settle pending tree, cache, projectReads, stop and WebSocket waiters', async (t) => {
+  const { proc } = start(t);
+  const tree = proc.readTree('.*');
+  const cache = proc.readCache(['.next'], { bytes: false });
+  const reads = proc.projectReads([], 60_000);
+  const stopped = proc.stop('SIGTERM', 60_000);
+  const channel = new MessageChannel();
+  const wsClosed = new Promise<{ type: string; code: number; wasClean: boolean }>((resolve) => {
+    channel.port1.onmessage = (e) => resolve(e.data as { type: string; code: number; wasClean: boolean });
+  });
+  proc.connectWebSocket(3000, 'ws://localhost:3000/hmr', [], channel.port2);
+  proc.terminate();
+  assert.deepEqual(await tree, {});
+  assert.equal(await cache, null);
+  assert.equal(await reads, null);
+  assert.equal(await stopped, false);
+  const wsMsg = await wsClosed;
+  assert.equal(wsMsg.type, 'close');
+  assert.equal(wsMsg.code, 1006);
+  assert.equal(wsMsg.wasClean, false);
+  channel.port1.close();
+  // Calls after terminate settle immediately without hanging.
+  assert.deepEqual(await proc.readTree('.*'), {});
+  assert.equal(await proc.readCache(['.next'], { bytes: false }), null);
+  assert.equal(await proc.projectReads([]), null);
+});

@@ -70,6 +70,18 @@ before(async () => {
       const channel = new MessageChannel();
       channel.port1.onmessage = (e) => {
         const { id, url } = e.data as { id: number; url: string };
+        if (url === '/utf8-split') {
+          const full = new TextEncoder().encode('<!doctype html><html><head><title>😀ok</title></head><body>hi</body></html>');
+          // Split right inside the 4-byte emoji (0xF0 0x9F 0x98 0x80) immediately after <head>.
+          const splitAt = full.indexOf(0xf0) + 2;
+          const first = full.slice(0, splitAt);
+          const second = full.slice(splitAt);
+          channel.port1.postMessage({ type: 'start', id, status: 200, statusText: 'OK', headers: [['content-type', 'text/html; charset=utf-8']] });
+          channel.port1.postMessage({ type: 'chunk', id, chunk: first }, [first.buffer]);
+          channel.port1.postMessage({ type: 'chunk', id, chunk: second }, [second.buffer]);
+          channel.port1.postMessage({ type: 'end', id });
+          return;
+        }
         const answer = app[url] ?? { status: 404, headers: [] };
         const body = new TextEncoder().encode(html).buffer;
         channel.port1.postMessage({ type: 'full', id, status: answer.status, statusText: '', headers: [['content-type', 'text/html'], ...answer.headers], body }, [body]);
@@ -189,4 +201,8 @@ test('a response without a body (204) keeps its status, without the framing head
   assert.equal(status, 204);
   assert.equal(headers['x-frame-options'], undefined);
   assert.equal(headers['content-security-policy'], "frame-ancestors 'self'");
+});
+
+test('injectShim preserves multi-byte UTF-8 sequences split across chunks after <head>', async () => {
+  assert.equal(await framed('/utf8-split'), '😀ok');
 });

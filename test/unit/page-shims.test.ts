@@ -59,3 +59,100 @@ test('page shims: the await-context helper is a pass-through that the page canno
   assert.equal(helper.x(state), undefined);
   assert.ok(Object.isFrozen(helper));
 });
+
+test('page shims: localhost fetch rewriting anchors ports, keeps ?query, and rejects lookalike hostnames', () => {
+  const seen: string[] = [];
+  const ctx = vm.createContext({
+    XMLHttpRequest: class {
+      open(_m: string, u: string) {
+        seen.push(u);
+      }
+    },
+    WebSocket: class {},
+    fetch: (u: string) => seen.push(u),
+    Request: class {
+      url: string;
+      constructor(u: string) {
+        this.url = u;
+      }
+    },
+  });
+  ctx.window = ctx;
+  ctx.top = {};
+  vm.runInContext(readFileSync(new URL('../../src/adapters/node/ws-shim.js', import.meta.url), 'utf8'), ctx);
+  vm.runInContext(
+    `
+    fetch('http://localhost:3001/api?x=1#h');
+    fetch('http://localhost:3001?a=1');
+    fetch('http://localhost:3001#h');
+    fetch('http://localhost:3001.evil.com/api');
+    fetch('http://localhost:3001@evil.com/api');
+  `,
+    ctx,
+  );
+  assert.deepEqual(seen, [
+    '/__sandburg_backend/3001/api?x=1',
+    '/__sandburg_backend/3001/?a=1',
+    '/__sandburg_backend/3001/',
+    'http://localhost:3001.evil.com/api',
+    'http://localhost:3001@evil.com/api',
+  ]);
+});
+
+test('page shims: WebSocket send preserves FIFO order across async Blob reads and drops sends after close', async () => {
+  const received: (string | Uint8Array)[] = [];
+  let peerPort: MessagePort | null = null;
+  let resolveTwo!: () => void;
+  const gotTwo = new Promise<void>((r) => (resolveTwo = r));
+  let resolveClosed!: () => void;
+  const gotClosed = new Promise<void>((r) => (resolveClosed = r));
+  const ctx = vm.createContext({
+    XMLHttpRequest: class {
+      open() {}
+    },
+    WebSocket: class {},
+    fetch: () => {},
+    EventTarget,
+    Event,
+    MessageEvent,
+    CloseEvent,
+    DOMException,
+    MessageChannel,
+    Blob,
+    URL,
+    location: { href: 'http://sandbox.test/' },
+  });
+  ctx.window = ctx;
+  ctx.top = {
+    __sandburgWs: (_url: string, _protocols: string[], port: MessagePort) => {
+      peerPort = port;
+      port.onmessage = (e) => {
+        const m = e.data as { type: string; data?: string | ArrayBuffer };
+        if (m.type === 'send') {
+          received.push(typeof m.data === 'string' ? m.data : new Uint8Array(m.data!));
+          if (received.length === 2) resolveTwo();
+        } else if (m.type === 'close') resolveClosed();
+      };
+      return true;
+    },
+  };
+  vm.runInContext(readFileSync(new URL('../../src/adapters/node/ws-shim.js', import.meta.url), 'utf8'), ctx);
+  const ws = vm.runInContext(`new WebSocket('ws://sandbox.test/ws')`, ctx) as EventTarget & {
+    send(data: unknown): void;
+    close(): void;
+  };
+  const opened = new Promise<void>((r) => ws.addEventListener('open', () => r(), { once: true }));
+  peerPort!.postMessage({ type: 'open', protocol: '', extensions: '' });
+  await opened;
+  ws.send(new Blob(['first']));
+  ws.send('second');
+  await gotTwo;
+  assert.equal(received.length, 2);
+  assert.equal(new TextDecoder().decode(received[0] as Uint8Array), 'first');
+  assert.equal(received[1], 'second');
+  ws.close();
+  ws.send('after-close');
+  await gotClosed;
+  assert.equal(received.length, 2);
+  peerPort!.close();
+});
