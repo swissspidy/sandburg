@@ -198,9 +198,10 @@ export async function serve(req: HostRequest): Promise<HostResponse | null> {
     return { status: 200, headers: { 'content-type': 'application/wasm', 'cache-control': 'max-age=31536000, immutable' }, body: await readFile(SQLITE_WASM) };
   }
   if (req.path === '/__sandburg/tla-scan' && req.method === 'POST') {
+    const raw = (await req.body(SOURCE_BODY_MAX)).toString('utf8');
     let files: Record<string, string>;
     try {
-      const parsed: unknown = JSON.parse((await req.body(SOURCE_BODY_MAX)).toString('utf8'));
+      const parsed: unknown = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { status: 400, headers: { 'content-type': 'text/plain' }, body: 'invalid JSON object' };
       files = parsed as Record<string, string>;
     } catch {
