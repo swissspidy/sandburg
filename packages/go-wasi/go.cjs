@@ -52,23 +52,44 @@ function run(name, args, { env = toolEnv(), capture = null } = {}) {
   let out = 1;
   let err = 2;
   let file;
-  if (capture) {
-    file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'go-wasi-')), 'output');
-    out = fs.openSync(file, 'w+');
-    if (capture === 'all') err = out;
+  let dir;
+  let opened = false;
+  try {
+    if (capture) {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'go-wasi-'));
+      file = path.join(dir, 'output');
+      out = fs.openSync(file, 'w+');
+      opened = true;
+      if (capture === 'all') err = out;
+    }
+    const wasi = new WASI({ version: 'preview1', args: [name, ...args], env, preopens: { '/': '/' }, returnOnExit: true, stdout: out, stderr: err });
+    const imports = wasi.getImportObject();
+    // Each import in a function of its own: Node.js 24's WASI crashes in the linker without (its calls
+    // straight from WebAssembly).
+    const preview1 = imports.wasi_snapshot_preview1;
+    for (const [key, f] of Object.entries(preview1)) preview1[key] = (...a) => f(...a);
+    const code = wasi.start(new WebAssembly.Instance(tool(name), imports)) ?? 0;
+    if (!capture) return { code, output: '' };
+    fs.closeSync(out);
+    opened = false;
+    const output = fs.readFileSync(file, 'utf8');
+    return { code, output };
+  } finally {
+    if (opened) {
+      try {
+        fs.closeSync(out);
+      } catch {
+        // Already closed.
+      }
+    }
+    if (dir) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
   }
-  const wasi = new WASI({ version: 'preview1', args: [name, ...args], env, preopens: { '/': '/' }, returnOnExit: true, stdout: out, stderr: err });
-  const imports = wasi.getImportObject();
-  // Each import in a function of its own: Node.js 24's WASI crashes in the linker without (its calls
-  // straight from WebAssembly).
-  const preview1 = imports.wasi_snapshot_preview1;
-  for (const [key, f] of Object.entries(preview1)) preview1[key] = (...a) => f(...a);
-  const code = wasi.start(new WebAssembly.Instance(tool(name), imports)) ?? 0;
-  if (!capture) return { code, output: '' };
-  fs.closeSync(out);
-  const output = fs.readFileSync(file, 'utf8');
-  fs.rmSync(path.dirname(file), { recursive: true, force: true });
-  return { code, output };
 }
 
 /**
@@ -86,7 +107,7 @@ function report(importPath, dir, output) {
 }
 
 /** `go build`'s flags this driver understands; those with a value. */
-const VALUE_FLAGS = new Set(['o', 'overlay', 'tags', 'mod', 'modfile', 'asmflags', 'gcflags', 'ldflags', 'p', 'pkgdir', 'buildmode', 'compiler']);
+const VALUE_FLAGS = new Set(['o', 'overlay', 'tags', 'mod', 'modfile', 'buildvcs', 'asmflags', 'gcflags', 'ldflags', 'p', 'pkgdir', 'buildmode', 'compiler']);
 /** Passed on to `go list`, which applies them to what it lists. */
 const LIST_FLAGS = new Set(['overlay', 'tags', 'mod', 'modfile', 'buildvcs', 'trimpath']);
 
@@ -202,12 +223,21 @@ function globToRegExp(pattern) {
     else if (c === '[') {
       const end = pattern.indexOf(']', i + 1);
       if (end < 0) return null;
-      re += `[${pattern.slice(i + 1, end).replace(/^\^/, '^').replace(/\\/g, '\\\\')}]`;
+      const body = pattern.slice(i + 1, end);
+      if (!body || body === '^') return null;
+      const escaped = body.replace(/\\/g, '\\\\');
+      re += escaped.startsWith('^') ? `(?!\\/)[${escaped}]` : `[${escaped}]`;
       i = end;
-    } else if (c === '\\') re += `\\${pattern[++i] ?? ''}`;
-    else re += c.replace(/[.+^${}()|]/g, '\\$&');
+    } else if (c === '\\') {
+      if (i + 1 >= pattern.length) return null;
+      re += pattern[++i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    } else re += c.replace(/[.+^${}()|]/g, '\\$&');
   }
-  return new RegExp(`^${re}$`);
+  try {
+    return new RegExp(`^${re}$`);
+  } catch {
+    return null;
+  }
 }
 
 /** compile's -embedcfg for a package: each pattern's files (what go list resolved) and where they are. */

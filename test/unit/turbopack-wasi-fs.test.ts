@@ -74,3 +74,36 @@ test('threads that share a slot (more threads than slots) take turns', async () 
   for (const r of results) assert.equal(r.right, 100);
   assert.equal(served, 40 * 100);
 });
+
+test('host-exec skips spawning when cancel arrives before exec', async () => {
+  const hostExecPath = fileURLToPath(new URL('../../packages/next-turbopack-wasi/host-exec.cjs', import.meta.url));
+  const { exec, cancel } = createRequire(import.meta.url)(hostExecPath) as {
+    exec: (req: { id: number; program: string; args: string[]; env: Record<string, string> }) => Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }>;
+    cancel: (id: number) => void;
+  };
+  cancel(987654);
+  const res = await exec({ id: 987654, program: process.execPath, args: ['-e', 'console.log("should-not-run")'], env: {} });
+  assert.equal(res.code, null);
+  assert.equal(res.stdout.length, 0);
+});
+
+test('wakeful poll_oneoff normalizes i32 pointers and count with >>> 0', () => {
+  const { wakeful } = createRequire(import.meta.url)(PATH) as {
+    wakeful: (wasi: { wasiImport: Record<string, (...args: number[]) => number>; initialize: (i: unknown) => void; start: (i: unknown) => void }) => {
+      wasiImport: Record<string, (...args: number[]) => number>;
+      initialize: (i: unknown) => void;
+    };
+  };
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const w = wakeful({
+    wasiImport: { poll_oneoff: () => 0 },
+    initialize: () => {},
+    start: () => {},
+  });
+  w.initialize({ exports: { memory } });
+  // count = 0 with a pointer written to eventCount must write 0 without throwing.
+  const view = new DataView(memory.buffer);
+  view.setUint32(64, 99, true);
+  assert.equal(w.wasiImport.poll_oneoff(0, 0, 0, 64), 0);
+  assert.equal(view.getUint32(64, true), 0);
+});

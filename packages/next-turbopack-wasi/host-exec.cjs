@@ -11,10 +11,16 @@ const { spawn } = require('node:child_process');
 
 /** @type {Map<number, import('node:child_process').ChildProcess>} */
 const running = new Map();
+/** @type {Set<number>} */
+const cancelled = new Set();
+const MAX_CANCELLED = 1000;
 // Its own process group, which cancel kills as one (not on Windows, where detached opens a console).
 const detached = process.platform !== 'win32';
 
 exports.exec = function exec({ id, program, args, env, cwd, input }) {
+  if (cancelled.delete(id)) {
+    return Promise.resolve({ code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+  }
   return new Promise((resolve) => {
     const stdout = [];
     const stderr = [];
@@ -50,13 +56,25 @@ exports.exec = function exec({ id, program, args, env, cwd, input }) {
 
 exports.cancel = function cancel(id) {
   const child = running.get(id);
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child) {
+    if (cancelled.size >= MAX_CANCELLED) cancelled.delete(cancelled.values().next().value);
+    cancelled.add(id);
+    return;
+  }
+  if (child.exitCode !== null || child.signalCode !== null) return;
   try {
-    if (detached && child.pid) process.kill(-child.pid, 'SIGKILL');
-    // Windows has no process groups: taskkill /T ends the command's whole tree.
-    else if (process.platform === 'win32' && child.pid) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill('SIGKILL'));
-    else child.kill('SIGKILL');
+    if (detached && child.pid) {
+      process.kill(-child.pid, 'SIGKILL');
+      // In runtimes where process.kill(-pid) is a no-op (e.g. Sandburg's browser runtime), also kill the child directly.
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    } else if (process.platform === 'win32' && child.pid) {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill('SIGKILL'));
+    } else child.kill('SIGKILL');
   } catch {
-    child.kill('SIGKILL');
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Already exited.
+    }
   }
 };

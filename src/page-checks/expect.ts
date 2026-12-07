@@ -9,6 +9,8 @@ import { App } from './app.ts';
 
 interface Outcome {
   pass: boolean;
+  /** True when the target element (or document during navigation) is missing: neither positive nor .not assertions pass. */
+  missing?: boolean;
   /** What the assertion looked at, for the message. */
   received: unknown;
 }
@@ -46,10 +48,15 @@ function failure(subject: string, locator: string | null, negated: boolean, m: M
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
-  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  if ((a instanceof Date) !== (b instanceof Date)) return false;
+  if (a instanceof Date && b instanceof Date) return Object.is(a.getTime(), b.getTime());
+  if ((a instanceof RegExp) !== (b instanceof RegExp)) return false;
   if (a instanceof RegExp && b instanceof RegExp) return String(a) === String(b);
   if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => deepEqual(v, b[i]));
+  if ((a instanceof Map) !== (b instanceof Map)) return false;
   if (a instanceof Map && b instanceof Map) return a.size === b.size && [...a].every(([k, v]) => b.has(k) && deepEqual(v, b.get(k)));
+  if ((a instanceof Set) !== (b instanceof Set)) return false;
   if (a instanceof Set && b instanceof Set) return a.size === b.size && [...a].every((v) => b.has(v));
   const ka = Object.keys(a).filter((k) => (a as Record<string, unknown>)[k] !== undefined);
   const kb = Object.keys(b).filter((k) => (b as Record<string, unknown>)[k] !== undefined);
@@ -68,6 +75,7 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
     if (els.length > 1) throw new Error(`strict mode violation: ${locator} resolved to ${els.length} elements`);
     return els[0] ?? null;
   };
+  const missing = (): Outcome => ({ pass: false, missing: true, received: '<element(s) not found>' });
   const text = (el: Element, inner?: boolean) => normalize(inner ? (el as HTMLElement).innerText : (el.textContent ?? ''));
   type TextOptions = { useInnerText?: boolean; ignoreCase?: boolean; timeout?: number };
   const textMatcher = (name: string, contains: boolean) => (expected: Text | Text[], options: TextOptions = {}): Matcher => ({
@@ -80,17 +88,18 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
         return { pass: texts.length === expected.length && expected.every((x, i) => textMatches(texts[i], x, contains, options.ignoreCase)), received: texts };
       }
       const el = one();
-      const t = el ? text(el, options.useInnerText) : null;
-      return { pass: t !== null && textMatches(t, expected, contains, options.ignoreCase), received: el ? t : '<element(s) not found>' };
+      if (!el) return missing();
+      const t = text(el, options.useInnerText);
+      return { pass: textMatches(t, expected, contains, options.ignoreCase), received: t };
     },
   });
-  const state = (name: string, test: (el: Element) => boolean, absent = false, label = 'Expected', expected?: unknown) => (): Matcher => ({
+  const state = (name: string, test: (el: Element) => boolean, absent = false, requireElement = false, label = 'Expected', expected?: unknown) => (): Matcher => ({
     name,
     label,
     expected,
     check: () => {
       const el = one();
-      if (!el) return { pass: absent, received: '<element(s) not found>' };
+      if (!el) return { pass: absent, missing: requireElement, received: '<element(s) not found>' };
       const pass = test(el);
       return { pass, received: pass ? name.replace(/^toBe/, '').toLowerCase() : `not ${name.replace(/^toBe/, '').toLowerCase()}` };
     },
@@ -109,12 +118,12 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
       },
     }),
     toBeChecked: (options: { checked?: boolean } = {}) =>
-      state('toBeChecked', (e) => (getAriaChecked(e) === true) === (options.checked ?? true))(),
-    toBeEnabled: state('toBeEnabled', (e) => !getAriaDisabled(e)),
-    toBeDisabled: state('toBeDisabled', (e) => getAriaDisabled(e)),
-    toBeEditable: state('toBeEditable', (e) => editable(e)),
-    toBeFocused: state('toBeFocused', (e) => e.ownerDocument.activeElement === e),
-    toBeEmpty: state('toBeEmpty', (e) => ('value' in e && typeof (e as HTMLInputElement).value === 'string' && e.tagName !== 'BUTTON' ? (e as HTMLInputElement).value === '' : normalize(e.textContent ?? '') === '')),
+      state('toBeChecked', (e) => (getAriaChecked(e) === true) === (options.checked ?? true), false, true)(),
+    toBeEnabled: state('toBeEnabled', (e) => !getAriaDisabled(e), false, true),
+    toBeDisabled: state('toBeDisabled', (e) => getAriaDisabled(e), false, true),
+    toBeEditable: state('toBeEditable', (e) => editable(e), false, true),
+    toBeFocused: state('toBeFocused', (e) => e.ownerDocument.activeElement === e, false, true),
+    toBeEmpty: state('toBeEmpty', (e) => ('value' in e && typeof (e as HTMLInputElement).value === 'string' && e.tagName !== 'BUTTON' ? (e as HTMLInputElement).value === '' : normalize(e.textContent ?? '') === ''), false, true),
     toHaveText: textMatcher('toHaveText', false),
     toContainText: textMatcher('toContainText', true),
     toHaveValue: (expected: Text) => ({
@@ -123,8 +132,9 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
       expected,
       check: () => {
         const el = one() as HTMLInputElement | null;
-        const v = el ? el.value : null;
-        return { pass: v !== null && (expected instanceof RegExp ? matchesText(v, expected) : v === expected), received: v ?? '<element(s) not found>' };
+        if (!el) return missing();
+        const v = el.value;
+        return { pass: expected instanceof RegExp ? matchesText(v, expected) : v === expected, received: v };
       },
     }),
     toHaveCount: (expected: number) => ({
@@ -136,23 +146,30 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
         return { pass: n === expected, received: n };
       },
     }),
-    toHaveAttribute: (name: string, value?: Text) => ({
-      name: 'toHaveAttribute',
-      label: 'Expected',
-      expected: value === undefined ? name : `${name}=${String(value)}`,
-      check: () => {
-        const el = one();
-        const v = el?.getAttribute(name) ?? null;
-        const pass = v !== null && (value === undefined || (value instanceof RegExp ? matchesText(v, value) : v === value));
-        return { pass, received: v };
-      },
-    }),
+    toHaveAttribute: (name: string, value?: Text | { timeout?: number }) => {
+      // A plain object as the 2nd argument is the options bag ({ timeout }), not an expected attribute value.
+      const expected = typeof value === 'string' || value instanceof RegExp ? value : undefined;
+      return {
+        name: 'toHaveAttribute',
+        label: 'Expected',
+        expected: expected === undefined ? name : `${name}=${String(expected)}`,
+        check: () => {
+          const el = one();
+          if (!el) return missing();
+          const v = el.getAttribute(name);
+          const pass = v !== null && (expected === undefined || (expected instanceof RegExp ? matchesText(v, expected) : v === expected));
+          return { pass, received: v };
+        },
+      };
+    },
     toHaveClass: (expected: Text) => ({
       name: 'toHaveClass',
       label: 'Expected',
       expected,
       check: () => {
-        const v = one()?.getAttribute('class') ?? '';
+        const el = one();
+        if (!el) return missing();
+        const v = el.getAttribute('class') ?? '';
         return { pass: expected instanceof RegExp ? matchesText(v, expected) : normalize(v) === normalize(expected), received: v };
       },
     }),
@@ -161,7 +178,9 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
       label: 'Expected',
       expected,
       check: () => {
-        const v = one()?.id ?? '';
+        const el = one();
+        if (!el) return missing();
+        const v = el.id ?? '';
         return { pass: expected instanceof RegExp ? matchesText(v, expected) : v === expected, received: v };
       },
     }),
@@ -171,7 +190,8 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
       expected,
       check: () => {
         const el = one();
-        const v = el ? normalize(getElementAccessibleName(el, false)) : '';
+        if (!el) return missing();
+        const v = normalize(getElementAccessibleName(el, false));
         return { pass: textMatches(v, expected, false), received: v };
       },
     }),
@@ -181,7 +201,8 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
       expected,
       check: () => {
         const el = one();
-        const v = el ? getAriaRole(el) : null;
+        if (!el) return missing();
+        const v = getAriaRole(el);
         return { pass: v === expected, received: v };
       },
     }),
@@ -194,15 +215,26 @@ function appMatchers(app: App): Record<string, (...args: never[]) => Matcher> {
       name: 'toHaveURL',
       label: 'Expected',
       expected,
-      check: () => ({ pass: matchesUrl(app.url(), expected, app.appUrl('/')), received: app.url() }),
+      check: () => {
+        try {
+          const current = app.url();
+          return { pass: matchesUrl(current, expected, app.appUrl('/')), received: current };
+        } catch {
+          return { pass: false, missing: true, received: '<navigating>' };
+        }
+      },
     }),
     toHaveTitle: (expected: Text) => ({
       name: 'toHaveTitle',
       label: 'Expected',
       expected,
       check: () => {
-        const t = normalize(appDocument().title);
-        return { pass: textMatches(t, expected, false), received: t };
+        try {
+          const t = normalize(appDocument().title);
+          return { pass: textMatches(t, expected, false), received: t };
+        } catch {
+          return { pass: false, missing: true, received: '<navigating>' };
+        }
       },
     }),
   };
@@ -267,6 +299,7 @@ export function makeExpect(defaultTimeout: number) {
     let last: Outcome = { pass: false, received: undefined };
     const ok = await poll(timeout, () => {
       last = m.check();
+      if (last.missing) return undefined;
       return last.pass !== negated || undefined;
     });
     if (!ok) throw failure(subject, locator, negated, m, last, timeout);

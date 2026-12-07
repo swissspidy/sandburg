@@ -42,3 +42,25 @@ test('ignoreCase adds the i flag to a pattern, as Playwright does, without chang
   assert.equal(re.flags, 'g');
   assert.equal(re.lastIndex, 0);
 });
+
+test('deepEqual rejects cross-type comparisons, distinguishes array lengths with undefined, and handles invalid Dates', () => {
+  const expect = makeExpect(100);
+  expect(new Date(0)).not.toEqual({});
+  expect(/a/).not.toEqual({});
+  expect(new Map()).not.toEqual({});
+  expect(new Set()).not.toEqual({});
+  expect(new Date(Number.NaN)).toEqual(new Date(Number.NaN));
+  expect([1, undefined]).not.toEqual([1]);
+  expect([1, undefined]).toEqual([1, undefined]);
+});
+
+test('fromPage safely coerces malformed entries and bounds result count', async () => {
+  const { fromPage } = await import('../../src/page-checks/index.ts');
+  const malformed = fromPage({ results: [null, 42, { name: 'ok', status: 'passed', durationMs: 5 }] });
+  assert.equal(malformed.length, 3);
+  assert.equal(malformed[0].status, 'error');
+  assert.equal(malformed[1].status, 'error');
+  assert.equal(malformed[2].status, 'passed');
+  const huge = fromPage({ results: Array.from({ length: 1_500 }, (_, i) => ({ name: `c${i}`, status: 'passed', durationMs: 1 })) });
+  assert.equal(huge.length, 1_000);
+});

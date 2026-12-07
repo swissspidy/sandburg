@@ -42,7 +42,17 @@ interface ActionNeeds {
   editable?: boolean;
 }
 
+const users = new WeakMap<Document, { normal?: ReturnType<typeof userEvent.setup>; force?: ReturnType<typeof userEvent.setup> }>();
+/** Reuses one userEvent instance per app Document (normal or force) so state and setup are not recreated on every action. */
+export function userFor(doc: Document, force?: boolean): ReturnType<typeof userEvent.setup> {
+  let entry = users.get(doc);
+  if (!entry) users.set(doc, (entry = {}));
+  if (force) return (entry.force ??= userEvent.setup({ document: doc, pointerEventsCheck: 0 }));
+  return (entry.normal ??= userEvent.setup({ document: doc }));
+}
+
 export function editable(el: Element): boolean {
+  if (getAriaDisabled(el)) return false;
   if (el instanceof el.ownerDocument.defaultView!.HTMLInputElement || el instanceof el.ownerDocument.defaultView!.HTMLTextAreaElement) {
     return !(el as HTMLInputElement).readOnly;
   }
@@ -133,7 +143,10 @@ export class Locator extends Locatable {
       let els: Element[];
       try {
         els = this.elements();
-      } catch {
+      } catch (e) {
+        if ((typeof DOMException !== 'undefined' && e instanceof DOMException && e.name === 'SyntaxError') || e instanceof SyntaxError || /invalid selector|Unexpected token|Unsupported token|Unknown engine/i.test(String(e))) {
+          throw e;
+        }
         return undefined; // the frame is between documents
       }
       if (els.length > 1) {
@@ -155,17 +168,21 @@ export class Locator extends Locatable {
     return force ? {} : needs;
   }
   private user(force?: boolean) {
-    return userEvent.setup({ document: appDocument(), pointerEventsCheck: force ? 0 : undefined });
+    return userFor(appDocument(), force);
   }
   async click(options: { force?: boolean; timeout?: number; button?: 'left' | 'right' | 'middle'; clickCount?: number; modifiers?: string[] } = {}): Promise<void> {
     const el = await this.element('locator.click', this.needs(options.force), options.timeout);
     const user = this.user(options.force);
     const mods = options.modifiers ?? [];
     if (mods.length) await user.keyboard(mods.map((m) => `{${modifier(m)}>}`).join(''));
-    if (options.button === 'right') await user.pointer({ keys: '[MouseRight]', target: el });
-    else if ((options.clickCount ?? 1) >= 2) await user.dblClick(el);
-    else await user.click(el);
-    if (mods.length) await user.keyboard(mods.map((m) => `{/${modifier(m)}}`).join(''));
+    try {
+      if (options.button === 'right') await user.pointer({ keys: '[MouseRight]', target: el });
+      else if (options.button === 'middle') await user.pointer({ keys: '[MouseMiddle]', target: el });
+      else if ((options.clickCount ?? 1) >= 2) await user.dblClick(el);
+      else await user.click(el);
+    } finally {
+      if (mods.length) await user.keyboard(mods.map((m) => `{/${modifier(m)}}`).join('')).catch(() => {});
+    }
   }
   async dblclick(options: { force?: boolean; timeout?: number } = {}): Promise<void> {
     const el = await this.element('locator.dblclick', this.needs(options.force), options.timeout);

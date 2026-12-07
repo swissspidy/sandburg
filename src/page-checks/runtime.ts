@@ -15,10 +15,8 @@
  *
  * Bundled by page-checks/index.ts; installed as window.__sandburgPageChecks.
  */
-import { userEvent } from '@testing-library/user-event';
-
 import type { PageCheckResult, PageChecksOptions, PageChecksOutput } from './types.ts';
-import { modifier, escapeKeys, keySequence } from './locator.ts';
+import { modifier, escapeKeys, keySequence, userFor } from './locator.ts';
 import { makeExpect } from './expect.ts';
 import { settings, running, appWindow, appDocument, sleep, message, named, isFailure, guarded } from './frame.ts';
 import { App } from './app.ts';
@@ -27,11 +25,11 @@ import { App } from './app.ts';
 
 /** The keyboard, on the element that has focus in the app. */
 const keyboard = {
-  press: (key: string) => userEvent.setup({ document: appDocument() }).keyboard(keySequence(key)),
-  type: (text: string) => userEvent.setup({ document: appDocument() }).keyboard(escapeKeys(text)),
+  press: (key: string) => userFor(appDocument()).keyboard(keySequence(key)),
+  type: (text: string) => userFor(appDocument()).keyboard(escapeKeys(text)),
   insertText: async (text: string) => void appDocument().execCommand('insertText', false, text),
-  down: (key: string) => userEvent.setup({ document: appDocument() }).keyboard(`{${modifier(key)}>}`),
-  up: (key: string) => userEvent.setup({ document: appDocument() }).keyboard(`{/${modifier(key)}}`),
+  down: (key: string) => userFor(appDocument()).keyboard(`{${modifier(key)}>}`),
+  up: (key: string) => userFor(appDocument()).keyboard(`{/${modifier(key)}}`),
 };
 
 // --- running a checks file ---------------------------------------------------------------------
@@ -39,8 +37,9 @@ const keyboard = {
 async function run(source: string, options: PageChecksOptions): Promise<PageChecksOutput> {
   Object.assign(settings, options);
   const results: PageCheckResult[] = [];
+  const runController = new AbortController();
   // From the start: stop() may come while the file still loads.
-  const state: NonNullable<typeof progress> = { results, pending: [], stopped: false };
+  const state: NonNullable<typeof progress> = { results, pending: [], stopped: false, runController };
   progress = state;
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
   let mod: { default?: unknown };
@@ -75,8 +74,11 @@ async function run(source: string, options: PageChecksOptions): Promise<PageChec
     const timer = setTimeout(() => controller.abort(named('TimeoutError', `check "${name}" timed out`)), options.checkTimeoutMs);
     let result: PageCheckResult;
     try {
+      const work = Promise.resolve().then(() => fn({ ...context, signal: controller.signal }));
+      // A check that rejects after its timeout aborted the race must not trigger an unhandledrejection.
+      work.catch(() => {});
       await Promise.race([
-        Promise.resolve().then(() => fn({ ...context, signal: controller.signal })),
+        work,
         new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })),
       ]);
       result = { name, status: 'passed', durationMs: Math.round(performance.now() - started) };
@@ -85,7 +87,7 @@ async function run(source: string, options: PageChecksOptions): Promise<PageChec
     } finally {
       clearTimeout(timer);
       state.running = undefined;
-      running.signal = new AbortController().signal;
+      running.signal = runController.signal;
     }
     if (state.stopped) break;
     results.push(result);
@@ -106,13 +108,16 @@ let progress: {
   running?: { name: string; started: number; controller: AbortController };
   pending: string[];
   stopped: boolean;
+  runController: AbortController;
 } | null = null;
 
 function stop(reason: string): PageChecksOutput {
   if (!progress) return { results: [] };
   progress.stopped = true;
-  const { results, running: current, pending } = progress;
-  current?.controller.abort(named('TimeoutError', reason));
+  const { results, running: current, pending, runController } = progress;
+  const err = named('TimeoutError', reason);
+  current?.controller.abort(err);
+  runController.abort(err);
   return {
     results: [
       ...results,
