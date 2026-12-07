@@ -596,9 +596,24 @@ test('builtins: fs glob/BigIntStats/FileHandle/writeSync/Dir/readv/streams, net 
           assert.equal(Buffer.compare(roundTrip, bigIn), 0);
           const badErr = await new Promise((r) => zlib.gunzip(Buffer.from('not gzip'), (e) => r(e && e.code)));
           assert.equal(badErr, 'Z_DATA_ERROR');
-          // TypedArray dictionary normalizes to Buffer; stream factory ignores convenience-only maxOutputLength; immediate destroy does not fail.
-          const dictGz = zlib.createGzip({ dictionary: new Uint8Array([65, 66, 67]) });
-          dictGz.destroy();
+          // TypedArray dictionary normalizes to Buffer; raw deflate/inflate round-trips with dictionary; stream factory ignores convenience-only maxOutputLength; params() does not throw; immediate destroy does not fail.
+          const dictBytes = new Uint8Array(Buffer.from('hello world'));
+          const rawDictComp = await new Promise((r, j) => zlib.deflateRaw('hello worldhello world', { dictionary: dictBytes }, (e, b) => (e ? j(e) : r(b))));
+          const rawDictOut = await new Promise((r, j) => zlib.inflateRaw(rawDictComp, { dictionary: dictBytes }, (e, b) => (e ? j(e) : r(b))));
+          assert.equal(rawDictOut.toString(), 'hello worldhello world');
+          const rawDictInfo = await new Promise((r, j) => zlib.inflateRaw(rawDictComp, { dictionary: dictBytes, info: true }, (e, b) => (e ? j(e) : r(b))));
+          assert.equal(rawDictInfo.buffer.toString(), 'hello worldhello world');
+          const rawStream = zlib.createInflateRaw({ dictionary: dictBytes });
+          const rawStreamChunks = [];
+          await new Promise((r, j) => { rawStream.on('data', (c) => rawStreamChunks.push(c)); rawStream.once('end', r); rawStream.once('error', j); rawStream.end(rawDictComp); });
+          assert.equal(Buffer.concat(rawStreamChunks).toString(), 'hello worldhello world');
+          const paramGz = zlib.createGzip({ level: 1 });
+          paramGz.resume();
+          const sameParamErr = await new Promise((r) => paramGz.params(1, 0, (e) => r(e ?? null)));
+          assert.equal(sameParamErr, null);
+          const diffParamErr = await new Promise((r) => paramGz.params(9, 0, (e) => r(e)));
+          assert.ok(diffParamErr instanceof Error);
+          paramGz.destroy();
           const streamMaxOut = zlib.createGunzip({ maxOutputLength: 5 });
           const streamMaxChunks = [];
           await new Promise((r, j) => { streamMaxOut.on('data', (c) => streamMaxChunks.push(c)); streamMaxOut.once('end', r); streamMaxOut.once('error', j); streamMaxOut.end(gzBuf); });

@@ -43,15 +43,68 @@ const normalizePortOptions = (opts: unknown): unknown => {
   return opts;
 };
 
+function applyRawInflateDictionary(stream: Transform): Transform {
+  const handle = (stream as unknown as {
+    _handle?: {
+      dictionary?: Uint8Array | null;
+      strm?: { state?: { wbits: number; wsize: number; wnext: number; whave: number; window: Uint8Array | null; havedict: number } };
+      _setDictionary?: () => void;
+    };
+  })._handle;
+  if (!handle?.dictionary || !handle.strm?.state) return stream;
+  const install = () => {
+    const dict = handle.dictionary;
+    const state = handle.strm?.state;
+    if (!dict || !state) return;
+    const wsize = 1 << state.wbits;
+    const win = state.window ?? new Uint8Array(wsize);
+    state.window = win;
+    state.wsize = wsize;
+    if (dict.length >= wsize) {
+      win.set(dict.subarray(dict.length - wsize), 0);
+      state.wnext = 0;
+      state.whave = wsize;
+    } else {
+      win.set(dict, 0);
+      state.wnext = dict.length;
+      state.whave = dict.length;
+    }
+    state.havedict = 1;
+  };
+  install();
+  const origSetDict = handle._setDictionary;
+  if (origSetDict) {
+    handle._setDictionary = function () {
+      origSetDict.call(this);
+      install();
+    };
+  }
+  return stream;
+}
+
+function wrapPortCompressor(stream: Transform): Transform {
+  const s = stream as Transform & { _level?: number; _strategy?: number; params?: (level: number, strategy: number, cb?: (err?: Error | null) => void) => void };
+  s.params = (level: number, strategy: number, cb?: (err?: Error | null) => void) => {
+    if (level === s._level && strategy === s._strategy) {
+      if (cb) queueMicrotask(() => cb(null));
+      return;
+    }
+    const err = Object.assign(new Error('deflateParams Not supported'), { code: 'ERR_ZLIB_PARAMS_UNSUPPORTED' });
+    if (cb) queueMicrotask(() => cb(err));
+    else queueMicrotask(() => s.destroy(err));
+  };
+  return stream;
+}
+
 const ported: Record<Format, (opts?: unknown) => Transform> = {
-  gzip: (o) => loadPort().createGzip(normalizePortOptions(o) as never),
-  deflate: (o) => loadPort().createDeflate(normalizePortOptions(o) as never),
-  'deflate-raw': (o) => loadPort().createDeflateRaw(normalizePortOptions(o) as never),
+  gzip: (o) => wrapPortCompressor(loadPort().createGzip(normalizePortOptions(o) as never)),
+  deflate: (o) => wrapPortCompressor(loadPort().createDeflate(normalizePortOptions(o) as never)),
+  'deflate-raw': (o) => wrapPortCompressor(loadPort().createDeflateRaw(normalizePortOptions(o) as never)),
 };
 const portedDecompress: Record<Format, (opts?: unknown) => Transform> = {
   gzip: (o) => loadPort().createGunzip(normalizePortOptions(o) as never),
   deflate: (o) => loadPort().createInflate(normalizePortOptions(o) as never),
-  'deflate-raw': (o) => loadPort().createInflateRaw(normalizePortOptions(o) as never),
+  'deflate-raw': (o) => applyRawInflateDictionary(loadPort().createInflateRaw(normalizePortOptions(o) as never)),
 };
 
 const maxOutputOf = (opts: unknown): number | undefined => {
@@ -239,17 +292,7 @@ function convenience(format: Format, compress: boolean) {
     const done = (hasOpts ? cb : options) as (err: Error | null, result?: Buffer) => void;
     const opts = hasOpts ? options : undefined;
     const maxOut = maxOutputOf(opts);
-    if (opts && typeof opts === 'object' && (opts as Record<string, unknown>).info) {
-      const fnName = compress
-        ? format === 'gzip' ? 'gzip' : format === 'deflate' ? 'deflate' : 'deflateRaw'
-        : format === 'gzip' ? 'gunzip' : format === 'deflate' ? 'inflate' : 'inflateRaw';
-      (loadPort()[fnName] as (i: Uint8Array | string, o: unknown, c: (err: Error | null, res?: { buffer?: Buffer }) => void) => void)(input, normalizePortOptions(opts), (err, res) => {
-        if (err) return done(err);
-        if (maxOut !== undefined && res?.buffer && res.buffer.length > maxOut) return done(maxOutputError());
-        done(null, res as unknown as Buffer);
-      });
-      return;
-    }
+    const info = !!(opts && typeof opts === 'object' && (opts as Record<string, unknown>).info);
     const t = hasCustomZlibOptions(opts)
       ? limitOutput((compress ? ported[format] : portedDecompress[format])(opts), maxOut)
       : nativeTransform(format, compress, opts, maxOut);
@@ -259,7 +302,8 @@ function convenience(format: Format, compress: boolean) {
     t.on('end', () => {
       if (settled) return;
       settled = true;
-      done(null, Buffer.concat(chunks));
+      const buffer = Buffer.concat(chunks);
+      done(null, info ? ({ buffer, engine: t } as unknown as Buffer) : buffer);
     });
     t.on('error', (e: Error) => {
       if (settled) return;

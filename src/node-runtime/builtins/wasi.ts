@@ -67,18 +67,27 @@ export function createWasi(fs: unknown, write: (stream: 'stdout' | 'stderr', tex
         return Array.from({ length: count >>> 0 }, (_, i) => new Uint8Array(this.memory!.buffer, view.getUint32((iovs >>> 0) + i * 8, true), view.getUint32((iovs >>> 0) + i * 8 + 4, true)));
       };
       const EBADF = 8;
+      const EFAULT = 21;
       const EIO = 29;
       return {
         fd_write: (fd: number, iovs: number, count: number, written: number) => {
           if (!(fd in to) || fd === 0) return base.fd_write(fd, iovs, count, written);
           if (!this.memory) return EBADF;
+          const outPtr = written >>> 0;
+          let bufs: Uint8Array[];
+          try {
+            if (outPtr + 4 > this.memory.buffer.byteLength) return EFAULT;
+            bufs = iovecs(iovs, count);
+          } catch {
+            return EFAULT;
+          }
           let n = 0;
           try {
-            for (const buffer of iovecs(iovs, count)) {
+            for (const buffer of bufs) {
               for (let at = 0; at < buffer.length; ) at += files.writeSync(to[fd], buffer.subarray(at));
               n += buffer.length;
             }
-            new DataView(this.memory.buffer).setUint32(written >>> 0, n, true);
+            new DataView(this.memory.buffer).setUint32(outPtr, n, true);
           } catch {
             return EIO;
           }
@@ -87,14 +96,22 @@ export function createWasi(fs: unknown, write: (stream: 'stdout' | 'stderr', tex
         fd_read: (fd: number, iovs: number, count: number, read: number) => {
           if (fd !== 0 || !(0 in to)) return base.fd_read(fd, iovs, count, read);
           if (!this.memory) return EBADF;
+          const outPtr = read >>> 0;
+          let bufs: Uint8Array[];
+          try {
+            if (outPtr + 4 > this.memory.buffer.byteLength) return EFAULT;
+            bufs = iovecs(iovs, count);
+          } catch {
+            return EFAULT;
+          }
           let n = 0;
           try {
-            for (const buffer of iovecs(iovs, count)) {
+            for (const buffer of bufs) {
               const got = files.readSync(to[0], buffer, 0, buffer.length, null);
               n += got;
               if (got < buffer.length) break;
             }
-            new DataView(this.memory.buffer).setUint32(read >>> 0, n, true);
+            new DataView(this.memory.buffer).setUint32(outPtr, n, true);
           } catch {
             return EIO;
           }
