@@ -111,18 +111,27 @@ test('Session.close() shares one shutdown across concurrent callers and still cl
   assert.equal(hostCloses, 1);
   assert.equal(egressCloses, 1);
 
-  // A rejecting browser.close() still closes host and egress, and clears this.closing so a later close() retries.
+  // A rejecting browser.close() still closes host and egress, retains the browser handle, and retries browser.close() on the next close().
   const s2 = new Session({ cacheDir: dir, storeDir: dir, codeCacheDir: null });
   const raw2 = s2 as unknown as typeof s;
+  let browser2 = 0;
   let host2 = 0;
   let egress2 = 0;
-  raw2.browser = { close: async () => { throw new Error('browser close failed'); } };
+  raw2.browser = {
+    close: async () => {
+      if (++browser2 === 1) throw new Error('browser close failed');
+    },
+  };
   raw2.host = { close: async () => void host2++ };
   raw2.egress = { close: async () => void egress2++ };
   await assert.rejects(s2.close(), /browser close failed/);
+  assert.equal(browser2, 1);
   assert.equal(host2, 1);
   assert.equal(egress2, 1);
+  assert.ok(raw2.browser !== null);
   await s2.close();
+  assert.equal(browser2, 2);
   assert.equal(host2, 2);
   assert.equal(egress2, 2);
+  assert.equal(raw2.browser, null);
 });

@@ -378,9 +378,9 @@ export class Session {
         if (spare) await this.closeTab(spare);
         this.browserCdp = null;
         const browser = this.browser;
-        this.browser = null;
         try {
           await browser?.close();
+          if (this.browser === browser) this.browser = null;
         } finally {
           try {
             await this.host.close();
