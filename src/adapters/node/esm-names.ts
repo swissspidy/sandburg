@@ -91,7 +91,28 @@ export function renameCommonJsNames(code: string): string {
   if (!declared.size) return code;
 
   const rename = (name: string) => `__sandburg_esm_${name}`;
+  const collectNames = (p: Node | null, out: string[]) => {
+    if (!p) return;
+    if (p.type === 'Identifier') out.push(p.name as string);
+    else if (p.type === 'ObjectPattern') for (const prop of p.properties as Node[]) collectNames((prop.type === 'RestElement' ? prop.argument : prop.value) as Node, out);
+    else if (p.type === 'ArrayPattern') for (const el of p.elements as (Node | null)[]) collectNames(el, out);
+    else if (p.type === 'RestElement') collectNames(p.argument as Node, out);
+    else if (p.type === 'AssignmentPattern') collectNames(p.left as Node, out);
+  };
   walk(ast, (node, parent, key) => {
+    // Inline exported declarations (`export const exports = 1`, `export function require() {}`) must
+    // keep their public export name while renaming the local binding.
+    if (node.type === 'ExportNamedDeclaration' && node.declaration) {
+      const decl = node.declaration as Node;
+      const names: string[] = [];
+      if (decl.type === 'VariableDeclaration') for (const d of decl.declarations as Node[]) collectNames(d.id as Node, names);
+      else if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id) collectNames(decl.id as Node, names);
+      if (names.some((n) => declared.has(n))) {
+        edits.push({ start: node.start, end: decl.start, text: '' });
+        edits.push({ start: node.end, end: node.end, text: `\nexport { ${names.map((n) => (declared.has(n) ? `${rename(n)} as ${n}` : n)).join(', ')} };` });
+      }
+      return;
+    }
     if (node.type !== 'Identifier' || !declared.has(node.name as string)) return;
     // Not a variable reference: property names, member properties, labels, export aliases, import/export names.
     if (parent) {

@@ -91,7 +91,8 @@ function broker(): void {
     // compile errors instead of leaving their runtimes waiting, and a new worker takes the queue.
     worker.onerror = (e: ErrorEvent) => {
       e.preventDefault();
-      workers.splice(workers.indexOf(entry), 1);
+      const idx = workers.indexOf(entry);
+      if (idx >= 0) workers.splice(idx, 1);
       worker.terminate();
       for (const id of [...entry.jobs]) settle(id, { ok: false, text: `the page's compiler failed: ${e.message || 'worker error'}` });
       void wasmModule?.then(dispatch);
@@ -101,7 +102,10 @@ function broker(): void {
   };
 
   const run = async (request: CompileJob): Promise<{ ok: boolean; text: string }> => {
-    const module = await (wasmModule ??= WebAssembly.compileStreaming(fetch(new URL('esbuild.wasm', scope.location.href))));
+    const module = await (wasmModule ??= WebAssembly.compileStreaming(fetch(new URL('esbuild.wasm', scope.location.href))).catch((err) => {
+      wasmModule = null;
+      throw err;
+    }));
     const id = nextId++;
     return new Promise((resolve) => {
       waiting.set(id, resolve);
@@ -138,8 +142,9 @@ function broker(): void {
       const { mailbox, ...rest } = m;
       const request = rest;
       let result: { ok: boolean; text: string };
+      let k: string | undefined;
       try {
-        const k = await key(request);
+        k = await key(request);
         let pending = results.get(k);
         if (!pending) {
           pending = run(request);
@@ -149,6 +154,7 @@ function broker(): void {
         result = await pending;
         if (!result.ok) results.delete(k);
       } catch (err) {
+        if (k) results.delete(k);
         result = { ok: false, text: String((err as Error)?.message ?? err) };
       }
       answer(mailbox, result);
@@ -156,7 +162,9 @@ function broker(): void {
   };
   // The page starts the broker as the install starts: esbuild loads while the packages download.
   wasmModule = WebAssembly.compileStreaming(fetch(new URL('esbuild.wasm', scope.location.href)));
-  void wasmModule.then((module) => spawn().worker.postMessage({ id: 0, wasmModule: module, request: null }), () => (wasmModule = null));
+  void wasmModule.then((module) => {
+    if (!workers.length) spawn().worker.postMessage({ id: 0, wasmModule: module, request: null });
+  }, () => (wasmModule = null));
   // The page's port for each runtime it starts.
   serve(scope);
 }

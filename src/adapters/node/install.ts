@@ -25,7 +25,7 @@ import { parsePackageJson } from '../../framework.ts';
 import { deferImports } from './deferred-imports.ts';
 import { emnapiOverrides, emnapiToAlign, NEXT_SWC_WASM, SOURCE_PATCHES, WASM_BUILDS, wasiBindings, wasiPlacements, wasmBuildVersion } from './install-rules.ts';
 import { Resolver } from './resolver.ts';
-import { installFromLockfile, installedPackages, linkTree, npmConfig, sweepStore, unpackAhead, unpackHint, type InstalledPackage } from './package-store.ts';
+import { installFromLockfile, installedPackages, linkTree, normalizeBin, npmConfig, sweepStore, unpackAhead, unpackHint, type InstalledPackage } from './package-store.ts';
 import { assertRegistryLockfile, assertRegistryManifest, registryOrigins } from './spec-guard.ts';
 import { writeSoon } from './file-writes.ts';
 import { installsOffline, npmCommand } from './npm-cli.ts';
@@ -40,9 +40,9 @@ const NO_GIT = '/nonexistent/sandburg-git-is-disabled';
 const INSTALL_FLAGS = ['--ignore-scripts', '--no-audit', '--no-fund', '--omit=optional', '--loglevel=error', `--git=${NO_GIT}`];
 
 /** Bump when the transform changes, so cached transforms are rebuilt. */
-export const TRANSFORM_VERSION = 37;
+export const TRANSFORM_VERSION = 38;
 /** Bump when what an install contains changes (e.g. WebAssembly bindings added), so installs are redone. */
-export const LAYOUT_VERSION = 20;
+export const LAYOUT_VERSION = 21;
 
 export interface InstallInfo {
   key: string;
@@ -389,6 +389,7 @@ export class Installer {
     // install as it is made again. What was kept under it is dropped (its listeners are told).
     const keys = [key];
     for (const [combined, parts] of this.combined) if (parts.some((p) => p.key === key)) keys.push(combined);
+    for (const k of keys) this.indexes.delete(k);
     for (const [id, body] of this.memory) {
       if (!id.startsWith(`${key}\0`)) continue;
       this.memory.delete(id);
@@ -535,15 +536,14 @@ export class Installer {
 
   /** All files under node_modules (paths relative to the install dir, e.g. "node_modules/next/package.json"). */
   index(key: string): Promise<FileIndex> {
-    const parts = this.combined.get(key);
-    if (parts) {
-      return Promise.all(parts.map(async ({ dir, key: k }) => Object.entries(await this.index(k)).map(([rel, size]) => [dir ? `${dir}/${rel}` : rel, size] as const))).then(
-        (lists) => Object.fromEntries(lists.flat()),
-      );
-    }
     let idx = this.indexes.get(key);
     if (!idx) {
-      const loading = loadIndex(join(this.root, key));
+      const parts = this.combined.get(key);
+      const loading = parts
+        ? Promise.all(parts.map(async ({ dir, key: k }) => Object.entries(await this.index(k)).map(([rel, size]) => [dir ? `${dir}/${rel}` : rel, size] as const))).then(
+            (lists) => Object.fromEntries(lists.flat()),
+          )
+        : loadIndex(join(this.root, key));
       // A key with no install (any 24 hex digits can be asked for) is not remembered.
       loading.catch(() => {
         if (this.indexes.get(key) === loading) this.indexes.delete(key);
@@ -628,7 +628,8 @@ export class Installer {
 
   /** A transform of an install's file this process has in memory (see remember), or undefined. */
   remembered(key: string, rel: string): Buffer | undefined {
-    return this.combined.has(key) ? undefined : this.memory.get(`${key}\0${rel}`);
+    const at = this.locate(key, rel);
+    return at ? this.memory.get(`${at.key}\0${at.rel}`) : undefined;
   }
 
   /** Kept on disk; a transform that could not be written is done again by a later process. */
@@ -686,11 +687,13 @@ export async function transformForRuntime(source: string, path: string, esm: boo
   const mark = (code: string) => patchInterop(esm ? `${ESM_MARKER}\n${code}` : code);
   // A declaration of a CommonJS name that esbuild does not rename (see esm-names.ts): renamed first.
   // Awaits that cannot be rewritten to carry the async context: their async functions lowered instead.
-  const convert = async (code: string, lowerAsync = false): Promise<string> => {
+  const convert = async (code: string, lowerAsync = false, renamed = false): Promise<string> => {
     const out = (await esbuild.transform(code, TRANSFORM_OPTIONS(path, esm, lowerAsync))).code;
-    const cjs = esm && collidesWithWrapper(out) ? (await esbuild.transform(renameCommonJsNames(code), TRANSFORM_OPTIONS(path, esm, lowerAsync))).code : out;
+    const collided = !renamed && esm && collidesWithWrapper(out);
+    const input = collided ? renameCommonJsNames(code) : code;
+    const cjs = collided ? (await esbuild.transform(input, TRANSFORM_OPTIONS(path, esm, lowerAsync))).code : out;
     const done = esm ? deferImports(cjs, path) : cjs;
-    return lowerAsync ? done : (contextAwaits(done) ?? convert(code, true));
+    return lowerAsync ? done : (contextAwaits(done) ?? convert(input, true, collided || renamed));
   };
   try {
     return mark(await convert(source, !mayRewrite(source)));
@@ -698,7 +701,8 @@ export async function transformForRuntime(source: string, path: string, esm: boo
     // Top-level await (e.g. vite/bin/vite.js): an async module (see tla.ts).
     if (esm && hasTopLevelAwait(source)) {
       try {
-        return mark(await convert(toAsyncModule(source)));
+        const asyncSource = toAsyncModule(source);
+        return mark(await convert(asyncSource, !mayRewrite(asyncSource)));
       } catch {
         // fall through
       }
@@ -918,7 +922,8 @@ export function sideInstall(sides: Sides, manifest: object, flags: string[], log
         // store unpacks; npm installs what the store does not handle.
         const force = flags.includes('--force');
         const legacyPeerDeps = flags.includes('--legacy-peer-deps');
-        if (installsOffline() || !(await sides.resolver.resolve(tmp, log, { force, legacyPeerDeps, small: true }))) await runNpm(['install', '--package-lock-only', ...flags], tmp, log);
+        const npmFlags = flags.some((f) => f.startsWith('--git=')) ? flags : [...flags, `--git=${NO_GIT}`];
+        if (installsOffline() || !(await sides.resolver.resolve(tmp, log, { force, legacyPeerDeps, small: true }))) await runNpm(['install', '--package-lock-only', ...npmFlags], tmp, log);
         // Registry packages only, as an install's tree (doInstall): a binding's own dependencies are
         // nobody's choice, and a git or directory one would run its prepare script on the host.
         const resolvedLock = await readFile(join(tmp, 'package-lock.json'), 'utf8').catch(() => null);
@@ -928,14 +933,12 @@ export function sideInstall(sides: Sides, manifest: object, flags: string[], log
           // From its package.json alone, as before: npm installing from a lockfile skips its libc
           // check for optional packages (sass's @parcel/watcher-linux-x64-musl would come along).
           await rm(join(tmp, 'package-lock.json'), { force: true });
-          await runNpm(['install', ...flags], tmp, log);
+          await runNpm(['install', ...npmFlags], tmp, log);
         }
         await mkdir(join(tmp, 'node_modules'), { recursive: true });
         await writeFile(join(tmp, '.sandburg-complete'), completeRecord());
         // Another process may have finished the same side install first.
-        await rename(tmp, dir).catch(async (e) => {
-          if (!(await access(join(dir, '.sandburg-complete')).then(() => true, () => false))) throw e;
-        });
+        await settle(tmp, dir, join(dir, '.sandburg-complete'));
       } finally {
         await rm(tmp, { recursive: true, force: true });
       }
@@ -1135,17 +1138,47 @@ export async function replaceFile(path: string, content: string | Buffer): Promi
  * runs, relative to the install directory. The runtime's shell resolves commands with it.
  */
 async function writeBinIndex(dir: string): Promise<void> {
-  const binDir = join(dir, 'node_modules', '.bin');
-  const bins: Record<string, string> = {};
-  for (const name of await readdir(binDir).catch(() => [] as string[])) {
+  const nm = join(dir, 'node_modules');
+  const binDir = join(nm, '.bin');
+  const bins: Record<string, string> = Object.create(null);
+  const names = await readdir(binDir).catch(() => [] as string[]);
+  for (const name of names) {
     try {
       const target = await readlink(join(binDir, name));
       bins[name] = relative(dir, resolve(binDir, target)).split(sep).join('/');
     } catch {
-      // not a link (npm links every binary)
+      // not a link (e.g. Windows npm .cmd/.ps1 shims)
     }
   }
-  await replaceFile(join(dir, 'node_modules', '.sandburg-bins.json'), JSON.stringify(bins));
+  // On Windows when npm falls back to writing .cmd/.ps1 shims instead of symlinks, recover the
+  // binary targets from top-level packages' package.json `bin` fields (in en collation order).
+  if (names.length && !Object.keys(bins).length) {
+    const pkgs: string[] = [];
+    for (const entry of await readdir(nm, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      if (entry.name.startsWith('@')) {
+        for (const sub of await readdir(join(nm, entry.name), { withFileTypes: true }).catch(() => [])) {
+          if (sub.isDirectory()) pkgs.push(`${entry.name}/${sub.name}`);
+        }
+      } else pkgs.push(entry.name);
+    }
+    const collator = new Intl.Collator('en');
+    pkgs.sort((a, b) => collator.compare(a, b));
+    for (const pkg of pkgs) {
+      let parsed: { name?: unknown; bin?: unknown };
+      try {
+        parsed = parsePackageJson<{ name?: unknown; bin?: unknown }>(await readFile(join(nm, pkg, 'package.json'), 'utf8'));
+      } catch {
+        continue;
+      }
+      if (!parsed.bin) continue;
+      const pkgName = typeof parsed.name === 'string' ? parsed.name : pkg;
+      for (const [bin, clean] of Object.entries(normalizeBin({ name: pkgName, bin: parsed.bin }))) {
+        if (!Object.hasOwn(bins, bin) && existsSyncSafe(join(nm, pkg, clean))) bins[bin] = `node_modules/${pkg}/${clean}`;
+      }
+    }
+  }
+  await replaceFile(join(nm, '.sandburg-bins.json'), JSON.stringify(bins));
 }
 
 async function placeNextSwcWasm(dir: string): Promise<void> {

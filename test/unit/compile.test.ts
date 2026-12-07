@@ -157,3 +157,17 @@ test('the host keeps its compiles up to a number of characters, least recently u
   assert.equal(lru.get('huge'), undefined, 'a value larger than the bound is not kept');
   assert.equal(lru.size, 3);
 });
+
+test('inline exported declarations of reserved names preserve their export name, and standalone __sandburg_* declarations are renamed', async () => {
+  const inlineExport = 'export const exports = 42;\nexport function require() { return 7; }\n';
+  for (const out of [compileForRuntime(inlineExport, '/app/src/e.mjs', 'esm'), await transformForRuntime(inlineExport, 'node_modules/p/e.mjs', true)]) {
+    const mod = runEsm(out);
+    assert.equal(mod.exports, 42);
+    assert.equal((mod.require as () => number)(), 7);
+  }
+  // Does not mention __dirname/require/exports — only __sandburg_dirname.
+  const onlyWrapper = "let __sandburg_dirname = 'mine';\nexport const d = __sandburg_dirname;\n";
+  for (const out of [compileForRuntime(onlyWrapper, '/app/src/w2.mjs', 'esm'), await transformForRuntime(onlyWrapper, 'node_modules/p/w2.mjs', true)]) {
+    assert.equal(runEsm(out).d, 'mine');
+  }
+});

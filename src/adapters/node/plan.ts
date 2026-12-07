@@ -57,15 +57,19 @@ export function subProject(project: Project, dir: string): Project {
   return { ...project, name: `${project.name}/${dir}`, files, packageJson, framework: detectFramework(files, packageJson) };
 }
 
+function shellQuote(arg: string): string {
+  return /^[\w./:@+-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
 export function devScript(project: Project): string | null {
   if (project.app) {
     // A workspace package (Project.app): its own dev or start script, in its directory.
     const app = subProject(project, project.app);
     const scripts = app.packageJson?.scripts ?? {};
     const name = scripts.dev !== undefined ? 'dev' : scripts.start !== undefined ? 'start' : null;
-    const dir = /\s/.test(project.app) ? JSON.stringify(project.app) : project.app;
+    const dir = shellQuote(project.app);
     if (name) return `npm --prefix ${dir} run ${name}`;
-    return typeof app.packageJson?.main === 'string' ? `cd ${dir} && node ${app.packageJson.main}` : null;
+    return typeof app.packageJson?.main === 'string' ? `cd ${dir} && node ${shellQuote(app.packageJson.main)}` : null;
   }
   const scripts = project.packageJson?.scripts ?? {};
   return scripts.dev ?? scripts.start ?? null;

@@ -80,7 +80,11 @@ export function parseGitSpec(spec: string, extraHosts: readonly string[] = []): 
       url = URL.parse(head.replace(/^git\+/, ''));
       if (!url || !/^(https?|ssh|git):$/.test(url.protocol)) return { unsupported: 'only git over HTTPS, SSH or git:// is fetched' };
       hostname = url.hostname.toLowerCase();
-      path = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+      try {
+        path = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+      } catch {
+        return { unsupported: 'invalid percent-encoding in repository URL' };
+      }
       if (url.port && !(url.protocol === 'https:' && url.port === '443')) return { unsupported: 'a repository on another port is not fetched' };
     }
     const kind = HOSTED[hostname];

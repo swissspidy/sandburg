@@ -106,7 +106,9 @@ export async function installFromLockfile(dir: string, storeRoot: string, log: (
   if (missing.length) {
     // Offline, they are not fetched: npm installs from what its cache has, or says what it lacks.
     if (installsOffline()) return false;
-    await npm(['cache', 'add', ...missing], dir).catch(() => {});
+    for (let i = 0; i < missing.length; i += 50) {
+      await npm(['cache', 'add', ...missing.slice(i, i + 50)], dir).catch(() => {});
+    }
     if (fetched.some(([, e]) => !existsSync(storeOf(e)) && !existsSync(tarballOf(e)))) return false;
   }
 
@@ -609,13 +611,13 @@ function linkBins(dir: string, placed: Map<string, Placed>): void {
     for (const [name, target] of Object.entries(normalizeBin(placed.get(location)!))) {
       const to = resolve(binDir, name);
       if (seen.has(to)) continue;
-      seen.add(to);
       const absFrom = resolve(path, target);
       try {
         lstatSync(absFrom);
       } catch {
         continue;
       }
+      seen.add(to);
       mkdirSync(binDir, { recursive: true });
       symlinkSync(relative(dirname(to), absFrom), to, 'file');
       fixBin(absFrom);

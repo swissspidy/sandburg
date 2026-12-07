@@ -4,7 +4,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { TRANSFORM_VERSION, tmpSuffix } from './install.ts';
 import { Prefetcher } from './prefetch.ts';
 import { installer, devCacheRoot } from './installs.ts';
@@ -190,6 +190,13 @@ export const prefetchers = new Map<string, Promise<Prefetcher>>();
 /** Builds a predicted bundle, by install and hash, until it is first asked for (then it is kept as the others are, in `bundles`). */
 const predicted = new Map<string, () => Promise<Buffer>>();
 
+const MAX_ISSUED = 64;
+function putBounded<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_ISSUED) map.delete(map.keys().next().value!);
+}
+
 /** The preload bundle's URL for an install, or null when there is nothing to preload. */
 export async function preloadUrl(key: string, start: { main?: string; require?: string }): Promise<string | null> {
   const entries = await preloadEntries(key);
@@ -204,14 +211,14 @@ export async function preloadUrl(key: string, start: { main?: string; require?: 
     if (start.main) prefetcher.add(start.main);
     if (start.require) await prefetcher.require(start.require);
     const hash = randomBytes(8).toString('hex');
-    predicted.set(`${key}/${hash}`, () => predictedBundle(key, entries, prefetcher));
+    putBounded(predicted, `${key}/${hash}`, () => predictedBundle(key, entries, prefetcher));
     return `/__sandburg/preload/${key}/${hash}`;
   }
   // Run before: it preloads what its runs loaded.
   prefetchers.delete(key);
   if (!entries.length) return null;
   const hash = createHash('sha256').update(`${TRANSFORM_VERSION}\0${PRELOAD_FILE_MAX}\0side\0`).update(entries.join('\n')).digest('hex').slice(0, 16);
-  issuedBundles.set(`${key}/${hash}`, entries);
+  putBounded(issuedBundles, `${key}/${hash}`, entries);
   // Built now, while the run's page and runtime start: a new bundle (the lists grew) took ~1.8 s to
   // build for next dev, and the runtime asks for it synchronously with its first installed file.
   void preloadBundle(key, hash);
@@ -269,7 +276,7 @@ export function preloadBundle(key: string, hash: string): Promise<Buffer | null>
   const guessed = predicted.get(id);
   predicted.delete(id);
   const bundle = guessed
-    ? guessed().catch(() => (predicted.set(id, guessed), null))
+    ? guessed().catch(() => (putBounded(predicted, id, guessed), null))
     : buildPreloadBundle(key, hash).catch(() => null);
   bundles.delete(key);
   bundles.set(key, { hash, bundle });
@@ -300,28 +307,43 @@ async function predictedBundle(key: string, known: string[], prefetcher: Prefetc
 }
 
 const PREDICT_WAIT = 8000;
+const BUILD_CONCURRENCY = 8;
 
 /** A bundle of `entries` ("mode:path"), and the files in it (raw files over PRELOAD_FILE_MAX are only named, for the runtime to download on the side). */
 async function buildBundle(key: string, entries: string[]): Promise<{ body: Buffer; files: [string, string][] }> {
+  const index = await installer.index(key);
+  const slots: ({ entry: [string, string, number]; body: Buffer | null } | null)[] = new Array(entries.length).fill(null);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(BUILD_CONCURRENCY, entries.length) }, async () => {
+      while (next < entries.length) {
+        const i = next++;
+        const entry = entries[i];
+        const mode = entry[0];
+        const rel = entry.slice(2);
+        // A large raw file (a WebAssembly binary) is named with its size negated, for the runtime to
+        // download on the side as soon as it has the bundle, before the program asks for it.
+        if (mode === 'f' && (index[rel] ?? 0) > PRELOAD_FILE_MAX) {
+          slots[i] = { entry: [mode, rel, -index[rel]], body: null };
+          continue;
+        }
+        const got = mode === 't' ? await installer.file(key, rel) : await installer.raw(key, rel);
+        if (!got || got.body.length > PRELOAD_FILE_MAX) continue;
+        slots[i] = { entry: [mode, rel, got.body.length], body: got.body };
+      }
+    }),
+  );
   const header: [string, string, number][] = [];
   const bodies: Buffer[] = [];
-  const index = await installer.index(key);
-  for (const entry of entries) {
-    const mode = entry[0];
-    const rel = entry.slice(2);
-    // A large raw file (a WebAssembly binary) is named with its size negated, for the runtime to
-    // download on the side as soon as it has the bundle, before the program asks for it.
-    if (mode === 'f' && (index[rel] ?? 0) > PRELOAD_FILE_MAX) {
-      header.push([mode, rel, -index[rel]]);
-      continue;
-    }
-    const got = mode === 't' ? await installer.file(key, rel) : await installer.raw(key, rel);
-    if (!got || got.body.length > PRELOAD_FILE_MAX) continue;
-    header.push([mode, rel, got.body.length]);
-    bodies.push(got.body);
+  for (const slot of slots) {
+    if (!slot) continue;
+    header.push(slot.entry);
+    if (slot.body) bodies.push(slot.body);
   }
   return { body: Buffer.concat([bundleHead(header), ...bodies]), files: header.map(([mode, rel]) => [mode, rel]) };
 }
+
+const publishLocks = new Map<string, Promise<void>>();
 
 /**
  * The bundle: a little-endian u32 header length, a JSON header [[mode, path, length], …], then the
@@ -334,13 +356,28 @@ async function buildPreloadBundle(key: string, hash: string): Promise<Buffer | n
   const entries = issuedBundles.get(`${key}/${hash}`);
   if (!entries) return null;
   const bundle = (await buildBundle(key, entries)).body;
-  await mkdir(devCacheRoot(), { recursive: true });
-  // Earlier bundles of the install (the lists grew since) are not asked for again.
-  for (const old of await readdir(devCacheRoot()).catch(() => [] as string[])) {
-    if (old.startsWith(`preload-${key}-`) && old.endsWith('.bin')) await rm(join(devCacheRoot(), old), { force: true });
+  // Serialize publication and old-bundle cleanup per install key so concurrent builds for different
+  // hashes never delete each other's freshly published file; the last publication always survives.
+  const prev = publishLocks.get(key) ?? Promise.resolve();
+  const publish = prev.catch(() => {}).then(async () => {
+    await mkdir(devCacheRoot(), { recursive: true });
+    const tmp = `${file}.${tmpSuffix()}.tmp`;
+    try {
+      await writeFile(tmp, bundle);
+      await renameRetrying(tmp, file);
+    } finally {
+      await rm(tmp, { force: true }).catch(() => {});
+    }
+    const keep = basename(file);
+    for (const old of await readdir(devCacheRoot()).catch(() => [] as string[])) {
+      if (old !== keep && old.startsWith(`preload-${key}-`) && old.endsWith('.bin')) await rm(join(devCacheRoot(), old), { force: true }).catch(() => {});
+    }
+  });
+  publishLocks.set(key, publish);
+  try {
+    await publish;
+  } finally {
+    if (publishLocks.get(key) === publish) publishLocks.delete(key);
   }
-  const tmp = `${file}.${tmpSuffix()}.tmp`;
-  await writeFile(tmp, bundle);
-  await renameRetrying(tmp, file);
   return bundle;
 }

@@ -246,7 +246,7 @@ function* compileOnce(code: string, path: string, kind: CompileKind, opts: { asy
   const marked = kind !== 'cjs' && (kind === 'esm' || MODULE_SYNTAX.test(code));
   if (kind !== 'cjs') {
     // Types (and JSX) first, keeping the module syntax, so the rewrites below see plain JavaScript.
-    const needsJs = (opts.asyncModules && MODULE_SYNTAX.test(out)) || /\bawait\b/.test(out) || /\b(require|module|exports|__dirname|__filename)\b/.test(out);
+    const needsJs = rename || (opts.asyncModules && MODULE_SYNTAX.test(out)) || /\bawait\b/.test(out) || /\b(require|module|exports|__dirname|__filename)\b/.test(out);
     if (needsJs) {
       let js = loader === 'js' ? out : yield { code: out, options: { loader, sourcefile: path, target: 'esnext', logLevel: 'silent' } };
       if (rename) js = renameCommonJsNames(js);

@@ -133,27 +133,49 @@ export async function installInBrowser(parts: BrowserInstallPart[], registry: Re
     if (files.has(`${prefix}node_modules/next/package.json`)) {
       for (const [path, data] of [...files]) if (path.startsWith(swcFrom)) files.set(`${prefix}${NEXT_SWC_WASM.to}/${path.slice(swcFrom.length)}`, data);
     }
-    // Source patches (see install-rules.ts), applied once here instead of per transform on the host.
-    const decoder = new TextDecoder();
-    for (const [path, data] of files) {
-      const patches = SOURCE_PATCHES.filter((patch) => patch.file.test(path));
-      if (!patches.length) continue;
-      let text = decoder.decode(data);
-      for (const patch of patches) text = text.replace(patch.from, patch.to);
-      files.set(path, encoder.encode(text));
-    }
     // The shell's index of package binaries (node_modules/.bin), as the host writes it.
-    const bins: Record<string, string> = {};
-    for (const p of tree.values()) {
-      if (!/^node_modules\/(@[^/]+\/)?[^/]+$/.test(p.path) || !p.bin) continue;
-      const entries = typeof p.bin === 'string' ? { [p.name.split('/').pop()!]: p.bin } : p.bin;
-      for (const [bin, file] of Object.entries(entries)) bins[bin] ??= `${p.path}/${file.replace(/^\.\//, '')}`;
+    const bins: Record<string, string> = Object.create(null);
+    const collator = new Intl.Collator('en');
+    const topPackages = [...tree.values()].filter((p) => /^node_modules\/(@[^/]+\/)?[^/]+$/.test(p.path) && p.bin).sort((a, b) => collator.compare(a.path, b.path));
+    for (const p of topPackages) {
+      const entries = typeof p.bin === 'string' ? { [p.name.split('/').pop()!]: p.bin } : p.bin!;
+      for (const [bin, rawFile] of Object.entries(entries)) {
+        if (typeof rawFile !== 'string') continue;
+        if (!bin || bin === '.' || bin === '..' || bin.includes('/') || bin.includes('\\')) continue;
+        const segments: string[] = [];
+        let escaped = false;
+        for (const seg of rawFile.replace(/\\/g, '/').split('/')) {
+          if (!seg || seg === '.') continue;
+          if (seg === '..') {
+            if (!segments.length) {
+              escaped = true;
+              break;
+            }
+            segments.pop();
+          } else segments.push(seg);
+        }
+        if (escaped || !segments.length) continue;
+        const target = `${p.path}/${segments.join('/')}`;
+        if (!files.has(`${prefix}${target}`)) continue;
+        if (!Object.hasOwn(bins, bin)) bins[bin] = target;
+      }
     }
     files.set(`${prefix}node_modules/.sandburg-bins.json`, encoder.encode(JSON.stringify(bins)));
 
     if (!part.dir) {
       resolved = Object.fromEntries(Object.keys({ ...part.packageJson.dependencies, ...part.packageJson.devDependencies }).map((n) => [n, tree.get(`node_modules/${n}`)?.version ?? '']));
     }
+  }
+  // Source patches (see install-rules.ts), applied once after all parts are unpacked so multi-part
+  // installs do not re-apply non-idempotent patches to earlier parts' files.
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  for (const [path, data] of files) {
+    const patches = SOURCE_PATCHES.filter((patch) => patch.file.test(path));
+    if (!patches.length) continue;
+    let text = decoder.decode(data);
+    for (const patch of patches) text = text.replace(patch.from, patch.to);
+    files.set(path, encoder.encode(text));
   }
   log(`installed ${packages} packages in the browser in ${((performance.now() - started) / 1000).toFixed(1)} s`);
   return { files, resolved, packages, lockfile };

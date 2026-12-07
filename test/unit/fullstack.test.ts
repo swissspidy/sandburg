@@ -165,3 +165,27 @@ test('expansions, escapes, pipes and redirections, in the dev script or one it r
   // In quotes, they are the program's arguments ('$' only in single quotes).
   assert.deepEqual(startOf({ dev: `node server.js "a|b" '$HOME'` }), { main: 'server.js', argv: ['a|b', '$HOME'], command: `node server.js "a|b" '$HOME'`, tsRunner: false });
 });
+
+test('expandScript keeps shell operators inside quotes, matchProxy tolerates invalid regexes, and devScript quotes metacharacters', async () => {
+  const { matchProxy } = await import('../../src/adapters/node/scripts.ts');
+  const { devScript } = await import('../../src/adapters/node/plan.ts');
+  const leaves = expandScript({}, '', 'concurrently "cd server && node index.js" "cd client && vite"');
+  assert.deepEqual(
+    leaves.map((l) => [l.dir, l.command]),
+    [['server', 'node index.js'], ['client', 'vite']],
+  );
+  assert.equal(matchProxy([{ prefix: '', regex: '[invalid', port: 3001 }], '/api'), null);
+  const p = { ...projectFromFiles({ 'apps/a&b/package.json': JSON.stringify({ main: 'index;x.js' }) }, { name: 'mono', path: 'mono' }), app: 'apps/a&b' };
+  assert.equal(devScript(p), "cd 'apps/a&b' && node 'index;x.js'");
+  assert.deepEqual(expandScript({}, '', 'npx node server.js "a;"').map((l) => l.words), [['node', 'server.js', 'a;']]);
+  assert.deepEqual(expandScript({}, '', "node server.js # don't change; required for dev").map((l) => l.words), [['node', 'server.js']]);
+  assert.deepEqual(expandScript({}, '', 'node server.js http://example.com#frag').map((l) => l.words), [['node', 'server.js', 'http://example.com#frag']]);
+  assert.deepEqual(
+    expandScript({}, '', 'cd api # use API;\nnode server.js').map((l) => [l.dir, l.words]),
+    [['api', ['node', 'server.js']]],
+  );
+  assert.deepEqual(
+    startOf({ dev: 'npm run setup\nnode server.js', setup: 'cd .', presetup: 'node generate.js' }),
+    { shell: 'npm run setup\nnode server.js', command: 'npm run setup\nnode server.js', tsRunner: false },
+  );
+});

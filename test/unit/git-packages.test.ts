@@ -313,3 +313,7 @@ test('responses count against the limits as they arrive: parallel archives toget
   const unpacked = await withGitPackages(project({ w: `github:user/lib#${c}` })).catch((e: Error) => e);
   assert.match((unpacked as Error).message, /too large to fetch \(over .* MB unpacked\)/);
 });
+
+test('malformed percent-encoding in a git URL returns an unsupported verdict instead of throwing URIError', () => {
+  assert.deepEqual(parseGitSpec('git+https://github.com/user/repo%ZZ.git'), { unsupported: 'invalid percent-encoding in repository URL' });
+});

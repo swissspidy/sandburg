@@ -3,10 +3,11 @@
  * store one (a token for one key, from one sandbox, once) or record the host's compiles.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Project } from '../../types.ts';
 import { hashFiles } from '../../store.ts';
+import { renameRetrying } from '../../rename-retrying.ts';
 import { CompileCache } from './compile-cache.ts';
 import { tmpSuffix } from './install.ts';
 import { devCacheRoot } from './installs.ts';
@@ -131,10 +132,17 @@ export async function cacheBundle(key: string): Promise<Buffer | null> {
   const dirs = readableCaches.get(key);
   if (!dirs) return null;
   const json = join(devCacheRoot(), `${key}.json`);
-  const bin = `${json}.bin`;
+  const dirsHash = createHash('sha256').update(dirs.join('\0')).digest('hex').slice(0, 8);
+  const bin = `${json}.${dirsHash}.bin`;
   const [jsonStat, binStat] = await Promise.all([stat(json).catch(() => null), stat(bin).catch(() => null)]);
   if (!jsonStat) return null;
-  if (binStat && binStat.mtimeMs >= jsonStat.mtimeMs) return readFile(bin);
+  if (binStat && binStat.mtimeMs > jsonStat.mtimeMs) {
+    const cached = await readFile(bin).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
+    if (cached) return cached;
+  }
   const header: [string, string, number][] = [];
   const bodies: Buffer[] = [];
   for (const [path, content] of Object.entries(await readDevCache(key, dirs))) {
@@ -144,13 +152,17 @@ export async function cacheBundle(key: string): Promise<Buffer | null> {
   }
   const bundle = Buffer.concat([bundleHead(header), ...bodies]);
   const tmp = `${bin}.${tmpSuffix()}.tmp`;
-  await writeFile(tmp, bundle);
-  // Kept only if the cache is still the one stat saw before the read: one written since (while this
-  // one was read) would be older than this bundle, which would then be served for it. One written
-  // after this check is newer than the bundle, which is made again.
-  const now = await stat(json).catch(() => null);
-  if (now?.mtimeMs === jsonStat.mtimeMs && now.ino === jsonStat.ino) await rename(tmp, bin);
-  else await rm(tmp, { force: true });
+  try {
+    await writeFile(tmp, bundle);
+    // Kept only if the cache is still the one stat saw before the read: one written since (while this
+    // one was read) would be older than this bundle, which would then be served for it.
+    const now = await stat(json).catch(() => null);
+    if (now?.mtimeMs === jsonStat.mtimeMs && now.ino === jsonStat.ino) await renameRetrying(tmp, bin);
+  } catch {
+    // Best effort: the bundle is already built in memory and returned below.
+  } finally {
+    await rm(tmp, { force: true }).catch(() => {});
+  }
   return bundle;
 }
 
@@ -205,6 +217,7 @@ export async function writeDevCache(grant: CacheWrite & { token: string }, body:
     restore();
     throw err;
   });
+  let tmp: string | null = null;
   try {
     // A bundle (the page's form), or JSON: path → text or { base64 }. Only files under the grant's directories are kept.
     const sent: unknown = binary ? bundledEntries(text) : JSON.parse(text.toString('utf8'));
@@ -212,12 +225,16 @@ export async function writeDevCache(grant: CacheWrite & { token: string }, body:
     const files = cacheEntries(sent, dirs);
     await mkdir(devCacheRoot(), { recursive: true });
     const file = join(devCacheRoot(), `${key}.json`);
-    const tmp = `${file}.${tmpSuffix()}.tmp`;
+    tmp = `${file}.${tmpSuffix()}.tmp`;
     await writeFile(tmp, JSON.stringify(files));
-    await rename(tmp, file);
+    await renameRetrying(tmp, file);
+    const dirsHash = createHash('sha256').update(dirs.join('\0')).digest('hex').slice(0, 8);
+    await rm(`${file}.${dirsHash}.bin`, { force: true }).catch(() => {});
     return true;
   } catch {
     restore();
     return false;
+  } finally {
+    if (tmp) await rm(tmp, { force: true }).catch(() => {});
   }
 }

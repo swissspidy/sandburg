@@ -198,7 +198,15 @@ export async function serve(req: HostRequest): Promise<HostResponse | null> {
     return { status: 200, headers: { 'content-type': 'application/wasm', 'cache-control': 'max-age=31536000, immutable' }, body: await readFile(SQLITE_WASM) };
   }
   if (req.path === '/__sandburg/tla-scan' && req.method === 'POST') {
-    const files = JSON.parse((await req.body(SOURCE_BODY_MAX)).toString('utf8')) as Record<string, string>;
+    const raw = (await req.body(SOURCE_BODY_MAX)).toString('utf8');
+    let files: Record<string, string>;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { status: 400, headers: { 'content-type': 'text/plain' }, body: 'invalid JSON object' };
+      files = parsed as Record<string, string>;
+    } catch {
+      return { status: 400, headers: { 'content-type': 'text/plain' }, body: 'invalid JSON' };
+    }
     return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ topLevelAwait: projectHasTopLevelAwait(files) }) };
   }
   // Code the runtime asks for by digest before it sends it (worker.ts): what was compiled before.
@@ -252,11 +260,17 @@ export async function serve(req: HostRequest): Promise<HostResponse | null> {
   }
   const m = /^\/__sandburg\/nm\/([0-9a-f]{24})\/(f|t)\/(.+)$/.exec(req.path);
   if (m) {
-    const [, key, mode, rel] = m;
+    const [, key, mode, rawRel] = m;
+    let rel: string;
+    try {
+      rel = decodeURIComponent(rawRel);
+    } catch {
+      return { status: 400, headers: { 'content-type': 'text/plain' }, body: 'malformed path' };
+    }
     // A file the runtime read from a read-ahead answer: recorded as loaded, as if it had been asked for.
     if (req.query.get('used') === '1') {
       // A key with no install: nothing to record (and nothing remembered of it, see Installer.index).
-      if (decodeURIComponent(rel) in (await installer.index(key).catch(() => ({})))) void recordRead(key, mode, decodeURIComponent(rel), req.sandbox);
+      if (rel in (await installer.index(key).catch(() => ({})))) void recordRead(key, mode, rel, req.sandbox);
       return { status: 204, headers: {}, body: '' };
     }
     // The digest helper's download of a large file the bundle only names (downloadOnSide in
@@ -264,29 +278,29 @@ export async function serve(req: HostRequest): Promise<HostResponse | null> {
     // does not takes it off the read list, or every run would download it (swc's 27 MB binary for
     // Turbopack's runs, which never read it).
     if (mode === 'f' && req.query.get('side') === '1') {
-      const file = await installer.raw(key, decodeURIComponent(rel));
-      if (file) void unmarkRead(key, `f:${decodeURIComponent(rel)}`, req.sandbox);
+      const file = await installer.raw(key, rel);
+      if (file) void unmarkRead(key, `f:${rel}`, req.sandbox);
       return file ? { status: 200, headers: { 'content-type': file.type, 'cache-control': 'max-age=31536000, immutable' }, body: file.body } : null;
     }
-    const file = mode === 't' ? await installer.file(key, decodeURIComponent(rel)) : await installer.raw(key, decodeURIComponent(rel));
+    const file = mode === 't' ? await installer.file(key, rel) : await installer.raw(key, rel);
     if (file && mode === 'f' && req.query.get('ahead') === '1') {
-      const body = await readAhead(key, decodeURIComponent(rel), file.body, req.query.get('until'));
+      const body = await readAhead(key, rel, file.body, req.query.get('until'));
       if (body) {
-        void recordRead(key, mode, decodeURIComponent(rel), req.sandbox);
+        void recordRead(key, mode, rel, req.sandbox);
         return { status: 207, headers: { 'content-type': 'application/octet-stream' }, body };
       }
     }
     if (file && mode === 't' && req.channel && req.query.get('ahead') === '1') {
       const prefetcher = await prefetchers.get(key);
-      const body = prefetcher ? pushAhead(key, decodeURIComponent(rel), file.body, prefetcher, req.channel) : null;
+      const body = prefetcher ? pushAhead(key, rel, file.body, prefetcher, req.channel) : null;
       if (body) {
-        void recordRead(key, mode, decodeURIComponent(rel), req.sandbox);
-        void prefetcher!.loaded(decodeURIComponent(rel), file.body.toString('utf8'));
+        void recordRead(key, mode, rel, req.sandbox);
+        void prefetcher!.loaded(rel, file.body.toString('utf8'));
         return { status: 207, headers: { 'content-type': 'application/octet-stream' }, body };
       }
     }
-    if (file) void recordRead(key, mode, decodeURIComponent(rel), req.sandbox);
-    if (file && mode === 't') void prefetchers.get(key)?.then((p) => p.loaded(decodeURIComponent(rel), file.body.toString('utf8')));
+    if (file) void recordRead(key, mode, rel, req.sandbox);
+    if (file && mode === 't') void prefetchers.get(key)?.then((p) => p.loaded(rel, file.body.toString('utf8')));
     return file ? { status: 200, headers: { 'content-type': file.type, 'cache-control': 'max-age=31536000, immutable' }, body: file.body } : null;
   }
   return null;
@@ -465,13 +479,19 @@ export const node: AdapterDescriptor = {
   serve,
   warmups,
   isWarm: async (project) => {
+    if (project.framework === 'static') return true;
     let root: Project;
+    let parts: { dir: string; install: Project }[];
     try {
-      root = rootInstall(project, planOf(project));
+      const plan = planOf(project);
+      root = rootInstall(project, plan);
+      parts = installParts(project, plan).parts;
     } catch {
       return false; // the install reports it
     }
-    return installer.installed(root, extraDependencies(root));
+    if (!(await installer.installed(root, extraDependencies(root)))) return false;
+    for (const { install } of parts) if (!(await installer.installed(install, {}))) return false;
+    return true;
   },
   prepare: () => {
     installer.prepare();
