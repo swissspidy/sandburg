@@ -11,8 +11,9 @@
  * proxy credentials with a service worker's script fetch.)
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { connect, isIPv6, type Socket } from 'node:net';
+import { connect, isIP, isIPv6, type Socket } from 'node:net';
 import type { AddressInfo } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 import type { Duplex } from 'node:stream';
 import { record, type EgressStats, type OriginMatcher } from './egress.ts';
 
@@ -133,6 +134,7 @@ export class EgressProxy {
         if (socket.destroyed || socket.readableEnded) return void socket.destroy(); // the browser's own hang-up, not a failure
         record(policy.stats.failed, { url: origin, method: 'CONNECT', reason: err.message });
         socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+        socket.resume();
       });
   }
 
@@ -201,9 +203,7 @@ function openUpstream(host: string, port: number, track: (s: Socket) => void): P
     return Promise.reject(new Error("HTTPS_PROXY's user name or password is not percent-encoded"));
   }
   const authority = host.includes(':') ? `[${host}]` : host;
-  const proxyHost = p.hostname.replace(/^\[(.*)\]$/, '$1');
-  const proxyPort = Number(p.port || (p.protocol === 'https:' ? 443 : 80));
-  return tcp(proxyHost, proxyPort, track).then(
+  return dialProxy(p, track).then(
     (sock) =>
       new Promise<Socket>((resolve, reject) => {
         // The proxy closes without answering, or never answers: the tunnel fails, and is recorded.
@@ -222,6 +222,10 @@ function openUpstream(host: string, port: number, track: (s: Socket) => void): P
           const end = buf.indexOf('\r\n\r\n');
           if (end === -1) {
             if (buf.length > MAX_CONNECT_HEADER) fail(new Error(`upstream proxy CONNECT response headers exceeded ${MAX_CONNECT_HEADER} bytes`));
+            return;
+          }
+          if (end + 4 > MAX_CONNECT_HEADER) {
+            fail(new Error(`upstream proxy CONNECT response headers exceeded ${MAX_CONNECT_HEADER} bytes`));
             return;
           }
           clearTimeout(timer);
@@ -247,6 +251,22 @@ function openUpstream(host: string, port: number, track: (s: Socket) => void): P
         sock.once('close', closed);
       }),
   );
+}
+
+function dialProxy(p: URL, track: (s: Socket) => void): Promise<Socket> {
+  if (p.protocol !== 'http:' && p.protocol !== 'https:') return Promise.reject(new Error(`unsupported HTTPS_PROXY scheme: ${p.protocol}`));
+  const proxyHost = p.hostname.replace(/^\[(.*)\]$/, '$1');
+  const proxyPort = Number(p.port || (p.protocol === 'https:' ? 443 : 80));
+  if (p.protocol === 'http:') return tcp(proxyHost, proxyPort, track);
+  return new Promise((resolve, reject) => {
+    const sock = tlsConnect({ host: proxyHost, port: proxyPort, servername: isIP(proxyHost) ? undefined : proxyHost }, () => {
+      sock.setTimeout(0);
+      resolve(sock);
+    });
+    track(sock);
+    sock.setTimeout(UPSTREAM_CONNECT_MS, () => sock.destroy(new Error(`connect to ${proxyHost}:${proxyPort} timed out`)));
+    sock.once('error', reject);
+  });
 }
 
 function tcp(host: string, port: number, track: (s: Socket) => void): Promise<Socket> {

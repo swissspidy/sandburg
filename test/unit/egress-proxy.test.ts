@@ -334,3 +334,52 @@ test('NO_PROXY=* bypasses HTTPS_PROXY', { timeout: 10_000 }, async () => {
     await new Promise<void>((r) => target.close(() => r()));
   }
 });
+
+test('an upstream proxy sending >16 KiB CONNECT headers terminated in a single chunk still fails with 502', { timeout: 10_000 }, async () => {
+  const upstream = await upstreamProxy((sock) => {
+    sock.write('HTTP/1.1 200 OK\r\nX-Pad: ' + 'a'.repeat(20_000) + '\r\n\r\n');
+  });
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    assert.match(await rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'), / 502 /);
+    assert.match(stats.failed[0]?.reason ?? '', /exceeded/);
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
+});
+
+test('an https: HTTPS_PROXY initiates TLS before sending Proxy-Authorization credentials', { timeout: 10_000 }, async () => {
+  const received: Buffer[] = [];
+  const rawTcp = createServer((sock) => {
+    sock.on('error', () => {});
+    sock.on('data', (chunk: Buffer) => {
+      received.push(chunk);
+      sock.end();
+    });
+  });
+  await new Promise<void>((r) => rawTcp.listen(0, '127.0.0.1', r));
+  const rawPort = (rawTcp.address() as { port: number }).port;
+  const saved = Object.fromEntries(['HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy'].map((k) => [k, process.env[k]]));
+  for (const k of Object.keys(saved)) delete process.env[k];
+  process.env.HTTPS_PROXY = `https://alice:supersecret@127.0.0.1:${rawPort}`;
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    assert.match(await rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'), / 502 /);
+    const wire = Buffer.concat(received);
+    assert.ok(wire.length > 0 && wire[0] === 0x16, 'expected TLS ClientHello (0x16), not plaintext HTTP');
+    assert.ok(!wire.toString('latin1').includes('Proxy-Authorization'));
+    assert.ok(!wire.toString('latin1').includes('supersecret'));
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await proxy.close();
+    await new Promise<void>((r) => rawTcp.close(() => r()));
+  }
+});

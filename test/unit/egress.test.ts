@@ -91,3 +91,55 @@ test('a request without an Accept header has the cache key it had before Accept 
   // With an Accept header, the entry is another one: offline, a miss.
   await assert.rejects(fetchCached('GET', url, { 'user-agent': 'UA', accept: '*/*' }, originMatcher(['https://registry.npmjs.org'])), /offline mode/);
 });
+
+test('EgressGateway disposes upstream responses, tolerates cache write failure, retries failed upstreamContext, and cleans up temp files', async (t) => {
+  const { readdirSync, writeFileSync } = await import('node:fs');
+  const { request: playwrightRequest } = await import('playwright-core');
+  // 1) Response disposal (across redirect + final hop) and delivery when cache write fails (cacheDir is a regular file).
+  const blocker = join(tempDir('sandburg-egress-'), 'not-a-dir');
+  writeFileSync(blocker, 'file');
+  const gw = new EgressGateway({ cacheDir: blocker, offline: false });
+  t.after(() => gw.close());
+  let disposed = 0;
+  let calls = 0;
+  const fakeRes = (status: number, headers: Record<string, string>, body: string) => ({
+    status: () => status,
+    headers: () => headers,
+    headersArray: () => Object.entries(headers).map(([name, value]) => ({ name, value })),
+    body: async () => Buffer.from(body),
+    dispose: async () => {
+      disposed++;
+    },
+  });
+  const fakeApi = {
+    fetch: async () => {
+      calls++;
+      return calls === 1 ? fakeRes(302, { location: 'https://cdn.example.org/final' }, '') : fakeRes(200, { 'content-type': 'text/plain' }, 'ok');
+    },
+    dispose: async () => {},
+  };
+  let attempts = 0;
+  t.mock.method(playwrightRequest, 'newContext', async () => {
+    attempts++;
+    if (attempts === 1) throw new Error('transient context failure');
+    return fakeApi as unknown as Awaited<ReturnType<typeof playwrightRequest.newContext>>;
+  });
+  const fetchCached = (gw as unknown as { fetchCached(m: string, u: string, h: Record<string, string>, a: OriginMatcher): Promise<{ response: CachedResponse; hit: boolean }> }).fetchCached.bind(gw);
+  const allowed = originMatcher(['https://cdn.example.org']);
+  // First attempt rejects when newContext fails, second retries instead of sticking on a cached rejection.
+  await assert.rejects(fetchCached('GET', 'https://cdn.example.org/start', {}, allowed), /transient context failure/);
+  const { response, hit } = await fetchCached('GET', 'https://cdn.example.org/start', {}, allowed);
+  assert.equal(hit, false);
+  assert.equal(response.status, 200);
+  assert.equal(response.body.toString(), 'ok');
+  assert.equal(disposed, 2, 'both redirect hop and final response must be disposed');
+  assert.equal(attempts, 2);
+
+  // 2) writeCache cleans up its temp files when rename fails (destination .body is a directory).
+  const dir = tempDir('sandburg-egress-tmp-');
+  const target = join(dir, 'entry');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(`${target}.body`);
+  await assert.rejects(writeCache(target, 'https://cdn.example.org/x', { status: 200, headers: {}, body: Buffer.from('abc') }));
+  assert.deepEqual(readdirSync(dir), ['entry.body'], 'leftover temp files must be removed on failure');
+});
