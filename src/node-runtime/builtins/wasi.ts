@@ -53,14 +53,18 @@ export function createWasi(fs: unknown, write: (stream: 'stdout' | 'stderr', tex
       if (Object.keys(to).length) this.imports = { ...this.impl.wasiImport, ...this.redirected(to) };
     }
 
-    /** fd_write and fd_read for the program's 0, 1 and 2 that are other descriptors (`to`), through fs. */
+    /** fd_write, fd_read, and metadata syscalls for redirected stdio descriptors (`to`), through fs. */
     private redirected(to: Record<number, number>) {
-      const files = fs as { writeSync(fd: number, b: Uint8Array): number; readSync(fd: number, b: Uint8Array, o: number, l: number, p: null): number };
+      const files = fs as {
+        writeSync(fd: number, b: Uint8Array): number;
+        readSync(fd: number, b: Uint8Array, o: number, l: number, p: null): number;
+        fstatSync?(fd: number, o?: { bigint?: boolean }): { dev: bigint; ino: bigint; size: bigint; atimeNs: bigint; mtimeNs: bigint; ctimeNs: bigint; isDirectory(): boolean; isCharacterDevice(): boolean };
+      };
       const base = this.impl.wasiImport as Record<string, (...a: number[]) => number>;
       // Each iovec: a buffer's address and length, in the program's memory.
       const iovecs = (iovs: number, count: number) => {
         const view = new DataView(this.memory!.buffer);
-        return Array.from({ length: count }, (_, i) => new Uint8Array(this.memory!.buffer, view.getUint32(iovs + i * 8, true), view.getUint32(iovs + i * 8 + 4, true)));
+        return Array.from({ length: count >>> 0 }, (_, i) => new Uint8Array(this.memory!.buffer, view.getUint32((iovs >>> 0) + i * 8, true), view.getUint32((iovs >>> 0) + i * 8 + 4, true)));
       };
       const EBADF = 8;
       const EIO = 29;
@@ -70,12 +74,14 @@ export function createWasi(fs: unknown, write: (stream: 'stdout' | 'stderr', tex
           if (!this.memory) return EBADF;
           let n = 0;
           try {
-            for (const buffer of iovecs(iovs, count)) for (let at = 0; at < buffer.length; ) at += files.writeSync(to[fd], buffer.subarray(at));
-            for (const buffer of iovecs(iovs, count)) n += buffer.length;
+            for (const buffer of iovecs(iovs, count)) {
+              for (let at = 0; at < buffer.length; ) at += files.writeSync(to[fd], buffer.subarray(at));
+              n += buffer.length;
+            }
+            new DataView(this.memory.buffer).setUint32(written >>> 0, n, true);
           } catch {
             return EIO;
           }
-          new DataView(this.memory.buffer).setUint32(written, n, true);
           return 0;
         },
         fd_read: (fd: number, iovs: number, count: number, read: number) => {
@@ -88,11 +94,47 @@ export function createWasi(fs: unknown, write: (stream: 'stdout' | 'stderr', tex
               n += got;
               if (got < buffer.length) break;
             }
+            new DataView(this.memory.buffer).setUint32(read >>> 0, n, true);
           } catch {
             return EIO;
           }
-          new DataView(this.memory.buffer).setUint32(read, n, true);
           return 0;
+        },
+        fd_fdstat_get: (fd: number, statPtr: number) => {
+          if (!(fd in to) || !files.fstatSync || !this.memory) return base.fd_fdstat_get(fd, statPtr);
+          try {
+            const st = files.fstatSync(to[fd], { bigint: true });
+            const view = new DataView(this.memory.buffer);
+            const ptr = statPtr >>> 0;
+            const filetype = st.isCharacterDevice() ? 2 : st.isDirectory() ? 3 : 4;
+            view.setUint8(ptr, filetype);
+            view.setUint16(ptr + 2, 0, true);
+            const rights = fd === 0 ? 0x2n : 0x40n;
+            view.setBigUint64(ptr + 8, rights, true);
+            view.setBigUint64(ptr + 16, rights, true);
+            return 0;
+          } catch {
+            return EBADF;
+          }
+        },
+        fd_filestat_get: (fd: number, statPtr: number) => {
+          if (!(fd in to) || !files.fstatSync || !this.memory) return base.fd_filestat_get(fd, statPtr);
+          try {
+            const st = files.fstatSync(to[fd], { bigint: true });
+            const view = new DataView(this.memory.buffer);
+            const ptr = statPtr >>> 0;
+            view.setBigUint64(ptr, st.dev, true);
+            view.setBigUint64(ptr + 8, st.ino, true);
+            view.setUint8(ptr + 16, st.isCharacterDevice() ? 2 : st.isDirectory() ? 3 : 4);
+            view.setBigUint64(ptr + 24, 1n, true);
+            view.setBigUint64(ptr + 32, st.size, true);
+            view.setBigUint64(ptr + 40, st.atimeNs, true);
+            view.setBigUint64(ptr + 48, st.mtimeNs, true);
+            view.setBigUint64(ptr + 56, st.ctimeNs, true);
+            return 0;
+          } catch {
+            return EBADF;
+          }
         },
         // Once the program closes one, it is the base's again, which answers EBADF for it.
         fd_close: (fd: number) => {

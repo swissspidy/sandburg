@@ -8,15 +8,18 @@
 import { EventEmitter } from 'events';
 import { Duplex } from 'readable-stream';
 import { Buffer } from 'buffer';
-import { bindSocketPath, socketPaths, timers } from './process.ts';
+import { bindSocketPath, boundListeners, socketPaths, timers } from './process.ts';
 import { servers as httpServers } from './http.ts';
 
-const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 const isIPv4 = (s: string) => IPV4.test(s);
 const isIPv6 = (s: string) => {
-  if (!/^[0-9a-fA-F:.]+$/.test(s) || !s.includes(':')) return false;
+  const pct = s.indexOf('%');
+  const addr = pct >= 0 ? s.slice(0, pct) : s;
+  if (pct >= 0 && pct === s.length - 1) return false;
+  if (!/^[0-9a-fA-F:.]+$/.test(addr) || !addr.includes(':')) return false;
   try {
-    new URL(`http://[${s}]/`);
+    new URL(`http://[${addr}]/`);
     return true;
   } catch {
     return false;
@@ -52,9 +55,21 @@ export class Socket extends Duplex {
   /** Where writes go, once connected. */
   peer: Peer | null = null;
   private key: number | string | null = null;
+  private cleanEnd = false;
+  private timeoutMs = 0;
+  private timer: ReturnType<typeof timers.setTimeout> | undefined;
   /** allowHalfOpen: false (the default, as in Node) ends this side once the peer has ended its side. */
   constructor(opts?: { allowHalfOpen?: boolean } | null) {
     super({ allowHalfOpen: !!opts?.allowHalfOpen });
+  }
+  private bumpTimeout() {
+    timers.clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.timeoutMs <= 0 || this.destroyed) return;
+    this.timer = timers.setTimeout(() => {
+      this.timer = undefined;
+      if (!this.destroyed) this.emit('timeout');
+    }, this.timeoutMs).unref();
   }
   connect(...args: unknown[]) {
     const cb = typeof args.at(-1) === 'function' ? (args.pop() as () => void) : undefined;
@@ -83,11 +98,14 @@ export class Socket extends Duplex {
       const serverSide = new Socket();
       link(this, serverSide);
       timers.setTimeout(() => {
+        if (this.destroyed) return;
         server.accept(serverSide);
-        this.established();
+        if (!this.destroyed) this.established();
       }, 0);
     } else if (!local || !netLinks.connect?.(key, this)) {
-      timers.setTimeout(() => this.refuse(`connect ECONNREFUSED ${typeof key === 'string' ? key : `${host}:${key}`}`), 0);
+      timers.setTimeout(() => {
+        if (!this.destroyed) this.refuse(`connect ECONNREFUSED ${typeof key === 'string' ? key : `${host}:${key}`}`);
+      }, 0);
     }
     return this;
   }
@@ -95,6 +113,7 @@ export class Socket extends Duplex {
   established() {
     this.connecting = false;
     this.pending = false;
+    this.bumpTimeout();
     this.emit('connect');
     this.emit('ready');
   }
@@ -104,6 +123,8 @@ export class Socket extends Duplex {
   }
   /** Data from the peer. */
   receive(chunk: Uint8Array | null) {
+    if (this.destroyed || this.readableEnded) return;
+    this.bumpTimeout();
     // As Node's sockets: 'end' comes when nothing is left unread, even without a reader ('data').
     if (chunk === null) {
       this.push(null);
@@ -118,21 +139,30 @@ export class Socket extends Duplex {
     const bytes = typeof chunk === 'string' ? Buffer.from(chunk, enc) : (chunk as Uint8Array);
     this.bytesWritten += bytes.length;
     if (!this.peer) return cb(Object.assign(new Error('This socket is not connected'), { code: 'ENOTCONN' }));
+    this.bumpTimeout();
     this.peer.data(new Uint8Array(bytes));
     cb();
   }
   _final(cb: () => void) {
+    this.cleanEnd = true;
     this.peer?.end();
     cb();
   }
   _destroy(err: Error | null, cb: (e: Error | null) => void) {
+    timers.clearTimeout(this.timer);
+    this.timer = undefined;
     const peer = this.peer;
     this.peer = null;
-    peer?.close();
+    if (err || !this.cleanEnd) peer?.close();
     cb(err);
   }
   setTimeout(ms?: number, cb?: () => void) {
-    if (cb) this.once('timeout', cb);
+    if (cb) {
+      if (ms === 0) this.removeListener('timeout', cb);
+      else this.once('timeout', cb);
+    }
+    this.timeoutMs = typeof ms === 'number' && ms > 0 ? ms : 0;
+    this.bumpTimeout();
     return this;
   }
   setNoDelay() { return this; }
@@ -156,7 +186,7 @@ function link(a: Socket, b: Socket) {
   const to = (s: Socket): Peer => ({
     data: (chunk) => queueMicrotask(() => s.receive(chunk)),
     end: () => queueMicrotask(() => s.receive(null)),
-    close: () => queueMicrotask(() => s.destroy()),
+    close: () => queueMicrotask(() => { if (!s.destroyed) s.destroy(); }),
   });
   a.peer = to(b);
   b.peer = to(a);
@@ -185,14 +215,15 @@ export class NetServer extends EventEmitter {
     if (path !== null) key = path;
     else {
       key = typeof first === 'object' && first ? Number((first as { port?: number }).port ?? 0) : Number(first ?? 0);
-      if (!key) do key = 40000 + Math.floor(Math.random() * 20000); while (httpServers.has(key) || netServers.has(key));
+      if (!key) do key = 40000 + Math.floor(Math.random() * 20000); while (httpServers.has(key) || netServers.has(key) || boundListeners.has(key));
     }
-    if (httpServers.has(key) || netServers.has(key)) {
+    if (httpServers.has(key) || netServers.has(key) || boundListeners.has(key)) {
       timers.setTimeout(() => this.emit('error', Object.assign(new Error(`listen EADDRINUSE: address already in use ${typeof key === 'string' ? key : `:::${key}`}`), { code: 'EADDRINUSE', errno: -98, syscall: 'listen', port: key })), 0);
       return this;
     }
     this.key = key;
     netServers.set(key, this);
+    boundListeners.set(key, this);
     if (typeof key === 'string') bindSocketPath(this, key);
     this.listening = true;
     netEvents.emit('listening', key);
@@ -203,6 +234,7 @@ export class NetServer extends EventEmitter {
   /** A new connection (its other end is connecting). */
   accept(socket: Socket) {
     if (!this.listening) return socket.destroy();
+    socket.pending = false;
     socket.allowHalfOpen = this.allowHalfOpen;
     this.connections.add(socket);
     socket.once('close', () => this.connections.delete(socket));
@@ -212,6 +244,7 @@ export class NetServer extends EventEmitter {
     socketPaths.delete(this);
     if (this.listening && netServers.get(this.key) === this) {
       netServers.delete(this.key);
+      if (boundListeners.get(this.key) === this) boundListeners.delete(this.key);
       netEvents.emit('closed', this.key);
     }
     this.listening = false;

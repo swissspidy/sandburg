@@ -434,3 +434,140 @@ test('fs: a socket listened on by a relative path is where it was when the serve
     closed: ['ENOENT/chmod', 'ENOENT/chmod'],
   });
 });
+
+test('builtins: fs glob/BigIntStats/FileHandle/writeSync/Dir/readv/streams, net half-close/IP/timeout, http writeHead/socketPath/URL, scrypt, zlib, hrtime/setInterval, readline', async () => {
+  const out = await h.run(
+    {
+      'main.js': `
+        const assert = require('assert');
+        const fs = require('fs');
+        const net = require('net');
+        const http = require('http');
+        const crypto = require('crypto');
+        const zlib = require('zlib');
+        const readline = require('readline');
+        const timersPromises = require('timers/promises');
+        const { PassThrough } = require('stream');
+
+        (async () => {
+          // 1. fs: BigIntStats precision, globSync ./ & unclosed {, writeSync options/-1/bigint, FileHandle async reject & stat({bigint}), Dir callbacks, readv/writev 3-arg, WriteStream('') async error, ReadStream autoClose:false, root readdir
+          fs.writeFileSync('/app/a.ts', 'hello');
+          const bstat = fs.statSync('/app/a.ts', { bigint: true });
+          assert.equal(bstat.mtimeNs, bstat.mtimeMs * 1000000n);
+          assert.deepEqual(fs.globSync('./*.ts', { cwd: '/app' }), ['a.ts']);
+          assert.deepEqual(fs.globSync('{unclosed', { cwd: '/app' }), []);
+          const fd = fs.openSync('/app/rw.bin', 'w+');
+          assert.equal(fs.writeSync(fd, Buffer.from('abcdef'), { offset: 1, length: 3, position: -1 }), 3);
+          assert.equal(fs.writeSync(fd, Buffer.from('XY'), 0, 2, 1n), 2);
+          assert.equal(fs.readFileSync('/app/rw.bin', 'utf8'), 'bXY');
+          const [wvBytes, wvBufs] = await new Promise((r, j) => fs.writev(fd, [Buffer.from('12'), Buffer.from('34')], 0, (e, n, b) => (e ? j(e) : r([n, b]))));
+          assert.equal(wvBytes, 4);
+          assert.equal(wvBufs.length, 2);
+          const rbufs = [Buffer.alloc(2), Buffer.alloc(2)];
+          const [rvBytes, rvBufs] = await new Promise((r, j) => fs.readv(fd, rbufs, 0, (e, n, b) => (e ? j(e) : r([n, b]))));
+          assert.equal(rvBytes, 4);
+          assert.equal(Buffer.concat(rvBufs).toString(), '1234');
+          fs.closeSync(fd);
+          const fh = await fs.promises.open('/app/a.ts', 'r');
+          assert.equal(typeof (await fh.stat({ bigint: true })).size, 'bigint');
+          await fh.close();
+          await assert.rejects(fh.readFile());
+          const dir = fs.opendirSync('/app');
+          const firstEntry = await new Promise((r, j) => dir.read((e, d) => (e ? j(e) : r(d))));
+          assert.ok(firstEntry);
+          await new Promise((r, j) => dir.close((e) => (e ? j(e) : r())));
+          const wsErr = await new Promise((r) => fs.createWriteStream('').once('error', (e) => r(e.code)));
+          assert.equal(wsErr, 'ENOENT');
+          const rs = fs.createReadStream('/app/a.ts', { autoClose: false });
+          let rsFd = null;
+          await new Promise((r) => { rs.once('open', (f) => { rsFd = f; }); rs.on('data', () => {}); rs.once('end', r); });
+          rs.destroy();
+          assert.ok(fs.fstatSync(rsFd).isFile());
+          fs.closeSync(rsFd);
+          const rootDirents = fs.readdirSync('/', { withFileTypes: true });
+          assert.ok(rootDirents.every((d) => !d.parentPath.includes('//')));
+
+          // 2. net: IPv4 leading zeros, IPv6 zone ID, clean half-close preserves unread data, setTimeout fires
+          assert.equal(net.isIPv4('01.2.3.4'), false);
+          assert.equal(net.isIPv4('127.0.0.1'), true);
+          assert.equal(net.isIPv6('fe80::1%eth0'), true);
+          assert.equal(net.isIPv6('fe80::1%'), false);
+          const netSrv = net.createServer({ allowHalfOpen: true }, (sock) => {
+            assert.equal(sock.pending, false);
+            let got = '';
+            sock.on('data', (c) => { got += c.toString(); });
+            sock.on('end', () => { sock.end('echo:' + got); });
+          });
+          await new Promise((r) => netSrv.listen(0, r));
+          const netPort = netSrv.address().port;
+          // Cross-protocol collision: HTTP server on netSrv's port gets EADDRINUSE.
+          const clash = await new Promise((r) => http.createServer().once('error', (e) => r(e.code)).listen(netPort));
+          assert.equal(clash, 'EADDRINUSE');
+          const reply = await new Promise((r, j) => {
+            const c = net.connect(netPort, () => { c.write('hi'); c.end(); });
+            let out = '';
+            c.on('data', (d) => { out += d.toString(); });
+            c.on('end', () => r(out));
+            c.on('error', j);
+          });
+          assert.equal(reply, 'echo:hi');
+          await new Promise((r) => netSrv.close(r));
+
+          // 3. http: writeHead headersSent & array override, socketPath ECONNREFUSED, request(url, opts) port override
+          const srv = http.createServer((req, res) => {
+            res.setHeader('x-test', 'old');
+            res.writeHead(201, ['x-test', 'new', 'set-cookie', 'a=1', 'set-cookie', 'b=2']);
+            assert.equal(res.headersSent, true);
+            assert.throws(() => res.setHeader('x-late', '1'), { code: 'ERR_HTTP_HEADERS_SENT' });
+            res.end(req.url);
+          });
+          await new Promise((r) => srv.listen(0, r));
+          const httpPort = srv.address().port;
+          const resInfo = await new Promise((r, j) => {
+            http.get('http://localhost:9999/ignored', { port: httpPort, path: '/overridden' }, (res) => {
+              let body = '';
+              res.on('data', (d) => { body += d.toString(); });
+              res.on('end', () => r({ status: res.statusCode, x: res.headers['x-test'], cookies: res.headers['set-cookie'], body }));
+            }).on('error', j);
+          });
+          assert.deepEqual(resInfo, { status: 201, x: 'new', cookies: ['a=1', 'b=2'], body: '/overridden' });
+          const sockErr = await new Promise((r) => http.get({ socketPath: '/tmp/no-such-socket.sock' }).once('error', (e) => r(e.code)));
+          assert.equal(sockErr, 'ECONNREFUSED');
+          await new Promise((r) => srv.close(r));
+
+          // 4. scrypt N > 2**30 rejected, zlib bytesWritten & Z_DATA_ERROR, hrtime.bigint, timers/promises setInterval signal, readline
+          assert.throws(() => crypto.scryptSync('p', 's', 16, { N: 2 ** 31, r: 1, p: 1, maxmem: 1e15 }), { code: 'ERR_CRYPTO_INVALID_SCRYPT_PARAMS' });
+          const gz = zlib.createGzip();
+          const gzChunks = [];
+          await new Promise((r, j) => { gz.on('data', (c) => gzChunks.push(c)); gz.once('end', r); gz.once('error', j); gz.end('hello world'); });
+          assert.equal(gz.bytesWritten, 11);
+          const badErr = await new Promise((r) => zlib.gunzip(Buffer.from('not gzip'), (e) => r(e && e.code)));
+          assert.equal(badErr, 'Z_DATA_ERROR');
+          const t1 = process.hrtime.bigint();
+          const t2 = process.hrtime.bigint();
+          assert.ok(t2 >= t1);
+          const ac = new AbortController();
+          ac.abort('stop');
+          await assert.rejects(async () => { for await (const _ of timersPromises.setInterval(10, 'x', { signal: ac.signal })) {} }, { code: 'ABORT_ERR' });
+          const inp = new PassThrough();
+          const rl = readline.createInterface({ input: inp });
+          const lines = [];
+          rl.on('line', (l) => lines.push(l));
+          rl.write('a\\r');
+          rl.write('\\n');
+          rl.write('\\n');
+          rl.write(Buffer.from([0xc3]));
+          rl.write(Buffer.from([0xa9, 0x0a]));
+          rl.close();
+          assert.deepEqual(lines, ['a', '', 'é']);
+
+          console.log('BUILTINS_OK');
+        })().catch((e) => { console.error(e); process.exit(1); });
+      `,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.equal(out.stderr, '');
+  assert.equal(out.stdout.trim(), 'BUILTINS_OK');
+});

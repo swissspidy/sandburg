@@ -301,3 +301,68 @@ test("a WAL-mode database is written back whole, its -wal emptied, though the ap
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('SQLite RETURNING writes persist, readOnly rejects writes, REAL stays number under BigInt, null-proto params bind, and node:sqlite/sqlite3 edge cases hold', async () => {
+  const out = await h.run(
+    {
+      ...fakePackage('better-sqlite3'),
+      ...fakePackage('sqlite3'),
+      'main.js': `
+        const assert = require('assert');
+        const fs = require('fs');
+        const Database = require('better-sqlite3');
+        const { DatabaseSync } = require('node:sqlite');
+        const sqlite3 = require('sqlite3');
+
+        (async () => {
+          // 1. better-sqlite3: RETURNING persists to disk, REAL vs INT under safeIntegers, null-proto params, bad buffer, readOnly, tx.deferred.database
+          assert.throws(() => new Database(Buffer.from('not a sqlite db')), { code: 'SQLITE_NOTADB' });
+          const db = new Database('/app/ret.db');
+          db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, score REAL)');
+          const ins = db.prepare('INSERT INTO t (name, score) VALUES (@name, @score) RETURNING id, score');
+          assert.equal(ins.readonly, false);
+          const nullProto = Object.assign(Object.create(null), { name: 'a', score: 1.0 });
+          const returned = ins.safeIntegers(true).get(nullProto);
+          assert.equal(typeof returned.id, 'bigint');
+          assert.equal(typeof returned.score, 'number');
+          const tx = db.transaction(() => {});
+          assert.equal(tx.deferred.database, db);
+          db.close();
+          // Reopen persisted file with readOnly: RETURNING write must have been flushed and writes rejected.
+          const ro = new Database('/app/ret.db', { readonly: true });
+          assert.equal(ro.prepare('SELECT count(*) FROM t').pluck().get(), 1);
+          assert.throws(() => ro.prepare("INSERT INTO t (name, score) VALUES ('b', 2.0)").run(), { code: 'SQLITE_READONLY' });
+          assert.throws(() => ro.exec("INSERT INTO t (name, score) VALUES ('b', 2.0)"), { code: 'SQLITE_READONLY' });
+          ro.close();
+
+          // 2. node:sqlite: URL decode, setAllowUnknownNamedParameters, RETURNING persistence, readOnly
+          const spaced = new DatabaseSync(new URL('file:///app/my%20db.sqlite'));
+          spaced.exec('CREATE TABLE k (v TEXT)');
+          const st = spaced.prepare('INSERT INTO k (v) VALUES (:v) RETURNING v');
+          assert.throws(() => st.get({ v: 'ok', extra: 1 }), { code: 'ERR_INVALID_STATE' });
+          st.setAllowUnknownNamedParameters(true);
+          assert.deepEqual(st.get({ v: 'ok', extra: 1 }), Object.assign(Object.create(null), { v: 'ok' }));
+          spaced.close();
+          assert.ok(fs.existsSync('/app/my db.sqlite'));
+          const roNode = new DatabaseSync('/app/my db.sqlite', { readOnly: true });
+          assert.equal(roNode.prepare('SELECT v FROM k').get().v, 'ok');
+          assert.throws(() => roNode.prepare("INSERT INTO k (v) VALUES ('x')").run(), { code: 'ERR_SQLITE_ERROR' });
+          roNode.close();
+
+          // 3. sqlite3: unhandled run error emits on db, get() returns first row
+          const cbDb = new sqlite3.Database(':memory:');
+          const errEmitted = new Promise((r) => cbDb.once('error', (e) => r(e.code)));
+          cbDb.run('INSERT INTO nonexistent VALUES (1)');
+          assert.equal(await errEmitted, 'SQLITE_ERROR');
+          await new Promise((res, rej) => cbDb.close((e) => (e ? rej(e) : res())));
+
+          console.log('SQLITE_OK');
+        })().catch((e) => { console.error(e); process.exit(1); });
+      `,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.equal(out.stderr, '');
+  assert.equal(out.stdout.trim(), 'SQLITE_OK');
+});

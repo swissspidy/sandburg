@@ -87,7 +87,7 @@ export class BigIntStats {
     this.dev = b(s.dev); this.ino = b(s.ino); this.mode = b(s.mode); this.nlink = b(s.nlink); this.uid = b(s.uid); this.gid = b(s.gid);
     this.rdev = b(s.rdev); this.size = b(s.size); this.blksize = b(s.blksize); this.blocks = b(s.blocks);
     this.atimeMs = this.mtimeMs = this.ctimeMs = this.birthtimeMs = b(s.mtimeMs);
-    this.atimeNs = this.mtimeNs = this.ctimeNs = this.birthtimeNs = b(s.mtimeMs * 1e6);
+    this.atimeNs = this.mtimeNs = this.ctimeNs = this.birthtimeNs = b(s.mtimeMs) * 1_000_000n;
     this.atime = s.atime; this.mtime = s.mtime; this.ctime = s.ctime; this.birthtime = s.birthtime;
   }
   isFile() { return this.stats.isFile(); }
@@ -124,6 +124,10 @@ function globToRegExp(pattern: string): RegExp {
         let depth = 1;
         let j = i + 1;
         for (; j < p.length && depth; j++) depth += p[j] === '{' ? 1 : p[j] === '}' ? -1 : 0;
+        if (depth !== 0) {
+          out += '\\{';
+          continue;
+        }
         const inner = p.slice(i + 1, j - 1);
         const parts: string[] = [];
         let level = 0;
@@ -230,25 +234,32 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   }
   /** A Buffer of what was read: a copy, unless the bytes are the reader's own (Vfs.readOwn). */
   const ownBuffer = ({ data, own }: { data: Uint8Array; own: boolean }): Buffer => (own ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data));
-  function readFileSync(p: PathLike | number, o?: EncOpt): string | Buffer {
+  const joinChild = (dir: string, name: string) => (dir === '/' ? `/${name}` : `${dir}/${name}`);
+  const fdOf = (p: PathLike | number | FileHandle): number | null => (typeof p === 'number' ? p : p instanceof FileHandle ? p.fd : null);
+  function readFileSync(p: PathLike | number | FileHandle, o?: EncOpt): string | Buffer {
     // Standard input: what is left of it, then it is at its end.
     const e = enc(o);
-    // Decoded, the bytes are not the reader's: only a Buffer needs them as its own.
-    const buf = p === 0 ? Buffer.from(stdinLeft()) : typeof p === 'number' ? readRest(p) : e ? Buffer.from(vfs.read(abs(p))) : ownBuffer(vfs.readOwn(abs(p)));
-    if (p === 0) stdinRead += buf.length;
+    const fd = fdOf(p);
+    if (fd === null && e) {
+      const raw = vfs.read(abs(p as PathLike));
+      return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString(e);
+    }
+    const buf = fd === 0 ? Buffer.from(stdinLeft()) : fd !== null ? readRest(fd) : ownBuffer(vfs.readOwn(abs(p as PathLike)));
+    if (fd === 0) stdinRead += buf.length;
     return e ? buf.toString(e) : buf;
   }
-  function writeFileSync(p: PathLike | number, data: unknown, o?: EncOpt): void {
+  function writeFileSync(p: PathLike | number | FileHandle, data: unknown, o?: EncOpt): void {
     const flag = typeof o === 'object' && o ? o.flag : undefined;
     const f = openFlags(flag ?? 'w');
     const bytes = toBytes(data, enc(o));
     // To a descriptor, the flag is not used: the bytes go where the descriptor is (or to the end, opened for appending).
-    if (typeof p === 'number') return void writeSync(p, bytes);
+    const fd = fdOf(p);
+    if (fd !== null) return void writeSync(fd, bytes);
     // As open(2) with the flag, then a write from the start: 'wx' fails on a file that exists, 'r+' on one that does not, and keeps what is past the new bytes.
-    const path = abs(p);
+    const path = abs(p as PathLike);
     if (f & constants.O_CREAT && f & constants.O_EXCL && vfs.exists(path)) throw new FsError('EEXIST', 'open', path);
     if (!(f & constants.O_CREAT)) vfs.stat(path, 'open');
-    noSlashedFile(p, path);
+    noSlashedFile(p as PathLike, path);
     if (f & constants.O_APPEND) vfs.write(path, bytes, true);
     else if (f & constants.O_TRUNC || !vfs.exists(path)) vfs.write(path, bytes);
     else vfs.writeAt(path, bytes, 0);
@@ -259,9 +270,9 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     const names = recursive ? walk(dir, '', []) : vfs.readdir(dir);
     if (typeof o === 'object' && o?.withFileTypes) {
       return names.map((n) => {
-        const full = `${dir}/${n}`;
+        const full = joinChild(dir, n);
         const slash = n.lastIndexOf('/');
-        return new Dirent(slash >= 0 ? n.slice(slash + 1) : n, slash >= 0 ? `${dir}/${n.slice(0, slash)}` : dir, vfs.stat(full).kind);
+        return new Dirent(slash >= 0 ? n.slice(slash + 1) : n, slash >= 0 ? joinChild(dir, n.slice(0, slash)) : dir, vfs.stat(full).kind);
       });
     }
     return names;
@@ -270,8 +281,9 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   function walk(dir: string, prefix: string, out: string[]): string[] {
     for (const n of vfs.readdir(dir)) {
       const rel = prefix ? `${prefix}/${n}` : n;
+      const full = joinChild(dir, n);
       out.push(rel);
-      if (vfs.stat(`${dir}/${n}`).kind === 'dir') walk(`${dir}/${n}`, rel, out);
+      if (vfs.stat(full).kind === 'dir') walk(full, rel, out);
     }
     return out;
   }
@@ -336,7 +348,7 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
         throw Object.assign(new TypeError('Expected boolean to be returned from the "filter" function but got an instance of Promise.'), { code: 'ERR_INVALID_RETURN_VALUE' });
       }
       if (!keep) return;
-      for (const n of cpEntry(src, dest, shownSrc, shownDest, o)) copy(`${src}/${n}`, `${dest}/${n}`, `${shownSrc}/${n}`, `${shownDest}/${n}`);
+      for (const n of cpEntry(src, dest, shownSrc, shownDest, o)) copy(joinChild(src, n), joinChild(dest, n), joinChild(shownSrc, n), joinChild(shownDest, n));
     };
     copy(abs(from, 'cp'), abs(to, 'cp'), cpShown(from), cpShown(to));
   }
@@ -347,7 +359,7 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     const filter = o.filter && bindContext(o.filter);
     const copy = async (src: string, dest: string, shownSrc: string, shownDest: string) => {
       if (filter && !(await filter(shownSrc, shownDest))) return;
-      for (const n of cpEntry(src, dest, shownSrc, shownDest, o)) await copy(`${src}/${n}`, `${dest}/${n}`, `${shownSrc}/${n}`, `${shownDest}/${n}`);
+      for (const n of cpEntry(src, dest, shownSrc, shownDest, o)) await copy(joinChild(src, n), joinChild(dest, n), joinChild(shownSrc, n), joinChild(shownDest, n));
     };
     await copy(abs(from, 'cp'), abs(to, 'cp'), cpShown(from), cpShown(to));
   }
@@ -475,18 +487,31 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     const stdio = write && STDIO[fd];
     if (!f && !stdio) throw new FsError('EBADF', 'write', String(fd));
     let bytes: Uint8Array;
-    if (typeof data === 'string') bytes = Buffer.from(data, (typeof rest[1] === 'string' ? rest[1] : 'utf8') as BufferEncoding);
-    else {
-      const b = toBytes(data);
-      const offset = typeof rest[0] === 'number' ? rest[0] : 0;
-      const length = typeof rest[1] === 'number' ? rest[1] : b.length - offset;
+    let rawPosition: unknown;
+    if (typeof data === 'string') {
+      bytes = Buffer.from(data, (typeof rest[1] === 'string' ? rest[1] : 'utf8') as BufferEncoding);
+      rawPosition = rest[0];
+    } else {
+      const b = data instanceof Uint8Array ? data : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : toBytes(data);
+      let offset = 0;
+      let length = b.length;
+      if (typeof rest[0] === 'object' && rest[0] !== null) {
+        const opts = rest[0] as ReadOptions;
+        offset = opts.offset ?? 0;
+        length = opts.length ?? b.length - offset;
+        rawPosition = opts.position;
+      } else {
+        offset = typeof rest[0] === 'number' ? rest[0] : 0;
+        length = typeof rest[1] === 'number' ? rest[1] : b.length - offset;
+        rawPosition = rest[2];
+      }
       bytes = b.subarray(offset, offset + length);
     }
-    // writeSync(fd, data, offset, length, position): an explicit position does not move the file position.
-    const position = typeof data === 'string' ? rest[0] : rest[2];
+    // writeSync(fd, data, offset, length, position): null/-1/undefined writes at file position and advances it.
+    const at = typeof rawPosition === 'bigint' ? (rawPosition >= 0n ? Number(rawPosition) : null) : typeof rawPosition === 'number' && rawPosition >= 0 ? rawPosition : null;
     if (!f) write!(stdio!, stdioDecoders[stdio!].decode(bytes, { stream: true }));
     else if (f.append) vfs.writeAt(f.path, bytes, 'end');
-    else if (typeof position === 'number') vfs.writeAt(f.path, bytes, position);
+    else if (at !== null) vfs.writeAt(f.path, bytes, at);
     else {
       vfs.writeAt(f.path, bytes, f.pos);
       f.pos += bytes.length;
@@ -606,11 +631,26 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
       return {
         path: abs(p),
         readSync: () => entries.shift() ?? null,
-        read: async () => entries.shift() ?? null,
+        read: (cb?: (err: null, d: Dirent | null) => void) => {
+          const next = entries.shift() ?? null;
+          if (typeof cb === 'function') {
+            const bound = bindContext(cb as never) as (err: null, d: Dirent | null) => void;
+            later(() => bound(null, next));
+            return;
+          }
+          return Promise.resolve(next);
+        },
         closeSync: () => {},
-        close: async () => {},
+        close: (cb?: (err: null) => void) => {
+          if (typeof cb === 'function') {
+            const bound = bindContext(cb as never) as (err: null) => void;
+            later(() => bound(null));
+            return;
+          }
+          return Promise.resolve();
+        },
         async *[Symbol.asyncIterator]() {
-          yield* entries;
+          while (entries.length) yield entries.shift()!;
         },
       };
     },
@@ -680,6 +720,24 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
       later(() => done(e));
     }
   };
+  callbackified.readv = (fd, buffers, ...args) => {
+    const done = (typeof args.at(-1) === 'function' ? bindContext(args.pop() as never) : () => {}) as (e: unknown, n?: number, b?: unknown) => void;
+    try {
+      const n = withoutStack(() => readvSync(fd as number, buffers as Uint8Array[], args[0] as number | null | undefined));
+      later(() => done(null, n, buffers));
+    } catch (e) {
+      later(() => done(e));
+    }
+  };
+  callbackified.writev = (fd, buffers, ...args) => {
+    const done = (typeof args.at(-1) === 'function' ? bindContext(args.pop() as never) : () => {}) as (e: unknown, n?: number, b?: unknown) => void;
+    try {
+      const n = withoutStack(() => writevSync(fd as number, buffers as Uint8Array[], args[0] as number | null | undefined));
+      later(() => done(null, n, buffers));
+    } catch (e) {
+      later(() => done(e));
+    }
+  };
   const exists = (p: PathLike, cb: (b: boolean) => void) => later(() => cb(sync.existsSync(p)));
   // Its callback takes no error: util.promisify(fs.exists) resolves the boolean, as Node's.
   Object.defineProperty(exists, PROMISIFY_CUSTOM, { value: (p: PathLike) => new Promise<boolean>((resolve) => exists(p, resolve)) });
@@ -689,14 +747,14 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     constructor(fd: number) {
       this.fd = fd;
     }
-    readFile(o?: EncOpt) { return Promise.resolve(readFileSync(this.fd, o)); }
-    writeFile(d: unknown, o?: EncOpt) { return Promise.resolve(writeFileSync(this.fd, d, o)); }
+    async readFile(o?: EncOpt) { return readFileSync(this.fd, o); }
+    async writeFile(d: unknown, o?: EncOpt) { writeFileSync(this.fd, d, o); }
     async read(...args: unknown[]) {
       const [bytesRead, buffer] = readCall(this.fd, args);
       return { bytesRead, buffer };
     }
     async write(data: unknown, ...rest: unknown[]) { return { bytesWritten: writeSync(this.fd, data, ...rest), buffer: data }; }
-    async stat() { return fstatSync(this.fd); }
+    async stat(o?: { bigint?: boolean }) { return fstatSync(this.fd, o); }
     async truncate(len?: number) { ftruncateSync(this.fd, len); }
     async sync() {}
     // A closed handle's fd is -1, as Node's: disposing of it then does nothing.
@@ -719,13 +777,14 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
    * code (graceful-fs, webpack's cache) calls them without `new` or via
    * `.apply(this)`, so these are function constructors, as in Node.
    */
-  type ReadOpts = EncOpt & { flags?: string; start?: number; end?: number; highWaterMark?: number };
+  type ReadOpts = EncOpt & { flags?: string; start?: number; end?: number; highWaterMark?: number; autoClose?: boolean };
   type WriteOpts = EncOpt & { flags?: string; fd?: number | null; autoClose?: boolean };
   interface ReadStream extends InstanceType<typeof Readable> {
     path: string;
     fd: number | null;
     bytesRead: number;
     pending: boolean;
+    autoClose?: boolean;
     _data: Uint8Array | null;
     _pos: number;
     _end?: number;
@@ -764,20 +823,21 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     });
   }
   function closeFd(this: ReadStream | WriteStream, err: Error | null, cb: (e: Error | null) => void) {
-    if (this.fd !== null && (this as WriteStream).autoClose !== false) closeSync(this.fd);
+    if (this.fd !== null && this.autoClose !== false) closeSync(this.fd);
     this.fd = null;
     cb(err);
   }
   const ReadStream = function (this: ReadStream | undefined, p: PathLike, o?: ReadOpts): ReadStream {
     if (!(this instanceof ReadStream)) return new (ReadStream as unknown as new (p: PathLike, o?: ReadOpts) => ReadStream)(p, o);
-    const opts = (typeof o === 'object' && o ? o : {}) as { flags?: string; start?: number; end?: number; highWaterMark?: number };
+    const opts = (typeof o === 'object' && o ? o : {}) as { flags?: string; start?: number; end?: number; highWaterMark?: number; autoClose?: boolean };
     (Readable as unknown as Function).call(this, { encoding: enc(o) ?? undefined, highWaterMark: opts.highWaterMark });
-    this.path = typeof p === 'string' ? p : abs(p);
+    if (opts.autoClose === false) this.autoClose = false;
+    this.path = typeof p === 'string' ? p : text(p);
     this.bytesRead = 0;
     this._data = null;
     this._pos = opts.start ?? 0;
     this._end = opts.end;
-    opened(this, () => openSync(this.path, opts.flags ?? 'r'));
+    opened(this, () => openSync(p, opts.flags ?? 'r'));
     return this;
   } as unknown as { new (p: PathLike, o?: ReadOpts): ReadStream; (p: PathLike, o?: ReadOpts): ReadStream; prototype: ReadStream };
   Object.setPrototypeOf(ReadStream.prototype, Readable.prototype);
@@ -814,15 +874,19 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
       this.pending = false;
       return this;
     }
-    this.path = abs(p);
-    opened(this, () => openSync(this.path!, (typeof o === 'object' && o?.flags) || 'w'));
+    this.path = text(p);
+    opened(this, () => {
+      const resolved = abs(p);
+      this.path = resolved;
+      return openSync(resolved, (typeof o === 'object' && o?.flags) || 'w');
+    });
     return this;
   } as unknown as { new (p: PathLike, o?: WriteOpts): WriteStream; (p: PathLike, o?: WriteOpts): WriteStream; prototype: WriteStream };
   Object.setPrototypeOf(WriteStream.prototype, Writable.prototype);
   Object.setPrototypeOf(WriteStream, Writable);
   WriteStream.prototype._write = function (this: WriteStream, chunk: unknown, encoding: BufferEncoding, cb: (e?: Error | null) => void) {
     try {
-      const bytes = toBytes(chunk, encoding);
+      const bytes = typeof chunk === 'string' ? Buffer.from(chunk, encoding) : chunk instanceof Uint8Array ? chunk : toBytes(chunk, encoding);
       if (this.fd === null) throw openErrors.get(this) ?? new FsError('EBADF', 'write', String(this.path));
       writeSync(this.fd, bytes);
       this.bytesWritten += bytes.length;
@@ -913,7 +977,8 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     const excluded = (rel: string, d: Dirent) =>
       excludes.some((r) => r.test(rel)) || (typeof o.exclude === 'function' && o.exclude(o.withFileTypes ? d : rel));
     const found = new Map<string, Dirent>();
-    for (const pat of Array.isArray(pattern) ? pattern : [pattern]) {
+    for (const rawPat of Array.isArray(pattern) ? pattern : [pattern]) {
+      const pat = rawPat.replace(/^\.\//, '');
       const absolute = pat.startsWith('/');
       const segs = pat.split('/');
       let fixed = 0;
@@ -934,7 +999,7 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
           const shown = absolute ? `${base === '/' ? '' : base}/${childRel}` : baseRel ? `${baseRel}/${childRel}` : childRel;
           if (excluded(shown, d)) continue;
           if (re.test(shown)) found.set(shown, d);
-          if (d.isDirectory() && depth + 1 < maxDepth) walk(`${dir}/${d.name}`, childRel, depth + 1);
+          if (d.isDirectory() && depth + 1 < maxDepth) walk(joinChild(dir, d.name), childRel, depth + 1);
         }
       };
       walk(base, '', 0);
