@@ -8,7 +8,7 @@
 import { Buffer } from 'buffer';
 import { EventEmitter } from 'events';
 import { Duplex, Readable, Writable } from 'readable-stream';
-import { bindSocketPath, ExitError, onClosePhase, onPeerPhase, socketPaths, timers } from './process.ts';
+import { bindSocketPath, boundListeners, ExitError, onClosePhase, onPeerPhase, socketPaths, timers } from './process.ts';
 
 /** Node's http.STATUS_CODES (as of Node 24): ws, for one, answers with 426 Upgrade Required. */
 const STATUS_CODES: Record<number, string> = {
@@ -311,6 +311,7 @@ export class ServerResponse extends Writable {
   statusCode = 200;
   statusMessage = '';
   headersSent = false;
+  _header: string | null = null;
   sendDate = true;
   finished = false;
   req: IncomingMessage;
@@ -363,6 +364,7 @@ export class ServerResponse extends Writable {
   }
   setHeader(name: string, value: string | number | readonly string[]) {
     if (this.headersSent) throw Object.assign(new Error('Cannot set headers after they are sent to the client'), { code: 'ERR_HTTP_HEADERS_SENT' });
+    if (value === undefined) throw Object.assign(new TypeError(`Invalid value "undefined" for header "${name}"`), { code: 'ERR_HTTP_INVALID_HEADER_VALUE' });
     this.headerMap.set(name.toLowerCase(), { name, value: Array.isArray(value) ? [...value].map(String) : String(value) });
     return this;
   }
@@ -384,7 +386,10 @@ export class ServerResponse extends Writable {
   getHeaderNames() { return [...this.headerMap.keys()]; }
   getRawHeaderNames() { return [...this.headerMap.values()].map((h) => h.name); }
   hasHeader(name: string) { return this.headerMap.has(name.toLowerCase()); }
-  removeHeader(name: string) { this.headerMap.delete(name.toLowerCase()); }
+  removeHeader(name: string) {
+    if (this.headersSent) throw Object.assign(new Error('Cannot remove headers after they are sent to the client'), { code: 'ERR_HTTP_HEADERS_SENT' });
+    this.headerMap.delete(name.toLowerCase());
+  }
   /** As Node's: the status line and headers go out at once (only writes wait for the end of the tick). */
   flushHeaders() {
     this.sendHeaders();
@@ -394,15 +399,26 @@ export class ServerResponse extends Writable {
   /** Node internal that middleware (e.g. compression) calls to commit the status line and headers. */
   _implicitHeader() { this.writeHead(this.statusCode); }
   writeHead(status: number, msgOrHeaders?: string | Record<string, unknown> | unknown[], maybeHeaders?: Record<string, unknown> | unknown[]) {
+    if (this.headersSent) throw Object.assign(new Error('Cannot write headers after they are sent to the client'), { code: 'ERR_HTTP_HEADERS_SENT' });
     this.statusCode = status;
     let headers = maybeHeaders;
     if (typeof msgOrHeaders === 'string') this.statusMessage = msgOrHeaders;
     else headers = msgOrHeaders;
     if (Array.isArray(headers)) {
-      for (let i = 0; i < headers.length; i += 2) this.appendHeader(String(headers[i]), String(headers[i + 1]));
+      const seen = new Set<string>();
+      for (let i = 0; i + 1 < headers.length; i += 2) {
+        const name = String(headers[i]);
+        const key = name.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          this.setHeader(name, String(headers[i + 1]));
+        } else this.appendHeader(name, String(headers[i + 1]));
+      }
     } else if (headers) {
       for (const [k, v] of Object.entries(headers)) if (v !== undefined) this.setHeader(k, v as string);
     }
+    this.headersSent = true;
+    this._header = `HTTP/1.1 ${this.statusCode} ${this.statusMessage || STATUS_CODES[this.statusCode] || ''}\r\n`;
     return this;
   }
   /** As Node's: informational responses, before the response (sent with what else it sends in this tick). */
@@ -431,15 +447,18 @@ export class ServerResponse extends Writable {
     this.socket.setTimeout(ms);
     return this;
   }
+  #headSent = false;
   private sendHeaders() {
-    if (this.headersSent) return;
+    if (this.#headSent) return;
+    this.#headSent = true;
     this.headersSent = true;
+    const status = this.statusCode;
+    const text = this.statusMessage || STATUS_CODES[status] || '';
+    this._header ??= `HTTP/1.1 ${status} ${text}\r\n`;
     const list: [string, string][] = [];
     for (const { name, value } of this.headerMap.values()) {
       for (const v of Array.isArray(value) ? value : [value]) list.push([name, v]);
     }
-    const status = this.statusCode;
-    const text = this.statusMessage || STATUS_CODES[status] || '';
     this.#send(() => this.bridge.start(status, text, list));
   }
   _write(chunk: unknown, encoding: BufferEncoding, cb: (e?: Error | null) => void) {
@@ -550,25 +569,32 @@ export class Server extends EventEmitter {
     const first = args[0];
     // A local socket (a path, or an abstract \0name) or a TCP port.
     const path = typeof first === 'string' && !/^\d+$/.test(first) ? first : typeof first === 'object' && first && typeof (first as { path?: unknown }).path === 'string' ? (first as { path: string }).path : null;
-    if (path !== null) this.port = path;
-    else {
+    const refuse = (code: string, message: string, port: number | string) => {
+      queueMicrotask(() => this.emit('error', Object.assign(new Error(`listen ${code}: ${message}`), { code, errno: code, syscall: 'listen', port })));
+      return this;
+    };
+    if (path !== null) {
+      if ((servers.has(path) && servers.get(path) !== this) || (boundListeners.has(path) && boundListeners.get(path) !== this)) {
+        return refuse('EADDRINUSE', `address already in use ${path}`, path);
+      }
+      this.port = path;
+    } else {
       const options = typeof first === 'object' && first ? (first as { port?: number; reusePort?: boolean }) : null;
       const port = options ? Number(options.port ?? 0) : Number(first ?? 0);
       // As where the platform has no SO_REUSEPORT, and as for any port another server holds: tools
       // probe for both (@nuxt/cli 4 hands a port from one process to the next only with reusePort).
-      const refuse = (code: string, message: string) => {
-        queueMicrotask(() => this.emit('error', Object.assign(new Error(`listen ${code}: ${message}`), { code, errno: code, syscall: 'listen', port })));
-        return this;
-      };
-      if (options?.reusePort) return refuse('ENOTSUP', 'reusePort is not supported');
-      if (port && servers.has(port) && servers.get(port) !== this) return refuse('EADDRINUSE', `address already in use :::${port}`);
+      if (options?.reusePort) return refuse('ENOTSUP', 'reusePort is not supported', port);
+      if (port && ((servers.has(port) && servers.get(port) !== this) || (boundListeners.has(port) && boundListeners.get(port) !== this))) {
+        return refuse('EADDRINUSE', `address already in use :::${port}`, port);
+      }
       // Port 0: a free port the system picks (net.ts picks from the same range).
       let p = port;
-      if (!p) do p = 40000 + Math.floor(Math.random() * 20000); while (servers.has(p));
+      if (!p) do p = 40000 + Math.floor(Math.random() * 20000); while (servers.has(p) || boundListeners.has(p));
       this.port = p;
       this.ephemeral = !port;
     }
     servers.set(this.port, this);
+    boundListeners.set(this.port, this);
     if (typeof this.port === 'string') bindSocketPath(this, this.port);
     this.listening = true;
     queueMicrotask(() => {
@@ -597,6 +623,7 @@ export class Server extends EventEmitter {
       return this;
     }
     if (servers.get(this.port) === this) servers.delete(this.port);
+    if (boundListeners.get(this.port) === this) boundListeners.delete(this.port);
     socketPaths.delete(this);
     this.listening = false;
     timers.clearInterval(this.#checking);
@@ -1245,6 +1272,10 @@ class ClientRequest extends Writable {
     }
     const out = this.target !== null ? this.#local(headers) : false;
     if (!out) {
+      if (typeof this.target === 'string') {
+        this.#reset(Object.assign(new Error(`connect ECONNREFUSED ${this.target}`), { code: 'ECONNREFUSED', errno: -111, syscall: 'connect', address: this.target }));
+        return;
+      }
       this.#out = 'fetch';
       if (this.#ended) this.#finish();
       return;
@@ -1323,7 +1354,12 @@ class ClientRequest extends Writable {
       .then(
         async (r) => {
           const headers: [string, string][] = [];
-          r.headers.forEach((v, k) => headers.push([k, v]));
+          const cookies = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : null;
+          r.headers.forEach((v, k) => {
+            if (cookies && k.toLowerCase() === 'set-cookie') return;
+            headers.push([k, v]);
+          });
+          if (cookies) for (const c of cookies) headers.push(['set-cookie', c]);
           const msg = this.respond(r.status, r.statusText, headers);
           if (!msg) return;
           const reader = r.body?.getReader();
@@ -1365,20 +1401,56 @@ function wire(): (deliver: () => void) => void {
 
 const connectionReset = (message: string) => Object.assign(new Error(message), { code: 'ECONNRESET' });
 
+function formatHostPort(hostname: string | undefined, host: string | undefined, port: unknown): string {
+  const raw = hostname ?? host ?? 'localhost';
+  // If `host` was provided with an explicit `:port`, strip its port when `port` option also overrides it.
+  if (!hostname && host) {
+    const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(host);
+    if (bracketed) {
+      const p = port !== undefined && port !== null && port !== '' ? String(port) : bracketed[2];
+      return `[${bracketed[1]}]${p ? `:${p}` : ''}`;
+    }
+    const colon = host.lastIndexOf(':');
+    if (colon > 0 && host.indexOf(':') === colon && /^\d+$/.test(host.slice(colon + 1))) {
+      const h = host.slice(0, colon);
+      const p = port !== undefined && port !== null && port !== '' ? String(port) : host.slice(colon + 1);
+      return `${h}${p ? `:${p}` : ''}`;
+    }
+  }
+  const formatted = raw.includes(':') && !raw.startsWith('[') ? `[${raw}]` : raw;
+  return port !== undefined && port !== null && port !== '' ? `${formatted}:${port}` : formatted;
+}
+
 function makeClient(defaultProtocol: 'http:' | 'https:') {
   function request(input: string | URL | Record<string, unknown>, opts?: unknown, cb?: (res: IncomingMessage) => void) {
     let o: Record<string, unknown> = {};
     let url: string;
     if (typeof input === 'string' || input instanceof URL) {
-      url = String(input);
+      const base = new URL(String(input));
       if (typeof opts === 'function') cb = opts as typeof cb;
       else if (opts) o = opts as Record<string, unknown>;
+      if (o.protocol || o.hostname || o.host || o.port !== undefined || o.path) {
+        const protocol = (o.protocol as string) ?? base.protocol;
+        const hasHostname = o.hostname !== undefined;
+        const hasHost = o.host !== undefined;
+        const hostPart = hasHostname || hasHost || o.port !== undefined
+          ? formatHostPort(
+              hasHostname ? (o.hostname as string) : hasHost ? undefined : base.hostname,
+              hasHost ? (o.host as string) : undefined,
+              o.port !== undefined ? o.port : hasHost ? undefined : base.port,
+            )
+          : base.host;
+        const pathPart = (o.path as string) ?? (base.pathname + base.search);
+        url = `${protocol}//${hostPart}${pathPart}`;
+      } else {
+        url = base.href;
+      }
     } else {
       o = input;
       if (typeof opts === 'function') cb = opts as typeof cb;
       const protocol = (o.protocol as string) ?? defaultProtocol;
-      const host = (o.hostname as string) ?? (o.host as string) ?? 'localhost';
-      url = `${protocol}//${host}${o.port ? `:${o.port}` : ''}${(o.path as string) ?? '/'}`;
+      const hostPart = formatHostPort(o.hostname as string | undefined, o.host as string | undefined, o.port);
+      url = `${protocol}//${hostPart}${(o.path as string) ?? '/'}`;
     }
     const req = new ClientRequest(url, ((o.method as string) ?? 'GET').toUpperCase(), (o.headers as Record<string, string>) ?? {}, cb, typeof o.socketPath === 'string' ? o.socketPath : undefined, o.agent instanceof Agent || o.agent === false ? o.agent : undefined);
     if (typeof o.timeout === 'number') req.setTimeout(o.timeout);

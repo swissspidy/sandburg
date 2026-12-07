@@ -292,7 +292,9 @@ class Interface extends EventEmitter {
   /** The question that waits for its answer, and the prompt to go back to after it. */
   private asked: { done: (answer: string) => void; prompt: string } | null = null;
   private iterator?: AsyncIterableIterator<string>;
-  private onData = (chunk: Uint8Array | string) => this.feed(typeof chunk === 'string' ? chunk : this.decoder.write(chunk));
+  private decodeChunk = (chunk: Uint8Array) =>
+    this.decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+  private onData = (chunk: Uint8Array | string) => this.feed(typeof chunk === 'string' ? chunk : this.decodeChunk(chunk));
   private onEnd = () => {
     const last = this.rest + this.decoder.end();
     this.rest = '';
@@ -314,7 +316,11 @@ class Interface extends EventEmitter {
     this.input?.resume?.();
   }
   private feed(text: string) {
-    if (this.afterReturn && text[0] === '\n') text = text.slice(1);
+    if (!text) return;
+    if (this.afterReturn) {
+      this.afterReturn = false;
+      if (text[0] === '\n') text = text.slice(1);
+    }
     if (text) this.afterReturn = text.endsWith('\r');
     const lines = (this.rest + text).split(/\r\n|\n|\r/);
     this.rest = lines.pop()!;
@@ -372,7 +378,7 @@ class Interface extends EventEmitter {
   /** Without a terminal, what is written is read as input. */
   write(data?: string | Uint8Array | null) {
     if (this.closed) throw useAfterClose();
-    if (data != null) this.feed(typeof data === 'string' ? data : new TextDecoder().decode(data));
+    if (data != null) this.feed(typeof data === 'string' ? data : this.decodeChunk(data));
   }
   getCursorPos() { return { rows: 0, cols: 0 }; }
   /**
@@ -554,7 +560,7 @@ const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const lenientUtf8 = new TextDecoder('utf-8', { ignoreBOM: true });
 const invalidArg = (name: string, expected: string, v: unknown) => Object.assign(new TypeError(`The "${name}" argument must be an instance of ${expected}. Received ${received(v)}`), { code: 'ERR_INVALID_ARG_TYPE' });
 /** A view's bytes, copied out of shared memory (TextDecoder takes none there). */
-const ownBytes = (b: Uint8Array) => (b.buffer instanceof SharedArrayBuffer ? b.slice() : b);
+const ownBytes = (b: Uint8Array) => (typeof SharedArrayBuffer !== 'undefined' && b.buffer instanceof SharedArrayBuffer ? new Uint8Array(b) : b);
 
 /** buffer.isUtf8: whether the bytes are valid UTF-8 (no overlong forms, surrogates or code points past U+10FFFF). */
 export function isUtf8(input: ArrayBuffer | SharedArrayBuffer | ArrayBufferView): boolean {

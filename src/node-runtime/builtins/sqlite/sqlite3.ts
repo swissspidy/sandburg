@@ -6,7 +6,7 @@
  */
 import { EventEmitter } from 'events';
 import { Buffer } from 'buffer';
-import { Handle, bindAll, columnNames, describeError, readRow, safeReset, splitParams, type BindValue, type FileAccess, type OoStmt } from './core.ts';
+import { Handle, bindAll, columnNames, describeError, finalizeWith, isReadonly, readRow, safeReset, splitParams, type BindValue, type FileAccess, type OoStmt } from './core.ts';
 
 type Callback = (this: unknown, err: Error | null, ...rest: unknown[]) => void;
 
@@ -42,6 +42,7 @@ export function createSqlite3(files: FileAccess) {
     private stmt: OoStmt | null = null;
     private names: string[] = [];
     private bound: unknown[] = [];
+    private readonlyStmt = true;
     lastID?: number;
     changes?: number;
     readonly sql: string;
@@ -53,8 +54,10 @@ export function createSqlite3(files: FileAccess) {
       const { params, cb } = args(rest);
       this.db._queue(() => {
         try {
-          this.stmt = db._handle!.db.prepare(sql);
+          this.stmt = db._handle!.prepare(sql);
           this.names = columnNames(this.stmt);
+          this.readonlyStmt = isReadonly(this.stmt, sql);
+          finalizeWith(this, this.stmt);
           if (params.length) this.bound = params;
           cb?.call(this, null);
         } catch (e) {
@@ -65,16 +68,22 @@ export function createSqlite3(files: FileAccess) {
       });
     }
 
-    private exec(params: unknown[], each: (row: unknown) => void): void {
+    private exec(params: unknown[], each: (row: unknown) => void, single = false): void {
       if (!this.stmt) throw new Error('SQLITE_MISUSE: Statement is already finalized');
+      this.db._handle!.assertWritable(this.stmt, this.sql);
       const { positional, named } = splitParams(params.length ? params : this.bound);
       this.stmt.reset(true);
       bindAll(this.stmt, positional, named, convert, { prefixedKeys: true });
       try {
-        while (this.stmt.step()) each(readRow(this.stmt, this.names, 'object', Buffer.from, false));
+        if (single) {
+          if (this.stmt.step()) each(readRow(this.stmt, this.names, 'object', Buffer.from, false));
+        } else {
+          while (this.stmt.step()) each(readRow(this.stmt, this.names, 'object', Buffer.from, false));
+        }
       } finally {
         safeReset(this.stmt);
       }
+      if (!this.readonlyStmt) this.db._handle!.touch();
     }
 
     bind(...rest: unknown[]) {
@@ -99,7 +108,6 @@ export function createSqlite3(files: FileAccess) {
       this.db._queue(() => {
         try {
           this.exec(params, () => {});
-          this.db._handle!.touch();
           this.lastID = Number(this.db._handle!.lastInsertRowid(false));
           this.changes = this.db._handle!.changes();
           cb?.call(this, null);
@@ -115,11 +123,7 @@ export function createSqlite3(files: FileAccess) {
       this.db._queue(() => {
         try {
           let first: unknown;
-          let seen = false;
-          this.exec(params, (row) => {
-            if (!seen) first = row;
-            seen = true;
-          });
+          this.exec(params, (row) => (first = row), true);
           cb?.call(this, null, first);
         } catch (e) {
           this.db._fail(error(this.db._handle, e), cb, this);
@@ -187,10 +191,11 @@ export function createSqlite3(files: FileAccess) {
         mode = undefined;
       }
       const flags = mode ?? OPEN_READWRITE | OPEN_CREATE;
+      const readOnly = (flags & OPEN_READONLY) !== 0 && (flags & OPEN_READWRITE) === 0;
       this.filename = filename;
       this._queue(() => {
         try {
-          this._handle = new Handle(filename, files, { create: (flags & OPEN_CREATE) !== 0 });
+          this._handle = new Handle(filename, files, { create: (flags & OPEN_CREATE) !== 0, readOnly });
           this.open = true;
           cb?.call(this, null);
           this.emit('open');
@@ -230,9 +235,11 @@ export function createSqlite3(files: FileAccess) {
       // A statement that could not be prepared reports that once, not again for the step it never took.
       let unprepared = false;
       const stmt = new Statement(this, sql, (err: Error | null) => err && ((unprepared = true), this._fail(err, cb, stmt)));
-      stmt.run(...params, function (this: Statement, err: Error | null) {
+      stmt.run(...params, (err: Error | null) => {
         stmt.finalize();
-        if (!unprepared) cb?.call(this, err);
+        if (unprepared) return;
+        if (err) this._fail(err, cb, stmt);
+        else cb?.call(stmt, null);
       });
       return this;
     }
@@ -242,9 +249,11 @@ export function createSqlite3(files: FileAccess) {
       // A statement that could not be prepared reports that once, not again for the step it never took.
       let unprepared = false;
       const stmt = new Statement(this, sql, (err: Error | null) => err && ((unprepared = true), this._fail(err, cb, stmt)));
-      stmt.get(...params, function (this: Statement, err: Error | null, row: unknown) {
+      stmt.get(...params, (err: Error | null, row: unknown) => {
         stmt.finalize();
-        if (!unprepared) cb?.call(this, err, row);
+        if (unprepared) return;
+        if (err) this._fail(err, cb, stmt);
+        else cb?.call(stmt, null, row);
       });
       return this;
     }
@@ -254,25 +263,44 @@ export function createSqlite3(files: FileAccess) {
       // A statement that could not be prepared reports that once, not again for the step it never took.
       let unprepared = false;
       const stmt = new Statement(this, sql, (err: Error | null) => err && ((unprepared = true), this._fail(err, cb, stmt)));
-      stmt.all(...params, function (this: Statement, err: Error | null, rows: unknown) {
+      stmt.all(...params, (err: Error | null, rows: unknown) => {
         stmt.finalize();
-        if (!unprepared) cb?.call(this, err, rows);
+        if (unprepared) return;
+        if (err) this._fail(err, cb, stmt);
+        else cb?.call(stmt, null, rows);
       });
       return this;
     }
 
     each(sql: string, ...rest: unknown[]) {
-      const stmt = new Statement(this, sql);
-      stmt.each(...rest);
-      stmt.finalize();
+      const fns = rest.filter((a) => typeof a === 'function') as Callback[];
+      const params = rest.filter((a) => typeof a !== 'function');
+      const [onRow, onDone] = fns;
+      let unprepared = false;
+      const stmt = new Statement(this, sql, (err: Error | null) => err && ((unprepared = true), this._fail(err, onRow, stmt)));
+      stmt.each(
+        ...params,
+        (err: Error | null, row: unknown) => {
+          if (unprepared) return;
+          if (err) {
+            stmt.finalize();
+            this._fail(err, onRow, stmt);
+          } else onRow?.call(stmt, null, row);
+        },
+        (err: Error | null, count: unknown) => {
+          stmt.finalize();
+          if (unprepared) return;
+          if (err) this._fail(err, onDone ?? onRow, stmt);
+          else onDone?.call(stmt, null, count);
+        },
+      );
       return this;
     }
 
     exec(sql: string, cb?: Callback) {
       this._queue(() => {
         try {
-          this._handle!.db.exec(sql);
-          this._handle!.touch();
+          this._handle!.exec(sql);
           cb?.call(this, null);
         } catch (e) {
           this._fail(error(this._handle, e), cb, this);
@@ -313,7 +341,11 @@ export function createSqlite3(files: FileAccess) {
 
     close(cb?: Callback) {
       this._queue(() => {
-        this._handle?.close();
+        try {
+          this._handle?.close();
+        } catch (e) {
+          return this._fail(e instanceof Error ? e : new Error(String(e)), cb, this);
+        }
         this.open = false;
         cb?.call(this, null);
         this.emit('close');

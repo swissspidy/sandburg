@@ -5,7 +5,7 @@
  * SqliteError with SQLite's extended codes (SQLITE_CONSTRAINT_UNIQUE, …).
  */
 import { Buffer } from 'buffer';
-import { Handle, bindAll, finalizeWith, columnNames, describeError, readRow, safeReset, splitParams, sqlite, type BindValue, type FileAccess, type OoStmt } from './core.ts';
+import { Handle, bindAll, finalizeWith, columnNames, describeError, isReadonly, readRow, safeReset, splitParams, sqlite, type BindValue, type FileAccess, type OoStmt } from './core.ts';
 
 class SqliteError extends Error {
   code: string;
@@ -50,7 +50,7 @@ export function createBetterSqlite3(files: FileAccess) {
       this.stmt = stmt;
       this.names = columnNames(stmt);
       this.reader = stmt.columnCount > 0;
-      this.readonly = /^\s*(select|with|pragma|explain|values)\b/i.test(source) && !/\b(insert|update|delete|replace)\b/i.test(source.replace(/'[^']*'/g, ''));
+      this.readonly = isReadonly(stmt, source);
       this.bigints = db._safeIntegers;
       finalizeWith(this, stmt);
     }
@@ -78,6 +78,7 @@ export function createBetterSqlite3(files: FileAccess) {
       if (this.reader) throw new TypeError('This statement returns data. Use get(), all(), or iterate() instead');
       const handle = this.database._handle;
       try {
+        handle.assertWritable(this.stmt, this.source);
         const stmt = this.prepared(args);
         while (stmt.step());
         stmt.reset();
@@ -85,7 +86,7 @@ export function createBetterSqlite3(files: FileAccess) {
         safeReset(this.stmt);
         throw wrapError(handle, e);
       }
-      handle.touch();
+      if (!this.readonly) handle.touch();
       return { changes: handle.changes(), lastInsertRowid: handle.lastInsertRowid(this.bigints) };
     }
 
@@ -93,9 +94,11 @@ export function createBetterSqlite3(files: FileAccess) {
       if (!this.reader) throw new TypeError('This statement does not return data. Use run() instead');
       const handle = this.database._handle;
       try {
+        handle.assertWritable(this.stmt, this.source);
         const stmt = this.prepared(args);
         const row = stmt.step() ? this.row() : undefined;
         stmt.reset();
+        if (!this.readonly) handle.touch();
         return row;
       } catch (e) {
         safeReset(this.stmt);
@@ -107,10 +110,12 @@ export function createBetterSqlite3(files: FileAccess) {
       if (!this.reader) throw new TypeError('This statement does not return data. Use run() instead');
       const handle = this.database._handle;
       try {
+        handle.assertWritable(this.stmt, this.source);
         const stmt = this.prepared(args);
         const rows: unknown[] = [];
         while (stmt.step()) rows.push(this.row());
         stmt.reset();
+        if (!this.readonly) handle.touch();
         return rows;
       } catch (e) {
         safeReset(this.stmt);
@@ -120,15 +125,23 @@ export function createBetterSqlite3(files: FileAccess) {
 
     *iterate(...args: unknown[]) {
       if (!this.reader) throw new TypeError('This statement does not return data. Use run() instead');
-      const stmt = this.prepared(args);
-      this.busy = true;
+      const handle = this.database._handle;
+      let stmt: OoStmt | null = null;
+      let stepped = false;
       try {
-        while (stmt.step()) yield this.row();
+        handle.assertWritable(this.stmt, this.source);
+        stmt = this.prepared(args);
+        this.busy = true;
+        while (stmt.step()) {
+          stepped = true;
+          yield this.row();
+        }
       } catch (e) {
-        throw wrapError(this.database._handle, e);
+        throw wrapError(handle, e);
       } finally {
         this.busy = false;
-        safeReset(stmt);
+        if (stmt) safeReset(stmt);
+        if (stepped && !this.readonly) handle.touch();
       }
     }
 
@@ -185,17 +198,31 @@ export function createBetterSqlite3(files: FileAccess) {
     constructor(filename: string | Buffer = ':memory:', options: { readonly?: boolean; fileMustExist?: boolean; timeout?: number; verbose?: (sql: string) => void; nativeBinding?: unknown } = {}) {
       if (filename instanceof Uint8Array) {
         // new Database(buffer): an in-memory copy of a serialized database.
-        this._handle = new Handle(':memory:', files);
+        this._handle = new Handle(':memory:', files, { readOnly: !!options.readonly });
         const { capi, wasm } = sqlite();
-        const p = wasm.allocFromTypedArray(filename);
-        capi.sqlite3_deserialize(this._handle.pointer, 'main', p, filename.length, filename.length, capi.SQLITE_DESERIALIZE_FREEONCLOSE | capi.SQLITE_DESERIALIZE_RESIZEABLE);
+        const bytes = new Uint8Array(filename.buffer, filename.byteOffset, filename.byteLength);
+        if (bytes.length) {
+          const p = wasm.allocFromTypedArray(bytes);
+          const rc = capi.sqlite3_deserialize(this._handle.pointer, 'main', p, bytes.length, bytes.length, capi.SQLITE_DESERIALIZE_FREEONCLOSE | capi.SQLITE_DESERIALIZE_RESIZEABLE);
+          if (rc !== 0) {
+            this._handle.close();
+            throw new SqliteError('file is not a database', 'SQLITE_NOTADB');
+          }
+          try {
+            this._handle.db.exec('PRAGMA schema_version');
+          } catch (e) {
+            const err = wrapError(this._handle, e);
+            this._handle.close();
+            throw err;
+          }
+        }
         filename = ':memory:';
       } else {
         const name = String(filename);
         const dir = files.resolve(name).replace(/\/[^/]*$/, '') || '/';
         if (name !== ':memory:' && name !== '' && !files.exists(dir)) throw new TypeError('Cannot open database because the directory does not exist');
         try {
-          this._handle = new Handle(name, files, { create: !options.readonly && !options.fileMustExist });
+          this._handle = new Handle(name, files, { create: !options.readonly && !options.fileMustExist, readOnly: !!options.readonly });
         } catch (e) {
           throw new SqliteError((e as Error).message, (e as { code?: string }).code ?? 'SQLITE_CANTOPEN');
         }
@@ -224,7 +251,7 @@ export function createBetterSqlite3(files: FileAccess) {
     prepare(sql: string): Statement {
       let stmt: OoStmt;
       try {
-        stmt = this._handle.db.prepare(sql);
+        stmt = this._handle.prepare(sql);
       } catch (e) {
         throw wrapError(this._handle, e);
       }
@@ -233,11 +260,10 @@ export function createBetterSqlite3(files: FileAccess) {
 
     exec(sql: string) {
       try {
-        this._handle.db.exec(sql);
+        this._handle.exec(sql);
       } catch (e) {
         throw wrapError(this._handle, e);
       }
-      this._handle.touch();
       return this;
     }
 
@@ -255,8 +281,10 @@ export function createBetterSqlite3(files: FileAccess) {
       const make = (begin: string): TxFn => {
         const tx = ((...args: unknown[]) => {
           const nested = this.inTransaction;
-          const savepoint = `\`_bs3.${++this.savepoints}\``;
+          const next = this.savepoints + 1;
+          const savepoint = `\`_bs3.${next}\``;
           this.exec(nested ? `SAVEPOINT ${savepoint}` : begin);
+          this.savepoints = next;
           try {
             const result = fn(...args);
             if (result && typeof (result as Promise<unknown>).then === 'function') throw new TypeError('Transaction function cannot return a promise');
@@ -276,8 +304,8 @@ export function createBetterSqlite3(files: FileAccess) {
       tx.deferred = make('BEGIN DEFERRED');
       tx.immediate = make('BEGIN IMMEDIATE');
       tx.exclusive = make('BEGIN EXCLUSIVE');
-      for (const t of [tx.deferred, tx.immediate, tx.exclusive]) Object.assign(t, { default: tx, deferred: tx.deferred, immediate: tx.immediate, exclusive: tx.exclusive });
       tx.database = this;
+      for (const t of [tx.deferred, tx.immediate, tx.exclusive]) Object.assign(t, { default: tx, deferred: tx.deferred, immediate: tx.immediate, exclusive: tx.exclusive, database: this });
       return tx;
     }
 

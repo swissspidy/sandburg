@@ -22,6 +22,8 @@ export interface Sqlite3 {
     sqlite3_js_rc_str(rc: number): string;
     sqlite3_bind_parameter_name(stmt: number, i: number): string | null;
     sqlite3_column_decltype?(stmt: number, i: number): string | null;
+    sqlite3_column_type?(stmt: number, i: number): number;
+    sqlite3_stmt_readonly?(stmt: number): number;
     sqlite3_js_db_export(db: number): Uint8Array;
     sqlite3_deserialize(db: number, schema: string, data: number, dbSize: number, bufSize: number, flags: number): number;
     SQLITE_DESERIALIZE_FREEONCLOSE: number;
@@ -100,12 +102,103 @@ export function sqlite(): Sqlite3 {
   return engine;
 }
 
+/** Whether `stmt` makes no direct changes to the database file (SQLite's own check when exposed). */
+export function isReadonly(stmt: OoStmt, source?: string): boolean {
+  const fn = sqlite().capi.sqlite3_stmt_readonly;
+  if (fn) return fn(stmt.pointer) !== 0;
+  return !!source && /^\s*(select|with|pragma|explain|values)\b/i.test(source) && !/\b(insert|update|delete|replace)\b/i.test(source.replace(/'[^']*'/g, ''));
+}
+
+/**
+ * Whether `sql` is a PRAGMA statement that sets `query_only` (e.g. `PRAGMA "query_only" = OFF`,
+ * `PRAGMA query_only /*comment*\/ = OFF`, `PRAGMA main.[query_only](0)`). SQLite applies this
+ * during `sqlite3_prepare_v2()` and reports the prepared statement as read-only, so read-only
+ * handles must reject it before calling `db.prepare()`.
+ */
+function isQueryOnlyMutation(sql: string): boolean {
+  const tokens: { word?: string; ident?: string; raw: string }[] = [];
+  let i = 0;
+  while (i < sql.length && tokens.length < 8) {
+    const ch = sql[i];
+    if (ch <= ' ') {
+      i++;
+      continue;
+    }
+    if (ch === ';' && tokens.length === 0) {
+      i++;
+      continue;
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      const nl = sql.indexOf('\n', i + 2);
+      if (nl < 0) break;
+      i = nl + 1;
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      if (end < 0) break;
+      i = end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === '`' || ch === "'") {
+      let out = '';
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === ch) {
+          if (sql[j + 1] === ch) {
+            out += ch;
+            j += 2;
+            continue;
+          }
+          j++;
+          break;
+        }
+        out += sql[j++];
+      }
+      tokens.push({ ident: out.toLowerCase(), raw: sql.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (ch === '[') {
+      const end = sql.indexOf(']', i + 1);
+      const inner = end < 0 ? sql.slice(i + 1) : sql.slice(i + 1, end);
+      const next = end < 0 ? sql.length : end + 1;
+      tokens.push({ ident: inner.toLowerCase(), raw: sql.slice(i, next) });
+      i = next;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < sql.length && /[A-Za-z0-9_$]/.test(sql[j])) j++;
+      const w = sql.slice(i, j).toLowerCase();
+      tokens.push({ word: w, ident: w, raw: w });
+      i = j;
+      continue;
+    }
+    tokens.push({ raw: ch });
+    i++;
+  }
+  let idx = 0;
+  if (tokens[idx]?.word === 'explain') {
+    idx++;
+    if (tokens[idx]?.word === 'query' && tokens[idx + 1]?.word === 'plan') idx += 2;
+  }
+  if (tokens[idx]?.word !== 'pragma') return false;
+  idx++;
+  if (!tokens[idx]?.ident) return false;
+  if (tokens[idx + 1]?.raw === '.') idx += 2;
+  return tokens[idx]?.ident === 'query_only' && (tokens[idx + 1]?.raw === '=' || tokens[idx + 1]?.raw === '(');
+}
+
 export interface FileAccess {
   exists(path: string): boolean;
   read(path: string): Uint8Array;
   write(path: string, data: Uint8Array): void;
   resolve(path: string): string;
 }
+
+const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
+const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis);
 
 interface Shared {
   db: OoDb;
@@ -114,7 +207,7 @@ interface Shared {
   wal: boolean;
   refs: number;
   dirty: boolean;
-  timer: ReturnType<typeof setTimeout> | null;
+  timer: ReturnType<typeof nativeSetTimeout> | null;
   /** Where it is written back to (see flushDatabases). */
   files: FileAccess;
 }
@@ -174,6 +267,8 @@ export function flushDatabases(): void {
   if (failure) throw failure.error;
 }
 
+const MAX_WAL_DB_BYTES = 512 << 20;
+
 /**
  * A database file with its -wal's committed transactions applied, as SQLite reads the pair: the WAL's
  * frames whose salts are its header's and whose running checksums hold, up to the last commit frame
@@ -218,20 +313,63 @@ function withWal(db: Uint8Array, wal: Uint8Array | null): Uint8Array {
     }
   }
   if (!pages) return copy();
+  if (pages * pageSize > MAX_WAL_DB_BYTES) {
+    throw Object.assign(new Error(`SQLite WAL database exceeds ${MAX_WAL_DB_BYTES} byte limit`), { code: 'SQLITE_FULL' });
+  }
   const out = new Uint8Array(pages * pageSize);
   out.set(db.subarray(0, Math.min(db.length, out.length)));
-  for (const [page, data] of committed) if (page <= pages) out.set(data, (page - 1) * pageSize);
+  for (const [page, data] of committed) if (page >= 1 && page <= pages) out.set(data, (page - 1) * pageSize);
   return out;
 }
+
+/** Splits a SQL script into individual statements outside quotes and comments. */
+function splitSqlStatements(sql: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 0; i < sql.length; i++) {
+    const c = sql[i];
+    if (c === "'" || c === '"' || c === '`') {
+      for (i++; i < sql.length; i++) {
+        if (sql[i] === c) {
+          if (sql[i + 1] === c) i++;
+          else break;
+        }
+      }
+    } else if (c === '[') {
+      const end = sql.indexOf(']', i + 1);
+      if (end < 0) break;
+      i = end;
+    } else if (c === '-' && sql[i + 1] === '-') {
+      const nl = sql.indexOf('\n', i + 2);
+      if (nl < 0) break;
+      i = nl;
+    } else if (c === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      if (end < 0) break;
+      i = end + 1;
+    } else if (c === ';') {
+      const part = sql.slice(start, i).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = sql.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+const readonlyError = () => Object.assign(new Error('attempt to write a readonly database'), { code: 'SQLITE_READONLY', resultCode: 8 });
 
 /** A database handle shared by every connection to the same file (or a private one for :memory:). */
 export class Handle {
   private s: Shared;
   private files: FileAccess;
+  readonly readOnly: boolean;
   closed = false;
 
-  constructor(filename: string, files: FileAccess, opts: { create?: boolean } = {}) {
+  constructor(filename: string, files: FileAccess, opts: { create?: boolean; readOnly?: boolean } = {}) {
     this.files = files;
+    this.readOnly = !!opts.readOnly;
     const memory = filename === ':memory:' || filename === '' || /^file::memory:/.test(filename);
     const path = memory ? null : files.resolve(filename);
     let s = path ? shared.get(path) : undefined;
@@ -239,23 +377,37 @@ export class Handle {
       if (path && !files.exists(path) && opts.create === false) throw Object.assign(new Error('unable to open database file'), { code: 'SQLITE_CANTOPEN' });
       const db = new (sqlite().oo1.DB)(':memory:', 'c');
       let wal = false;
-      if (path && files.exists(path)) {
-        let bytes = files.read(path);
-        if (bytes.length) {
-          // A WAL-mode file (header bytes 18-19 = 2): its -wal's committed pages are the database's, and
-          // the in-memory database sqlite3_deserialize makes has no WAL (SQLITE_CANTOPEN): it reads it
-          // as a rollback-journal one.
-          if (bytes[18] === 2 || bytes[19] === 2) {
-            wal = true;
-            bytes = withWal(bytes, files.exists(`${path}-wal`) ? files.read(`${path}-wal`) : null);
-            bytes[18] = bytes[19] = 1;
+      try {
+        if (path && files.exists(path)) {
+          let bytes = files.read(path);
+          if (bytes.length) {
+            // A WAL-mode file (header bytes 18-19 = 2): its -wal's committed pages are the database's, and
+            // the in-memory database sqlite3_deserialize makes has no WAL (SQLITE_CANTOPEN): it reads it
+            // as a rollback-journal one.
+            if (bytes[18] === 2 || bytes[19] === 2) {
+              wal = true;
+              bytes = withWal(bytes, files.exists(`${path}-wal`) ? files.read(`${path}-wal`) : null);
+              bytes[18] = bytes[19] = 1;
+            }
+            const { capi, wasm } = sqlite();
+            const plain = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const p = wasm.allocFromTypedArray(plain);
+            const rc = capi.sqlite3_deserialize(db.pointer, 'main', p, plain.length, plain.length, capi.SQLITE_DESERIALIZE_FREEONCLOSE | capi.SQLITE_DESERIALIZE_RESIZEABLE);
+            if (rc !== 0) throw Object.assign(new Error('file is not a database'), { code: 'SQLITE_NOTADB' });
+            try {
+              db.exec('PRAGMA schema_version');
+            } catch {
+              const errCode = capi.sqlite3_extended_errcode(db.pointer);
+              throw Object.assign(new Error(capi.sqlite3_errmsg(db.pointer) || 'file is not a database'), {
+                code: (errCode ? capi.sqlite3_js_rc_str(errCode) : '') || 'SQLITE_NOTADB',
+              });
+            }
           }
-          const { capi, wasm } = sqlite();
-          const p = wasm.allocFromTypedArray(bytes);
-          const rc = capi.sqlite3_deserialize(db.pointer, 'main', p, bytes.length, bytes.length, capi.SQLITE_DESERIALIZE_FREEONCLOSE | capi.SQLITE_DESERIALIZE_RESIZEABLE);
-          if (rc !== 0) throw Object.assign(new Error('file is not a database'), { code: 'SQLITE_NOTADB' });
-        }
-      } else if (path) files.write(path, new Uint8Array());
+        } else if (path) files.write(path, new Uint8Array());
+      } catch (e) {
+        db.close();
+        throw e;
+      }
       s = { db, path, wal, refs: 0, dirty: false, timer: null, files };
       if (path) shared.set(path, s);
     }
@@ -280,20 +432,72 @@ export class Handle {
     return sqlite().capi.sqlite3_get_autocommit(this.s.db.pointer) === 0;
   }
 
+  /** Prepares a statement, refusing mutating query_only PRAGMAs before SQLite prepares them on read-only handles. */
+  prepare(sql: string): OoStmt {
+    if (this.readOnly && isQueryOnlyMutation(sql)) throw readonlyError();
+    return this.db.prepare(sql);
+  }
+
+  /** Rejects mutating statements on a read-only connection before they run. */
+  assertWritable(stmt?: OoStmt, source?: string): void {
+    if (this.readOnly && (!stmt || !isReadonly(stmt, source))) throw readonlyError();
+  }
+
+  /** Runs a SQL string on this connection, enforcing query_only when opened read-only. */
+  exec(sql: string): void {
+    const db = this.db;
+    if (!this.readOnly) {
+      db.exec(sql);
+      this.touch();
+      return;
+    }
+    const parts = splitSqlStatements(sql);
+    const check = db.prepare('PRAGMA query_only');
+    let prevQueryOnly = 0;
+    try {
+      if (check.step()) prevQueryOnly = Number(check.get(0));
+    } finally {
+      check.finalize();
+    }
+    if (!prevQueryOnly) db.exec('PRAGMA query_only = ON');
+    try {
+      for (const part of parts) {
+        const stripped = part.replace(/^(?:--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$)|\s)+/g, '');
+        if (!stripped) continue;
+        const stmt = this.prepare(part);
+        try {
+          if (!isReadonly(stmt, part)) throw readonlyError();
+        } finally {
+          stmt.finalize();
+        }
+        db.exec(part);
+      }
+    } finally {
+      if (!prevQueryOnly) {
+        try {
+          db.exec('PRAGMA query_only = OFF');
+        } catch {}
+      }
+    }
+  }
+
   /** Marks the database changed; it is written back to its file shortly (outside transactions). */
   touch(): void {
     const s = this.s;
-    if (!s.path) return;
+    if (!s.path || this.readOnly) return;
     s.dirty = true;
-    s.timer ??= setTimeout(() => this.flush(), 20);
+    s.timer ??= nativeSetTimeout(() => this.flush(), 20);
   }
 
   flush(): void {
     const s = this.s;
-    s.timer = null;
-    if (!s.dirty || !s.path) return;
+    if (s.timer !== null) {
+      nativeClearTimeout(s.timer);
+      s.timer = null;
+    }
+    if (s.refs <= 0 || !s.dirty || !s.path) return;
     if (this.inTransaction) {
-      s.timer = setTimeout(() => this.flush(), 20);
+      s.timer = nativeSetTimeout(() => this.flush(), 20);
       return;
     }
     writeBack(s, s.path);
@@ -301,11 +505,28 @@ export class Handle {
 
   close(): void {
     if (this.closed) return;
-    this.flush();
+    const s = this.s;
+    const last = s.refs <= 1;
+    if (last) {
+      if (s.timer !== null) {
+        nativeClearTimeout(s.timer);
+        s.timer = null;
+      }
+      if (s.dirty && s.path) {
+        if (this.inTransaction) s.db.exec('ROLLBACK');
+        writeBack(s, s.path);
+      }
+    } else {
+      this.flush();
+    }
     this.closed = true;
-    if (--this.s.refs === 0) {
-      if (this.s.path) shared.delete(this.s.path);
-      this.s.db.close();
+    if (--s.refs === 0) {
+      if (s.timer !== null) {
+        nativeClearTimeout(s.timer);
+        s.timer = null;
+      }
+      if (s.path) shared.delete(s.path);
+      s.db.close();
     }
   }
 
@@ -365,9 +586,11 @@ export type BindValue = null | number | bigint | string | Uint8Array;
  * order; named ones (:name, @name, $name) come from an object, keyed by the
  * bare name (better-sqlite3, node:sqlite) or with the prefix (sqlite3).
  */
-export function bindAll(stmt: OoStmt, positional: unknown[], named: Record<string, unknown> | null, convert: (v: unknown) => BindValue, opts: { prefixedKeys?: boolean; strictCount?: boolean }): void {
+export function bindAll(stmt: OoStmt, positional: unknown[], named: Record<string, unknown> | null, convert: (v: unknown) => BindValue, opts: { prefixedKeys?: boolean; strictCount?: boolean; allowUnknownNamed?: boolean }): void {
   const { capi } = sqlite();
   let next = 0;
+  const knownBare = new Set<string>();
+  const knownPrefixed = new Set<string>();
   for (let i = 1; i <= stmt.parameterCount; i++) {
     const name = capi.sqlite3_bind_parameter_name(stmt.pointer, i);
     let value: unknown;
@@ -378,14 +601,23 @@ export function bindAll(stmt: OoStmt, positional: unknown[], named: Record<strin
       } else value = positional[next++];
     } else {
       const bare = name.slice(1);
-      if (named && opts.prefixedKeys && name in named) value = named[name];
-      else if (named && bare in named) value = named[bare];
+      knownPrefixed.add(name);
+      knownBare.add(bare);
+      if (named && opts.prefixedKeys && Object.hasOwn(named, name)) value = named[name];
+      else if (named && Object.hasOwn(named, bare)) value = named[bare];
       else if (opts.strictCount) throw new RangeError(`Missing named parameter "${bare}"`);
       else value = null;
     }
     stmt.bind(i, convert(value));
   }
   if (opts.strictCount && next < positional.length) throw new RangeError('Too many parameter values were provided');
+  if (named && opts.allowUnknownNamed === false) {
+    for (const k of Object.keys(named)) {
+      if (!(opts.prefixedKeys && knownPrefixed.has(k)) && !knownBare.has(k)) {
+        throw Object.assign(new Error(`Unknown named parameter '${k}'`), { code: 'ERR_INVALID_STATE' });
+      }
+    }
+  }
 }
 
 /** Splits call arguments into positional values and a named-parameter object (arrays are spread). */
@@ -394,18 +626,22 @@ export function splitParams(args: unknown[]): { positional: unknown[]; named: Re
   let named: Record<string, unknown> | null = null;
   for (const a of args) {
     if (Array.isArray(a)) positional.push(...a);
-    else if (a !== null && typeof a === 'object' && !(a instanceof Uint8Array) && !(a instanceof ArrayBuffer) && Object.getPrototypeOf(a) === Object.prototype) named = { ...(named ?? {}), ...(a as Record<string, unknown>) };
-    else positional.push(a);
+    else if (a !== null && typeof a === 'object' && !(a instanceof Uint8Array) && !(a instanceof ArrayBuffer)) {
+      const proto = Object.getPrototypeOf(a);
+      if (proto === Object.prototype || proto === null) named = { ...(named ?? {}), ...(a as Record<string, unknown>) };
+      else positional.push(a);
+    } else positional.push(a);
   }
   return { positional, named };
 }
 
 /** Reads the current row: column names → values (blobs as Buffers when `toBuffer` is given). */
 export function readRow(stmt: OoStmt, names: string[], mode: 'object' | 'array' | 'null-proto', toBuffer: (u: Uint8Array) => unknown, bigints: boolean): unknown {
+  const colType = sqlite().capi.sqlite3_column_type;
   const values = names.map((_, i) => {
     let v = stmt.get(i);
     if (v instanceof Uint8Array) v = toBuffer(v);
-    else if (bigints && typeof v === 'number' && Number.isInteger(v)) v = BigInt(v);
+    else if (bigints && typeof v === 'number' && (colType ? colType(stmt.pointer, i) === 1 : Number.isInteger(v))) v = BigInt(v);
     else if (!bigints && typeof v === 'bigint') v = Number(v);
     return v;
   });

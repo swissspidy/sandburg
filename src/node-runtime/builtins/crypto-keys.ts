@@ -218,16 +218,22 @@ function ecPublic(c: Curve, d: Uint8Array): Uint8Array {
   }
 }
 
+function validateRsa(k: Rsa, bad: () => Error): Rsa {
+  if (k.n <= 2n || k.e <= 0n) throw bad();
+  if (k.priv && (k.priv.d <= 0n || k.priv.p <= 1n || k.priv.q <= 1n)) throw bad();
+  return k;
+}
+
 function rsaPrivate(seqT: Tlv): Rsa {
   const f = children(seqT);
   if (f.length < 9 || readInt(f[0]) !== 0n) throw unsupported();
   const [n, e, d, p, q, dp, dq, qi] = f.slice(1, 9).map(readInt);
-  return { kind: 'rsa', n, e, priv: { d, p, q, dp, dq, qi } };
+  return validateRsa({ kind: 'rsa', n, e, priv: { d, p, q, dp, dq, qi } }, unsupported);
 }
 function rsaPublic(seqT: Tlv): Rsa {
   const f = children(seqT);
   if (f.length !== 2) throw unsupported();
-  return { kind: 'rsa', n: readInt(f[0]), e: readInt(f[1]) };
+  return validateRsa({ kind: 'rsa', n: readInt(f[0]), e: readInt(f[1]) }, unsupported);
 }
 function curveOf(t: Tlv | undefined): Curve {
   const id = t && readOid(t);
@@ -333,9 +339,9 @@ function fromJwk(jwk: Record<string, unknown>, wantPrivate: boolean): Asym {
   if (kty === 'RSA') {
     const n = toBig(fromB64u(jwk.n, 'RSA'));
     const e = toBig(fromB64u(jwk.e, 'RSA'));
-    if (!wantPrivate) return { kind: 'rsa', n, e };
+    if (!wantPrivate) return validateRsa({ kind: 'rsa', n, e }, () => invalidJwk('RSA'));
     const [d, p, q, dp, dq, qi] = ['d', 'p', 'q', 'dp', 'dq', 'qi'].map((x) => toBig(fromB64u(jwk[x], 'RSA')));
-    return { kind: 'rsa', n, e, priv: { d, p, q, dp, dq, qi } };
+    return validateRsa({ kind: 'rsa', n, e, priv: { d, p, q, dp, dq, qi } }, () => invalidJwk('RSA'));
   }
   if (kty === 'EC') {
     const c = CURVES.find((x) => x.jwk === jwk.crv);

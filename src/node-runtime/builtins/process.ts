@@ -20,6 +20,8 @@ let processCwd = () => '/';
  * utimes find a socket there; the registries keep the path as given, which connections look up.
  */
 export const socketPaths = new Map<object, string>();
+/** Active listeners (net and http) by port or socket path for cross-protocol EADDRINUSE checks. */
+export const boundListeners = new Map<number | string, object>();
 /** Notes a server's socket path (not an abstract \0name, which is no file). */
 export function bindSocketPath(server: object, path: string): void {
   if (!path.startsWith('\0')) socketPaths.set(server, norm(path.startsWith('/') ? path : `${processCwd()}/${path}`));
@@ -216,7 +218,7 @@ const warned = { negative: false, nan: false };
  */
 function timerDelay(ms: unknown): number {
   const after = ms === undefined ? 1 : Number(ms);
-  if (after >= 1 && after <= TIMEOUT_MAX) return after;
+  if (after >= 1 && after <= TIMEOUT_MAX) return Math.trunc(after);
   const tail = '\nTimeout duration was set to 1.';
   if (after > TIMEOUT_MAX) timerWarning?.(`${after} does not fit into a 32-bit signed integer.${tail}`, 'TimeoutOverflowWarning');
   else if (after < 0 && !warned.negative) {
@@ -361,9 +363,11 @@ function takeDueTimers(): Timeout[] {
   // Each still set whose browser timer fired (the browser's clock: performance.now() may read a little
   // behind it, so not by its time): one cleared since is not, nor one refreshed (set again, due later).
   const due = dueTimers.splice(0).filter((t) => t.pending && !t.armed);
+  const seen = new Set(due);
   for (const t of byId.values()) {
-    if (t.due > now || due.includes(t)) continue;
+    if (t.due > now || seen.has(t)) continue;
     t.cancelNative();
+    seen.add(t);
     due.push(t);
   }
   // In the order they came due, those due together in the order they were set (as Node's lists).
@@ -537,12 +541,49 @@ export const timersPromises = {
       const imm = timers.setImmediate(done);
       return () => timers.clearImmediate(imm);
     }),
-  async *setInterval(ms?: number, value?: unknown) {
+  async *setInterval(ms?: number, value?: unknown, options: TimerOptions = {}) {
+    if (ms !== undefined && typeof ms !== 'number') {
+      throw Object.assign(new TypeError(`The "delay" argument must be of type number. Received ${received(ms)}`), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+    if (options === null || typeof options !== 'object') {
+      throw Object.assign(new TypeError(`The "options" argument must be of type object. Received ${received(options)}`), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+    const { signal, ref } = options;
+    if (signal !== undefined && (signal === null || typeof signal !== 'object' || !('aborted' in signal))) {
+      throw Object.assign(new TypeError(`The "options.signal" property must be an instance of AbortSignal. Received ${received(signal)}`), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+    if (ref !== undefined && typeof ref !== 'boolean') {
+      throw Object.assign(new TypeError(`The "options.ref" property must be of type boolean. Received ${received(ref)}`), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+    const aborted = () => Object.assign(new Error('The operation was aborted', { cause: signal!.reason }), { name: 'AbortError', code: 'ABORT_ERR' });
+    if (signal?.aborted) throw aborted();
     // One interval, as Node's: one TimeoutOverflowWarning, not one a tick.
     const delay = timerDelay(ms);
-    for (;;) {
-      await new Promise((r) => timers.setTimeout(r, delay));
-      yield value;
+    let timer: Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      for (;;) {
+        if (signal?.aborted) throw aborted();
+        await new Promise<void>((resolve, reject) => {
+          onAbort = () => {
+            timers.clearTimeout(timer);
+            timer = undefined;
+            reject(aborted());
+          };
+          timer = timers.setTimeout(() => {
+            timer = undefined;
+            if (onAbort) signal?.removeEventListener('abort', onAbort);
+            onAbort = undefined;
+            resolve();
+          }, delay);
+          if (ref === false) timer.unref();
+          signal?.addEventListener('abort', onAbort, { once: true });
+        });
+        yield value;
+      }
+    } finally {
+      if (timer !== undefined) timers.clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
     }
   },
   scheduler: { wait: (ms: number, options?: TimerOptions): Promise<unknown> => timersPromises.setTimeout(ms, undefined, options), yield: () => new Promise((r) => timers.setImmediate(r)) },
@@ -625,8 +666,14 @@ export function createProcess(opts: ProcessOptions) {
     });
     return Object.assign(w, { isTTY: false, columns: 120, rows: 40, fd: name === 'stdout' ? 1 : 2, getColorDepth: () => 1, hasColors: () => false, cursorTo() {}, clearLine() {}, moveCursor() {} });
   };
+  const hrtimeNs = () => {
+    const originMs = Math.trunc(performance.timeOrigin);
+    const now = performance.now() + (performance.timeOrigin - originMs);
+    const nowMs = Math.trunc(now);
+    return BigInt(originMs + nowMs) * 1_000_000n + BigInt(Math.round((now - nowMs) * 1e6));
+  };
   const hrtime = (prev?: [number, number]) => {
-    const ns = BigInt(Math.round((performance.timeOrigin + performance.now()) * 1e6));
+    const ns = hrtimeNs();
     const s = Number(ns / 1_000_000_000n);
     const n = Number(ns % 1_000_000_000n);
     if (!prev) return [s, n];
@@ -638,7 +685,7 @@ export function createProcess(opts: ProcessOptions) {
     }
     return [ds, dn];
   };
-  hrtime.bigint = () => BigInt(Math.round((performance.timeOrigin + performance.now()) * 1e6));
+  hrtime.bigint = hrtimeNs;
   const memory = () => {
     const heap = performance.memory;
     const used = heap?.usedJSHeapSize ?? 64e6;
