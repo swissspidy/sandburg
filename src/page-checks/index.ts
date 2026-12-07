@@ -94,10 +94,11 @@ export function fromPage(out: unknown): CheckResult[] {
   }
   const results = (out as PageChecksOutput & { results: unknown }).results;
   if (!Array.isArray(results)) throw new Error('page checks: malformed result from the page');
-  const bounded = results.slice(0, MAX_RESULTS).map((r) => (r && typeof r === 'object' ? (r as Record<string, unknown>) : {}));
+  const overflow = results.length > MAX_RESULTS;
+  const bounded = results.slice(0, overflow ? MAX_RESULTS - 1 : MAX_RESULTS).map((r) => (r && typeof r === 'object' ? (r as Record<string, unknown>) : {}));
   const names = bounded.map((r, i) => (typeof r.name === 'string' ? r.name.slice(0, 500) : `check ${i + 1}`));
-  const ids = functionalCheckIds(names);
-  return bounded.map((r, i) => {
+  const ids = functionalCheckIds(overflow ? [...names, 'checks file'] : names);
+  const outResults: CheckResult[] = bounded.map((r, i) => {
     const name = names[i];
     const status = r.status === 'passed' || r.status === 'failed' || r.status === 'skipped' ? r.status : 'error';
     return {
@@ -110,4 +111,16 @@ export function fromPage(out: unknown): CheckResult[] {
       message: typeof r.message === 'string' ? r.message.slice(0, MAX_MESSAGE) : undefined,
     };
   });
+  if (overflow) {
+    outResults.push({
+      id: ids[bounded.length],
+      kind: 'functional',
+      name: 'checks file',
+      blocking: true,
+      durationMs: 0,
+      status: 'error',
+      message: `checks file returned ${results.length} results (limit: ${MAX_RESULTS})`,
+    });
+  }
+  return outResults;
 }

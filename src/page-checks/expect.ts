@@ -45,19 +45,77 @@ function failure(subject: string, locator: string | null, negated: boolean, m: M
   return named('AssertionError', lines.join('\n'));
 }
 
+const regExpSource = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')?.get;
+const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size')?.get;
+const setSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
+
+const isDate = (v: object): v is Date => {
+  try {
+    Date.prototype.getTime.call(v);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const isRegExp = (v: object): v is RegExp => {
+  try {
+    return typeof regExpSource?.call(v) === 'string';
+  } catch {
+    return false;
+  }
+};
+const isMap = (v: object): v is Map<unknown, unknown> => {
+  try {
+    Map.prototype.has.call(v, undefined);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const isSet = (v: object): v is Set<unknown> => {
+  try {
+    Set.prototype.has.call(v, undefined);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
-  if ((a instanceof Date) !== (b instanceof Date)) return false;
-  if (a instanceof Date && b instanceof Date) return Object.is(a.getTime(), b.getTime());
-  if ((a instanceof RegExp) !== (b instanceof RegExp)) return false;
-  if (a instanceof RegExp && b instanceof RegExp) return String(a) === String(b);
+  const aDate = isDate(a);
+  const bDate = isDate(b);
+  if (aDate || bDate) return aDate && bDate && Object.is(Date.prototype.getTime.call(a), Date.prototype.getTime.call(b));
+  const aRegExp = isRegExp(a);
+  const bRegExp = isRegExp(b);
+  if (aRegExp || bRegExp) return aRegExp && bRegExp && RegExp.prototype.toString.call(a) === RegExp.prototype.toString.call(b);
   if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => deepEqual(v, b[i]));
-  if ((a instanceof Map) !== (b instanceof Map)) return false;
-  if (a instanceof Map && b instanceof Map) return a.size === b.size && [...a].every(([k, v]) => b.has(k) && deepEqual(v, b.get(k)));
-  if ((a instanceof Set) !== (b instanceof Set)) return false;
-  if (a instanceof Set && b instanceof Set) return a.size === b.size && [...a].every((v) => b.has(v));
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if ((i in a) !== (i in b) || !deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const aMap = isMap(a);
+  const bMap = isMap(b);
+  if (aMap || bMap) {
+    if (!aMap || !bMap || mapSize?.call(a) !== mapSize?.call(b)) return false;
+    for (const [k, v] of Map.prototype.entries.call(a)) {
+      if (!Map.prototype.has.call(b, k) || !deepEqual(v, Map.prototype.get.call(b, k))) return false;
+    }
+    return true;
+  }
+  const aSet = isSet(a);
+  const bSet = isSet(b);
+  if (aSet || bSet) {
+    if (!aSet || !bSet || setSize?.call(a) !== setSize?.call(b)) return false;
+    for (const v of Set.prototype.values.call(a)) {
+      if (!Set.prototype.has.call(b, v)) return false;
+    }
+    return true;
+  }
   const ka = Object.keys(a).filter((k) => (a as Record<string, unknown>)[k] !== undefined);
   const kb = Object.keys(b).filter((k) => (b as Record<string, unknown>)[k] !== undefined);
   return ka.length === kb.length && ka.every((k) => deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));

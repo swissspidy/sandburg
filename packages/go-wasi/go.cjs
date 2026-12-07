@@ -17,12 +17,10 @@ const { WASI } = require('node:wasi');
 const ROOT = __dirname;
 const GOROOT = path.join(ROOT, 'goroot');
 const STD = path.join(GOROOT, 'pkg', 'wasip1_wasm');
-const VERSION = fs.readFileSync(path.join(GOROOT, 'VERSION'), 'utf8').split('\n')[0];
-
-process.removeAllListeners('warning');
-process.on('warning', (warning) => {
-  if (warning.name !== 'ExperimentalWarning') process.stderr.write(`${warning.stack ?? warning}\n`);
-});
+let cachedVersion = null;
+function readVersion() {
+  return (cachedVersion ??= fs.readFileSync(path.join(GOROOT, 'VERSION'), 'utf8').split('\n')[0]);
+}
 
 /** The environment Go's tools see: the caller's, with this toolchain's GOROOT and a GOCACHE. */
 function toolEnv(extra = {}) {
@@ -107,7 +105,7 @@ function report(importPath, dir, output) {
 }
 
 /** `go build`'s flags this driver understands; those with a value. */
-const VALUE_FLAGS = new Set(['o', 'overlay', 'tags', 'mod', 'modfile', 'buildvcs', 'asmflags', 'gcflags', 'ldflags', 'p', 'pkgdir', 'buildmode', 'compiler']);
+const VALUE_FLAGS = new Set(['o', 'overlay', 'tags', 'mod', 'modfile', 'asmflags', 'gcflags', 'ldflags', 'p', 'pkgdir', 'buildmode', 'compiler']);
 /** Passed on to `go list`, which applies them to what it lists. */
 const LIST_FLAGS = new Set(['overlay', 'tags', 'mod', 'modfile', 'buildvcs', 'trimpath']);
 
@@ -221,13 +219,28 @@ function globToRegExp(pattern) {
     if (c === '*') re += '[^/]*';
     else if (c === '?') re += '[^/]';
     else if (c === '[') {
-      const end = pattern.indexOf(']', i + 1);
-      if (end < 0) return null;
-      const body = pattern.slice(i + 1, end);
-      if (!body || body === '^') return null;
-      const escaped = body.replace(/\\/g, '\\\\');
-      re += escaped.startsWith('^') ? `(?!\\/)[${escaped}]` : `[${escaped}]`;
-      i = end;
+      let j = i + 1;
+      const negated = pattern[j] === '^';
+      if (negated) j++;
+      let body = '';
+      let closed = false;
+      for (; j < pattern.length; j++) {
+        const ch = pattern[j];
+        if (ch === ']') {
+          closed = true;
+          break;
+        }
+        if (ch === '\\') {
+          if (j + 1 >= pattern.length) return null;
+          const esc = pattern[++j];
+          body += /[\\\]\-^[]/.test(esc) ? `\\${esc}` : esc;
+        } else {
+          body += ch === '[' ? '\\[' : ch;
+        }
+      }
+      if (!closed || !body) return null;
+      re += `(?!\\/)[${negated ? '^' : ''}${body}]`;
+      i = j;
     } else if (c === '\\') {
       if (i + 1 >= pattern.length) return null;
       re += pattern[++i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -321,7 +334,7 @@ function build(args) {
     for (const [from, to] of Object.entries(JSON.parse(fs.readFileSync(flags.get('overlay').at(-1), 'utf8')).Replace ?? {})) overlay.set(path.resolve(from), to ? path.resolve(to) : '');
   }
   const replace = (file) => overlay.get(file) || file;
-  const cache = path.join(env.GOCACHE, 'go-wasi', VERSION, 'wasip1_wasm');
+  const cache = path.join(env.GOCACHE, 'go-wasi', readVersion(), 'wasip1_wasm');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'go-wasi-build-'));
   try {
     // The standard library's packages with an archive (not unsafe, which the compiler provides).
@@ -385,4 +398,12 @@ function main(argv) {
   return run('go', argv).code;
 }
 
-process.exitCode = main(process.argv.slice(2));
+if (require.main === module) {
+  process.removeAllListeners('warning');
+  process.on('warning', (warning) => {
+    if (warning.name !== 'ExperimentalWarning') process.stderr.write(`${warning.stack ?? warning}\n`);
+  });
+  process.exitCode = main(process.argv.slice(2));
+} else {
+  module.exports = { parseBuild, globToRegExp, embedConfig, run };
+}
