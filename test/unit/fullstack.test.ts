@@ -184,4 +184,8 @@ test('expandScript keeps shell operators inside quotes, matchProxy tolerates inv
     expandScript({}, '', 'cd api # use API;\nnode server.js').map((l) => [l.dir, l.words]),
     [['api', ['node', 'server.js']]],
   );
+  assert.deepEqual(
+    startOf({ dev: 'npm run setup\nnode server.js', setup: 'cd .', presetup: 'node generate.js' }),
+    { shell: 'npm run setup\nnode server.js', command: 'npm run setup\nnode server.js', tsRunner: false },
+  );
 });

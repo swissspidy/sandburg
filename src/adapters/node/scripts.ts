@@ -120,9 +120,10 @@ export function expandScript(files: Files, dir: string, command: string, depth =
   // A variable a part sets on its own (`PORT=4123; node server.js`) is the shell's: it reaches the
   // commands after it only if exported already, so they run through the shell, as sh runs them.
   let assigned = false;
-  // `a && b`, `a & b`, `a; b`: every part runs (sequentially or in the background), without splitting inside quotes.
-  for (const raw of splitCommands(command)) {
-    const part = raw.trim();
+  // `a && b`, `a & b`, `a; b`, `a\nb`: every part runs (sequentially or in the background), without splitting inside quotes.
+  const parts = splitCommands(command).map((s) => s.trim()).filter(Boolean);
+  const multi = parts.length > 1;
+  for (const part of parts) {
     const toks = tokens(part);
     // Environment assignments (PORT=3001 node …) and cross-env: what they start gets them.
     const env = { ...inherited.env };
@@ -146,8 +147,8 @@ export function expandScript(files: Files, dir: string, command: string, depth =
       continue;
     }
     const words = toks.slice(at).map((t) => t.word);
-    const ctx = { env, shell: inherited.shell || assigned || unusual || needsShell(part) };
-    const recurse = (d: string, script: string) => expandScript(files, d, script, depth + 1, ctx);
+    const ctx = { env, shell: inherited.shell || multi || assigned || unusual || needsShell(part) };
+    const recurse = (d: string, script: string, extraShell = false) => expandScript(files, d, script, depth + 1, extraShell ? { ...ctx, shell: true } : ctx);
     const [cmd, ...args] = words;
     if (cmd === 'cd' && args[0]) {
       cwd = joinDir(cwd, args[0]);
@@ -160,15 +161,19 @@ export function expandScript(files: Files, dir: string, command: string, depth =
     }
     const viaNode = nodeRun(cmd, args);
     if (viaNode) {
-      const script = readPackage(files, cwd)?.scripts[viaNode.script];
-      if (script) leaves.push(...recurse(cwd, [script, ...viaNode.args.map(quote)].join(' ')));
+      const scripts = readPackage(files, cwd)?.scripts;
+      const script = scripts?.[viaNode.script];
+      const hasHooks = !!scripts && (Object.hasOwn(scripts, `pre${viaNode.script}`) || Object.hasOwn(scripts, `post${viaNode.script}`));
+      if (script) leaves.push(...recurse(cwd, [script, ...viaNode.args.map(quote)].join(' '), hasHooks));
       continue;
     }
     const run = npmRun(cmd, args);
     if (run) {
       const target = run.workspace !== undefined ? workspaceDir(files, cwd, run.workspace) : run.prefix ? joinDir(cwd, run.prefix) : cwd;
-      const script = target === null ? undefined : readPackage(files, target)?.scripts[run.script];
-      if (script && target !== null) leaves.push(...recurse(target, [script, ...run.args.map(quote)].join(' ')));
+      const scripts = target === null ? undefined : readPackage(files, target)?.scripts;
+      const script = scripts?.[run.script];
+      const hasHooks = !!scripts && (Object.hasOwn(scripts, `pre${run.script}`) || Object.hasOwn(scripts, `post${run.script}`));
+      if (script && target !== null) leaves.push(...recurse(target, [script, ...run.args.map(quote)].join(' '), hasHooks));
       continue;
     }
     if (cmd === 'concurrently') {
