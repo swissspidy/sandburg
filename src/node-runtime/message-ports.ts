@@ -250,49 +250,71 @@ export function installNodeMessagePorts(): void {
     wrapper: EventListener;
     once: boolean;
     registered: boolean;
+    signal?: AbortSignal;
+    cleanup: () => void;
   }
   const registrations = new WeakMap<MessagePort, WeakMap<object, { bubble?: ListenerEntry; capture?: ListenerEntry }>>();
-  const captureFlag = (options: unknown) => (typeof options === 'boolean' ? options : !!(options as AddEventListenerOptions | undefined)?.capture);
+  const captureFlag = (options: unknown) => (typeof options === 'boolean' ? options : Boolean((options as AddEventListenerOptions | null | undefined)?.capture));
   type Listen = (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) => void;
   const addEventListener = MessagePort.prototype.addEventListener as Listen;
   const removeEventListener = MessagePort.prototype.removeEventListener as Listen;
   P.addEventListener = function (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) {
     if (type !== 'message' || !listener) return addEventListener.call(this, type, listener, options);
-    const capture = captureFlag(options);
-    const isOnce = typeof options === 'object' && options !== null && !!(options as AddEventListenerOptions).once;
-    const signal = typeof options === 'object' && options !== null ? (options as AddEventListenerOptions).signal : undefined;
+    const optsObj = typeof options === 'object' && options !== null ? (options as AddEventListenerOptions) : null;
+    const capture = typeof options === 'boolean' ? options : Boolean(optsObj?.capture);
+    const isOnce = Boolean(optsObj?.once);
+    const passive = optsObj?.passive;
+    const signal = optsObj?.signal;
     if (signal?.aborted) return;
     let byListener = registrations.get(this);
     if (!byListener) registrations.set(this, (byListener = new WeakMap()));
     let slots = byListener.get(listener);
     if (!slots) byListener.set(listener, (slots = {}));
     const slot = capture ? 'capture' : 'bubble';
-    if (slots[slot]?.registered) return;
+    const existing = slots[slot];
+    if (existing?.registered && !existing.signal?.aborted) return;
+    existing?.cleanup();
+    const nativeOpts: unknown = optsObj
+      ? { capture, once: false, ...(passive !== undefined ? { passive } : {}), ...(signal !== undefined ? { signal } : {}) }
+      : options;
+    let onAbort: (() => void) | undefined;
     const entry: ListenerEntry = {
       once: isOnce,
       registered: true,
+      signal,
+      cleanup: () => {
+        entry.registered = false;
+        if (onAbort) {
+          signal?.removeEventListener('abort', onAbort);
+          onAbort = undefined;
+        }
+      },
       wrapper: function (this: MessagePort, e: Event) {
         const event = unwrap(this, e as MessageEvent);
         if (!event) return;
         if (entry.once) {
-          entry.registered = false;
+          entry.cleanup();
           removeEventListener.call(this, type, entry.wrapper, capture);
         }
         if (typeof listener === 'function') listener.call(this, event);
         else listener.handleEvent(event);
       },
     };
+    addEventListener.call(this, type, entry.wrapper, nativeOpts);
     slots[slot] = entry;
-    if (signal) signal.addEventListener('abort', () => { entry.registered = false; }, { once: true });
-    const nativeOpts = typeof options === 'object' && options !== null ? { ...(options as AddEventListenerOptions), once: false } : options;
-    return addEventListener.call(this, type, entry.wrapper, nativeOpts);
+    if (signal) {
+      onAbort = () => {
+        entry.cleanup();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   };
   P.removeEventListener = function (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) {
     if (type === 'message' && listener) {
       const slot = captureFlag(options) ? 'capture' : 'bubble';
       const entry = registrations.get(this)?.get(listener)?.[slot];
       if (entry) {
-        entry.registered = false;
+        entry.cleanup();
         return removeEventListener.call(this, type, entry.wrapper, options);
       }
     }

@@ -243,30 +243,40 @@ export function buildBuiltins() {
           });
         }),
       abort(reason) {
-        const destroyable = node as unknown as { destroy?: (err?: unknown) => void; destroyed?: boolean };
+        const destroyable = node as unknown as {
+          destroy?: (err?: unknown) => void;
+          destroyed?: boolean;
+          _writableState?: { emitClose?: boolean };
+        };
         const destroy = destroyable.destroy;
         if (typeof destroy !== 'function' || destroyable.destroyed) return;
         return new Promise<void>((resolve) => {
           const swallow = () => {};
           let settled = false;
-          const finish = () => {
+          const finish = (keepErrorListener = false) => {
             if (settled) return;
             settled = true;
-            node.removeListener('close', finish);
-            node.removeListener('error', onError);
-            node.removeListener('error', swallow);
+            node.removeListener('close', onClose);
+            if (!keepErrorListener) {
+              node.removeListener('error', onError);
+              node.removeListener('error', swallow);
+            }
             resolve();
           };
-          const onError = () => finish();
+          const onClose = () => finish(false);
+          const onError = () => finish(false);
           if (reason !== undefined) node.once('error', onError);
           else node.once('error', swallow);
-          node.once('close', finish);
+          node.once('close', onClose);
           if (reason === undefined) destroy.call(node);
           else destroy.call(node, reason);
-          // Streams with emitClose: false and no error never emit 'close' or 'error'.
-          queueMicrotask(() => {
-            if (!settled && destroyable.destroyed) finish();
-          });
+          // Streams configured with emitClose: false will not emit 'close' when destroy succeeds without error;
+          // resolve once destroyed while keeping the once('error') guard in case _destroy reports an error asynchronously.
+          if (destroyable._writableState?.emitClose === false) {
+            queueMicrotask(() => {
+              if (!settled && destroyable.destroyed) finish(true);
+            });
+          }
         });
       },
     });

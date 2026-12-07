@@ -329,8 +329,9 @@ test('node-runtime core: Request/Response Content-Type, AsyncLocalStorage bind/d
           assert.equal(sabBuf.toString('utf8', NaN), 'x'.repeat(80));
           assert.equal(sabBuf.toString('base64', 0, NaN), '');
           assert.throws(() => Buffer.alloc(100).write('a'.repeat(80), -1));
+          assert.throws(() => Buffer.alloc(100).write('a'.repeat(80), 0, -1, 'utf16le'), { code: 'ERR_OUT_OF_RANGE' });
 
-          // 4. MessagePort transfer GAP + hasRef + once after receiveMessageOnPort + normal/once dedupe
+          // 4. MessagePort transfer GAP + hasRef + once after receiveMessageOnPort + normal/once dedupe + inherited options & abort replacement
           const { port1, port2 } = new MessageChannel();
           assert.equal(port1.hasRef(), false);
           port1.ref();
@@ -359,7 +360,19 @@ test('node-runtime core: Request/Response Content-Type, AsyncLocalStorage bind/d
           p4.port1.postMessage('ping');
           await new Promise((r) => setTimeout(r, 20));
           assert.equal(dedupeHits, 1);
-          port1.close(); port2.close(); extra.port2.close(); p3.port1.close(); p3.port2.close(); p4.port1.close(); p4.port2.close();
+          // Replacing listener from an earlier abort handler on an inherited options object.
+          const p5 = new MessageChannel();
+          const ac5 = new AbortController();
+          const got5 = [];
+          const fn5 = (e) => got5.push(e.data);
+          ac5.signal.addEventListener('abort', () => { p5.port2.addEventListener('message', fn5); });
+          p5.port2.addEventListener('message', fn5, Object.create({ signal: ac5.signal }));
+          ac5.abort();
+          p5.port2.start();
+          p5.port1.postMessage('after-abort');
+          await new Promise((r) => setTimeout(r, 20));
+          assert.deepEqual(got5, ['after-abort']);
+          port1.close(); port2.close(); extra.port2.close(); p3.port1.close(); p3.port2.close(); p4.port1.close(); p4.port2.close(); p5.port1.close(); p5.port2.close();
 
           // 5. util, url, crypto, zlib, events, stream
           await util.aborted(AbortSignal.abort());
@@ -385,10 +398,16 @@ test('node-runtime core: Request/Response Content-Type, AsyncLocalStorage bind/d
           eeCap.emit('error', new Error('trigger'));
           assert.equal(await captured, 'async-err');
 
-          // Writable.toWeb abort on idle writable does not emit an unhandled 'error'.
+          // Writable.toWeb abort on idle writable (including deferred _destroy error) does not emit an unhandled 'error'.
           const idleWritable = new stream.Writable({ write(_c, _e, cb) { cb(); } });
           await stream.Writable.toWeb(idleWritable).abort(new Error('cancel-idle'));
           assert.equal(idleWritable.destroyed, true);
+          const deferredWritable = new stream.Writable({
+            write(_c, _e, cb) { cb(); },
+            destroy(err, cb) { setTimeout(() => cb(err), 10); },
+          });
+          await stream.Writable.toWeb(deferredWritable).abort(new Error('cancel-deferred'));
+          assert.equal(deferredWritable.destroyed, true);
 
           // stream.Readable.fromWeb objectMode & zero-length chunk
           const objWeb = new ReadableStream({
