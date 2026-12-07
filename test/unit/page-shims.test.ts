@@ -146,13 +146,11 @@ test('page shims: WebSocket send preserves FIFO order across async Blob reads an
   await opened;
   ws.send(new Blob(['first']));
   ws.send('second');
-  await gotTwo;
+  ws.close();
+  ws.send('after-close');
+  await Promise.all([gotTwo, gotClosed]);
   assert.equal(received.length, 2);
   assert.equal(new TextDecoder().decode(received[0] as Uint8Array), 'first');
   assert.equal(received[1], 'second');
-  ws.close();
-  ws.send('after-close');
-  await gotClosed;
-  assert.equal(received.length, 2);
   peerPort!.close();
 });

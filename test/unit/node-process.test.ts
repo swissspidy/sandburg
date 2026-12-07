@@ -173,7 +173,7 @@ test('terminate and fail settle pending tree, cache, projectReads, stop and WebS
   });
   proc.connectWebSocket(3000, 'ws://localhost:3000/hmr', [], channel.port2);
   proc.terminate();
-  assert.deepEqual(await tree, {});
+  await assert.rejects(tree, /stopped/);
   assert.equal(await cache, null);
   assert.equal(await reads, null);
   assert.equal(await stopped, false);
@@ -183,7 +183,7 @@ test('terminate and fail settle pending tree, cache, projectReads, stop and WebS
   assert.equal(wsMsg.wasClean, false);
   channel.port1.close();
   // Calls after terminate settle immediately without hanging.
-  assert.deepEqual(await proc.readTree('.*'), {});
+  await assert.rejects(proc.readTree('.*'), /stopped/);
   assert.equal(await proc.readCache(['.next'], { bytes: false }), null);
   assert.equal(await proc.projectReads([]), null);
 });

@@ -238,7 +238,7 @@ export class NodeProcess {
   private nextId = 1;
   private label: string;
   private partial = { stdout: '', stderr: '' };
-  private trees = new Map<number, (files: Record<string, CacheFile>) => void>();
+  private trees = new Map<number, { resolve: (files: Record<string, CacheFile>) => void; reject: (err: Error) => void }>();
   private projectReadsAnswers = new Map<number, (answer: { reads: string[] | null; installed: boolean[] } | null) => void>();
   private caches = new Map<number, (cache: CacheSnapshot | null) => void>();
   /** When the page last sent the runtime a request or heard from it (see activity()). */
@@ -587,10 +587,10 @@ export class NodeProcess {
 
   /** The project's files whose path matches `match` (a regular expression's source), outside node_modules and dot directories, as base64. */
   readTree(match: string): Promise<Record<string, CacheFile>> {
-    if (this.terminated || this.failure) return Promise.resolve({});
+    if (this.terminated || this.failure) return Promise.reject(this.failure ?? new Error(`${this.label} stopped`));
     const id = this.nextId++;
-    return new Promise((resolve) => {
-      this.trees.set(id, resolve);
+    return new Promise((resolve, reject) => {
+      this.trees.set(id, { resolve, reject });
       this.send({ type: 'read-tree', id, match });
     });
   }
@@ -727,7 +727,7 @@ export class NodeProcess {
         break;
       case 'tree':
         if (tracing()) traceTransfer({ hop: 'runtime→page postMessage', what: 'tree', bytes: Object.values(m.files).reduce((n, f) => n + f.base64.length, 0), encoding: 'base64', ms: 0 });
-        this.trees.get(m.id)?.(m.files);
+        this.trees.get(m.id)?.resolve(m.files);
         this.trees.delete(m.id);
         break;
       case 'project-reads':
@@ -863,7 +863,7 @@ export class NodeProcess {
     this.sent.clear();
     this.answering.clear();
     this.fromProgram.clear();
-    for (const resolve of this.trees.values()) resolve({});
+    for (const { reject } of this.trees.values()) reject(new Error(message));
     this.trees.clear();
     for (const resolve of this.caches.values()) resolve(null);
     this.caches.clear();

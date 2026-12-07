@@ -78,7 +78,7 @@ if (!('__sandburg_ac' in globalThis)) {
       this.onopen = this.onmessage = this.onclose = this.onerror = null;
       this._port = channel.port1;
       this._sending = Promise.resolve();
-      this._pendingBlobs = 0;
+      this._pendingSends = 0;
       this._port.onmessage = (e) => this._receive(e.data);
     }
 
@@ -112,28 +112,30 @@ if (!('__sandburg_ac' in globalThis)) {
       if (this.readyState === CONNECTING) throw new DOMException("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError');
       if (this.readyState !== OPEN) return;
       const post = (payload, transfer = []) => {
-        if (this.readyState !== OPEN) return;
+        if (this.readyState === CLOSED) return;
         this._port.postMessage({ type: 'send', data: payload }, transfer);
       };
+      const enqueue = (task) => {
+        this._pendingSends++;
+        this._sending = this._sending.then(task).finally(() => {
+          this._pendingSends--;
+        });
+      };
       if (typeof data === 'string') {
-        if (this._pendingBlobs > 0) this._sending = this._sending.then(() => post(data));
+        if (this._pendingSends > 0) enqueue(() => post(data));
         else post(data);
       } else if (data instanceof Blob) {
-        this._pendingBlobs++;
         const read = data.arrayBuffer();
-        this._sending = this._sending
-          .then(() => read)
-          .then(
+        enqueue(() =>
+          read.then(
             (buf) => post(buf, [buf]),
             () => {},
-          )
-          .finally(() => {
-            this._pendingBlobs--;
-          });
+          ),
+        );
       } else {
         const view = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
         const copy = view.slice().buffer;
-        if (this._pendingBlobs > 0) this._sending = this._sending.then(() => post(copy, [copy]));
+        if (this._pendingSends > 0) enqueue(() => post(copy, [copy]));
         else post(copy, [copy]);
       }
     }
@@ -141,7 +143,11 @@ if (!('__sandburg_ac' in globalThis)) {
     close(code = 1000, reason = '') {
       if (this.readyState === CLOSING || this.readyState === CLOSED) return;
       this.readyState = CLOSING;
-      this._port.postMessage({ type: 'close', code, reason });
+      const sendClose = () => {
+        if (this.readyState !== CLOSED) this._port.postMessage({ type: 'close', code, reason });
+      };
+      if (this._pendingSends > 0) this._sending = this._sending.then(sendClose);
+      else sendClose();
     }
   }
   for (const [name, value] of Object.entries({ CONNECTING, OPEN, CLOSING, CLOSED })) {

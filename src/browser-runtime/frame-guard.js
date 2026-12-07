@@ -20,8 +20,9 @@ export function guardAppFrame(frame, prefix, onAddress = () => {}) {
   };
   const attach = (win) => {
     remember(win);
-    if (hooked.has(win)) return;
-    hooked.add(win);
+    // A new document has its own History object and listeners.
+    if (!win.document || hooked.has(win.document)) return;
+    hooked.add(win.document);
     // Client-side navigations change the address without a load.
     for (const method of ['pushState', 'replaceState']) {
       const original = win.history[method].bind(win.history);

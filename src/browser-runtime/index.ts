@@ -92,13 +92,12 @@ export async function isolate(options: EmbedOptions = {}): Promise<boolean> {
   const { sw } = resolveOptions(options);
   const readReloaded = () => {
     try {
-      return !!sessionStorage.getItem(RELOADED);
+      if (sessionStorage.getItem(RELOADED)) return true;
+    } catch {}
+    try {
+      return window.name.split('\0').includes(RELOADED);
     } catch {
-      try {
-        return window.name.split('\0').includes(RELOADED);
-      } catch {
-        return true;
-      }
+      return true;
     }
   };
   const markReloaded = () => {
@@ -117,11 +116,10 @@ export async function isolate(options: EmbedOptions = {}): Promise<boolean> {
   const clearReloaded = () => {
     try {
       sessionStorage.removeItem(RELOADED);
-    } catch {
-      try {
-        window.name = window.name.split('\0').filter((s) => s !== RELOADED).join('\0');
-      } catch {}
-    }
+    } catch {}
+    try {
+      window.name = window.name.split('\0').filter((s) => s !== RELOADED).join('\0');
+    } catch {}
   };
   if (self.crossOriginIsolated) {
     clearReloaded();

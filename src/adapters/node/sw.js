@@ -11,6 +11,7 @@
  * request the worker asks the host page for a new one.
  */
 let port = null;
+let portWait = null;
 let waiting = [];
 /**
  * A static deployment (the demos, site/) sets these before it imports this file: its own answers to
@@ -31,9 +32,17 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'sandburg-port' && event.ports[0]) {
     event.waitUntil(self.clients.claim());
-    port?.close();
+    if (port) {
+      port.close();
+      // The host page closed the previous port when it sent this one: settle any in-flight requests
+      // sent over the replaced port so their respondWith promises never hang.
+      for (const [id, reply] of [...replies]) {
+        replies.delete(id);
+        reply({ type: 'error', message: 'the runtime connection was reset' });
+      }
+    }
     port = event.ports[0];
-    // Replies to requests sent on any port the page gave, the current one or an earlier one.
+    portWait = null;
     port.onmessage = (e) => replies.get(e.data.id)?.(e.data);
     // The app is about to load: every app page loads the shim first thing (a script that blocks parsing).
     if (!hooks.fetch) void runtimeScript(new Request(WS_SHIM), WS_SHIM);
@@ -50,25 +59,34 @@ let nextRequestId = 1;
 
 async function getPort() {
   if (port) return port;
-  const clients = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
-  if (port) return port;
-  for (const client of clients) {
-    const at = URL.parse(client.url);
-    if (at && (hooks.isHost ? hooks.isHost(at) : at.pathname.startsWith('/__sandburg/'))) client.postMessage({ type: 'sandburg-need-port' });
+  // Coalesce concurrent requests after an idle service-worker restart so only one
+  // sandburg-need-port is sent and the host page hands out a single port.
+  if (!portWait) {
+    portWait = (async () => {
+      const clients = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
+      if (port) return port;
+      for (const client of clients) {
+        const at = URL.parse(client.url);
+        if (at && (hooks.isHost ? hooks.isHost(at) : at.pathname.startsWith('/__sandburg/'))) client.postMessage({ type: 'sandburg-need-port' });
+      }
+      if (port) return port;
+      return new Promise((resolve, reject) => {
+        const onPort = (p) => {
+          clearTimeout(timer);
+          resolve(p);
+        };
+        const timer = setTimeout(() => {
+          const i = waiting.indexOf(onPort);
+          if (i >= 0) waiting.splice(i, 1);
+          reject(new Error('the runtime did not reconnect'));
+        }, 10000);
+        waiting.push(onPort);
+      });
+    })().finally(() => {
+      portWait = null;
+    });
   }
-  if (port) return port;
-  return new Promise((resolve, reject) => {
-    const onPort = (p) => {
-      clearTimeout(timer);
-      resolve(p);
-    };
-    const timer = setTimeout(() => {
-      const i = waiting.indexOf(onPort);
-      if (i >= 0) waiting.splice(i, 1);
-      reject(new Error('the runtime did not reconnect'));
-    }, 10000);
-    waiting.push(onPort);
-  });
+  return portWait;
 }
 
 self.addEventListener('fetch', (event) => {
