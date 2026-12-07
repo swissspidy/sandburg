@@ -171,3 +171,68 @@ test('install: files, the binaries index, and one shared block of memory', async
   assert.equal(sab.byteLength, 9); // "same" stored once
   assert.deepEqual(index.a, index.b);
 });
+
+test('untar and TarReader stop cleanly on negative sizes and malformed PAX record lengths', () => {
+  const badSize = new Uint8Array(1024);
+  badSize.set(new TextEncoder().encode('package/a.js'), 0);
+  badSize.set(new TextEncoder().encode('-1000'), 124);
+  badSize[156] = '0'.charCodeAt(0);
+  assert.deepEqual(untar(badSize), []);
+  assert.deepEqual(new TarReader().push(badSize), []);
+
+  const paxBody = new TextEncoder().encode('-5 path=x\n');
+  const paxHeader = new Uint8Array(512);
+  paxHeader.set(new TextEncoder().encode('pax'), 0);
+  paxHeader.set(new TextEncoder().encode(paxBody.length.toString(8).padStart(11, '0')), 124);
+  paxHeader[156] = 'x'.charCodeAt(0);
+  const paxArchive = new Uint8Array(1024);
+  paxArchive.set(paxHeader, 0);
+  paxArchive.set(paxBody, 512);
+  assert.deepEqual(untar(paxArchive), []);
+});
+
+test('resolveTree handles packages named constructor and dist-tag names on Object.prototype', async () => {
+  const reg = {
+    async packument(name: string) {
+      return {
+        name,
+        'dist-tags': { latest: '1.0.0' },
+        versions: { '1.0.0': { name, version: '1.0.0', dist: { tarball: `https://registry.npmjs.org/${name}/-/${name}-1.0.0.tgz` } } },
+      };
+    },
+    async files() {
+      return [];
+    },
+  } as unknown as Registry;
+  const tree = await resolveTree({ dependencies: { constructor: '^1.0.0' } }, reg);
+  assert.equal(tree.get('node_modules/constructor')?.version, '1.0.0');
+  await assert.rejects(resolveTree({ dependencies: { constructor: 'toString' } }, reg), /No matching version/);
+});
+
+test('multi-part installInBrowser applies SOURCE_PATCHES once per file across all parts', async () => {
+  const swcIndex = '\n  pendingBindings = new Promise(async (resolve, reject)=>{\n    resolve();\n  });\n';
+  const reg = {
+    async packument(name: string) {
+      return {
+        name,
+        'dist-tags': { latest: '1.0.0' },
+        versions: { '1.0.0': { name, version: '1.0.0', dist: { tarball: `https://registry.npmjs.org/${name}/-/${name}-1.0.0.tgz` } } },
+      };
+    },
+    async files(p: { name: string }) {
+      if (p.name === 'next') return [{ path: 'dist/build/swc/index.js', mode: 0o644, data: new TextEncoder().encode(swcIndex) }];
+      return [{ path: 'index.js', mode: 0o644, data: new TextEncoder().encode('module.exports = 1;\n') }];
+    },
+  } as unknown as Registry;
+  const installed = await installInBrowser(
+    [
+      { dir: '', packageJson: { dependencies: { next: '^1.0.0' } }, lockfile: null, extra: {} },
+      { dir: 'server', packageJson: { dependencies: { other: '^1.0.0' } }, lockfile: null, extra: {} },
+    ],
+    reg,
+    () => {},
+  );
+  const patched = new TextDecoder().decode(installed.files.get('node_modules/next/dist/build/swc/index.js'));
+  const occurrences = patched.match(/sandburg\.wasmCompiled/g)?.length ?? 0;
+  assert.equal(occurrences, 1);
+});

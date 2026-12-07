@@ -120,8 +120,8 @@ export function expandScript(files: Files, dir: string, command: string, depth =
   // A variable a part sets on its own (`PORT=4123; node server.js`) is the shell's: it reaches the
   // commands after it only if exported already, so they run through the shell, as sh runs them.
   let assigned = false;
-  // `a && b`, `a & b`, `a; b`: every part runs (sequentially or in the background).
-  for (const raw of command.split(/\s*(?:&&|\|\||;|(?<!&)&(?!&))\s*/)) {
+  // `a && b`, `a & b`, `a; b`: every part runs (sequentially or in the background), without splitting inside quotes.
+  for (const raw of splitCommands(command)) {
     const part = raw.trim();
     const toks = tokens(part);
     // Environment assignments (PORT=3001 node …) and cross-env: what they start gets them.
@@ -417,10 +417,56 @@ function balanced(text: string, open: number): string {
   return text.slice(open);
 }
 
+/** Splits a shell command line on `&&`, `||`, `;`, and `&` outside single/double quotes and backslash escapes. */
+function splitCommands(command: string): string[] {
+  const parts: string[] = [];
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      if (quote === '"' && c === '\\') i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '\\') {
+      i++;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      continue;
+    }
+    if (c === ';') {
+      parts.push(command.slice(start, i));
+      start = i + 1;
+    } else if (c === '&') {
+      parts.push(command.slice(start, i));
+      if (command[i + 1] === '&') i++;
+      start = i + 1;
+    } else if (c === '|' && command[i + 1] === '|') {
+      parts.push(command.slice(start, i));
+      i++;
+      start = i + 1;
+    }
+  }
+  parts.push(command.slice(start));
+  return parts;
+}
+
 /** Whether a request path goes to the backend under `rule`, and the path it gets there. */
 export function matchProxy(rules: ProxyRule[], path: string): { rule: ProxyRule; path: string } | null {
   for (const rule of rules) {
-    const hit = rule.regex ? new RegExp(rule.regex).test(path) : path.startsWith(rule.prefix);
+    let hit = false;
+    if (rule.regex) {
+      try {
+        hit = new RegExp(rule.regex).test(path);
+      } catch {
+        hit = false;
+      }
+    } else {
+      hit = path.startsWith(rule.prefix);
+    }
     if (!hit) continue;
     let out = path;
     if (rule.strip && out.startsWith(rule.strip)) out = out.slice(rule.strip.length) || '/';

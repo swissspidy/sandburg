@@ -48,12 +48,14 @@ function parseSpec(name: string, spec: string): { name: string; range: string } 
 }
 
 function pick(packument: { 'dist-tags': Record<string, string>; versions: Record<string, Manifest> }, range: string): Manifest | null {
-  const tagged = packument['dist-tags'][range];
-  if (tagged) return packument.versions[tagged] ?? null;
-  const latest = packument['dist-tags'].latest;
-  if (latest && packument.versions[latest] && semver.satisfies(latest, range, { loose: true })) return packument.versions[latest];
-  const best = semver.maxSatisfying(Object.keys(packument.versions), range, { loose: true });
-  return best ? packument.versions[best] : null;
+  const tags = packument['dist-tags'];
+  const versions = packument.versions;
+  const tagged = Object.hasOwn(tags, range) ? tags[range] : undefined;
+  if (tagged) return Object.hasOwn(versions, tagged) ? versions[tagged] : null;
+  const latest = Object.hasOwn(tags, 'latest') ? tags.latest : undefined;
+  if (latest && Object.hasOwn(versions, latest) && semver.satisfies(latest, range, { loose: true })) return versions[latest];
+  const best = semver.maxSatisfying(Object.keys(versions), range, { loose: true });
+  return best && Object.hasOwn(versions, best) ? versions[best] : null;
 }
 
 /** The node_modules paths that `from` resolves `name` through, nearest first (as require does). */
@@ -90,7 +92,7 @@ export async function resolveTree(
     options.log?.('package-lock.json is not a v2/v3 lockfile: resolving the ranges instead');
   }
   // A value "$name" is the project's own spec of that package, as npm reads it.
-  const overrides: Record<string, string> = {};
+  const overrides: Record<string, string> = Object.create(null);
   for (const [name, value] of Object.entries(root.overrides ?? {})) {
     if (typeof value !== 'string') continue;
     const ref = value.startsWith('$') ? (root.dependencies?.[value.slice(1)] ?? root.devDependencies?.[value.slice(1)]) : value;
@@ -156,23 +158,36 @@ async function fromLockfile(text: string, registry: Registry): Promise<Map<strin
     return null;
   }
   if (!lock.packages || (lock.lockfileVersion ?? 1) < 2) return null;
-  const placed = new Map<string, Placed>();
-  for (const [path, entry] of Object.entries(lock.packages)) {
+  const entries = Object.entries(lock.packages);
+  const optionalRoots = entries.filter(([path, e]) => path && e.optional).map(([path]) => `${path}/node_modules/`);
+  const candidates: { path: string; entry: LockEntry; name: string; version: string; dist?: Manifest['dist']; bin?: Manifest['bin']; needsLookup: boolean }[] = [];
+  for (const [path, entry] of entries) {
     if (!path || entry.optional || entry.inBundle) continue;
+    if (optionalRoots.some((prefix) => path.startsWith(prefix))) continue;
     if (entry.link) throw new UnsupportedSpecError(`${path}: workspace links cannot be installed in the browser yet`);
+    if (!path.startsWith('node_modules/') || path.split('/').includes('..')) continue;
     const name = entry.name ?? path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
     if (!entry.version) continue;
-    let dist: Manifest['dist'] | undefined = entry.resolved ? { tarball: entry.resolved, integrity: entry.integrity } : undefined;
-    let bin = entry.bin;
-    if (!dist || !/^https:\/\/registry\.npmjs\.org\//.test(dist.tarball)) {
-      const manifest = (await registry.packument(name))?.versions[entry.version];
+    const dist: Manifest['dist'] | undefined = entry.resolved ? { tarball: entry.resolved, integrity: entry.integrity } : undefined;
+    const needsLookup = !dist || !/^https:\/\/registry\.npmjs\.org\//.test(dist.tarball);
+    candidates.push({ path, entry, name, version: entry.version, dist, bin: entry.bin, needsLookup });
+  }
+  const lookups = new Map<string, Promise<Awaited<ReturnType<Registry['packument']>>>>();
+  for (const c of candidates) if (c.needsLookup && !lookups.has(c.name)) lookups.set(c.name, registry.packument(c.name));
+  const placed = new Map<string, Placed>();
+  for (const c of candidates) {
+    let dist = c.dist;
+    let bin = c.bin;
+    if (c.needsLookup) {
+      const packument = await lookups.get(c.name);
+      const manifest = packument && Object.hasOwn(packument.versions, c.version) ? packument.versions[c.version] : undefined;
       // Worded as npm words it: a locked version the registry does not have is the project's problem.
-      if (!manifest) throw new Error(`npm error notarget No matching version found for ${name}@${entry.version}.`);
+      if (!manifest) throw new Error(`npm error notarget No matching version found for ${c.name}@${c.version}.`);
       dist = manifest.dist;
       bin = manifest.bin;
     }
     // Kept for the WebAssembly bindings of napi-rs packages, which install.ts finds through them.
-    placed.set(path, { path, name, version: entry.version, dist, bin, optionalDependencies: entry.optionalDependencies });
+    placed.set(c.path, { path: c.path, name: c.name, version: c.version, dist: dist!, bin, optionalDependencies: c.entry.optionalDependencies });
   }
   return placed;
 }

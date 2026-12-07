@@ -16,7 +16,7 @@
  * The host fetches from the repository's host only: no redirect leaves it (a project names the URL,
  * and the host must not become its way into an internal address).
  */
-import { mkdir, readFile, rename, rm, stat, writeFile, mkdtemp } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile, mkdtemp } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
@@ -25,9 +25,10 @@ import git from 'isomorphic-git';
 import semver from 'semver';
 import { untar } from './browser-npm/tar.ts';
 import { FULL_SHA, extraGitHosts, parseGitSpec, type GitSpec } from './git-spec.ts';
-import { GIT_FILE, installPlan, type InstallPlan } from './local-packages.ts';
+import { GIT_FILE, gitDirs, installPlan, type InstallPlan } from './local-packages.ts';
 import { gitDir } from './git-tree.ts';
 import { UnsupportedDependencyError, unsupportedDependency } from './spec-guard.ts';
+import { renameRetrying } from '../../rename-retrying.ts';
 import { isText } from '../../store.ts';
 import type { FileTree, Project } from '../../types.ts';
 import { parsePackageJson } from '../../framework.ts';
@@ -317,47 +318,55 @@ async function readCapped(res: Response, label: string, budget?: Budget): Promis
 }
 
 /** A commit's files: from memory, the disk, the host's archive or a clone, in that order. */
-function commitFiles(spec: GitSpec, sha: string, label: string, offline: boolean, budget: Budget): Promise<FileTree> {
+async function commitFiles(spec: GitSpec, sha: string, label: string, offline: boolean, budget: Budget): Promise<FileTree> {
   const id = `${spec.origin}/${spec.path}#${sha}`;
+  const file = join(cacheRoot(), `${createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`);
   let pending = trees.get(id)?.files;
   if (!pending) {
-    pending = (async () => {
-      const file = join(cacheRoot(), `${createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`);
-      // Charged to the project's budget by its size before it is read: parallel reads of cached
-      // repositories are bounded together, as downloads are.
-      const size = await stat(file).then((st) => st.size, () => null);
-      if (size !== null) {
-        budget.received += size;
-        if (budget.received > gitLimits.totalBytes) throw new UnsupportedDependencyError(`git: ${label}: the project's git dependencies are too large together (over ${gitLimits.totalBytes / 2 ** 20} MB read)`);
-      }
-      const cached = size === null ? null : await readFile(file, 'utf8').then((t) => JSON.parse(t) as FileTree, () => null);
-      if (cached) return cached;
-      if (offline) throw new Error(`git: ${label}: offline, and commit ${sha} has not been fetched before`);
-      await mkdir(cacheRoot(), { recursive: true });
-      const ref = spec.committish && !FULL_SHA.test(spec.committish) ? spec.committish : null;
-      const files = (await fromArchive(spec, sha, label, budget)) ?? (await fromClone(spec, sha, label, ref, budget));
-      const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`;
-      await writeFile(tmp, JSON.stringify(files));
-      await rename(tmp, file);
-      return files;
-    })();
-    const entry = { files: pending, bytes: 0 };
-    trees.set(id, entry);
-    pending.then(
-      (tree) => {
-        entry.bytes = treeBytes(tree);
-        // Bounded by bytes: the oldest go first (the disk still has them).
-        let total = 0;
-        for (const e of trees.values()) total += e.bytes;
-        // The newest last: a tree over the cap on its own goes too (its project still has it).
-        for (const [key, e] of trees) {
-          if (total <= gitLimits.memoryBytes) break;
-          total -= e.bytes;
-          trees.delete(key);
+    // Charged to the caller's budget before storing a shared promise so one project's budget cannot
+    // reject another concurrent project's fetch.
+    const size = await stat(file).then((st) => st.size, () => null);
+    if (size !== null) {
+      budget.received += size;
+      if (budget.received > gitLimits.totalBytes) throw new UnsupportedDependencyError(`git: ${label}: the project's git dependencies are too large together (over ${gitLimits.totalBytes / 2 ** 20} MB read)`);
+    }
+    pending = trees.get(id)?.files;
+    if (!pending) {
+      pending = (async () => {
+        const cached = size === null ? null : await readFile(file, 'utf8').then((t) => JSON.parse(t) as FileTree, () => null);
+        if (cached) return cached;
+        if (offline) throw new Error(`git: ${label}: offline, and commit ${sha} has not been fetched before`);
+        await mkdir(cacheRoot(), { recursive: true });
+        const ref = spec.committish && !FULL_SHA.test(spec.committish) ? spec.committish : null;
+        const files = (await fromArchive(spec, sha, label, budget)) ?? (await fromClone(spec, sha, label, ref, budget));
+        const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+        try {
+          await writeFile(tmp, JSON.stringify(files));
+          await renameRetrying(tmp, file);
+        } finally {
+          await rm(tmp, { force: true }).catch(() => {});
         }
-      },
-      () => trees.delete(id),
-    );
+        return files;
+      })();
+      const entry = { files: pending, bytes: 0 };
+      trees.set(id, entry);
+      pending.then(
+        (tree) => {
+          entry.bytes = treeBytes(tree);
+          // Bounded by bytes: the oldest settled entries go first (the disk still has them).
+          let total = 0;
+          for (const e of trees.values()) total += e.bytes;
+          // The newest last: a tree over the cap on its own goes too (its project still has it).
+          for (const [key, e] of trees) {
+            if (total <= gitLimits.memoryBytes) break;
+            if (e.bytes === 0) continue; // still in flight
+            total -= e.bytes;
+            trees.delete(key);
+          }
+        },
+        () => trees.delete(id),
+      );
+    }
   }
   return pending;
 }
@@ -394,7 +403,7 @@ export async function withGitPackages(project: Project, options: { offline?: boo
   if (project.framework === 'static') return project;
   const hosts = extraGitHosts(process.env.SANDBURG_GIT_HOSTS);
   let files = project.files;
-  const map: Record<string, string> = {};
+  const map: Record<string, string> = { ...gitDirs(files) };
   let count = 0;
   // What this call fetches, as it unpacks: the parallel fetches stop once they are over the project's budget together.
   const fetching: Budget = { files: 0, bytes: 0, received: 0 };

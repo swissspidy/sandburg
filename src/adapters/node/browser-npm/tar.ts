@@ -20,7 +20,10 @@ function str(block: Uint8Array, at: number, length: number): string {
 
 function octal(block: Uint8Array, at: number, length: number): number {
   const text = str(block, at, length).trim();
-  return text ? parseInt(text, 8) : 0;
+  if (!text) return 0;
+  if (!/^[0-7]+$/.test(text)) return -1;
+  const n = parseInt(text, 8);
+  return Number.isSafeInteger(n) ? n : -1;
 }
 
 /** pax records ("<length> <key>=<value>\n", the length in bytes): the path, if one is given. */
@@ -29,11 +32,13 @@ function paxPath(data: Uint8Array): string | null {
   while (at < data.length) {
     const space = data.indexOf(0x20, at);
     if (space === -1) break;
-    const length = Number(decoder.decode(data.subarray(at, space)));
-    if (!length) break;
+    const lenText = decoder.decode(data.subarray(at, space));
+    if (!/^[0-9]+$/.test(lenText)) break;
+    const length = Number(lenText);
+    if (!Number.isSafeInteger(length) || length <= space - at + 1 || at + length > data.length) break;
     const record = decoder.decode(data.subarray(space + 1, at + length - 1));
     const eq = record.indexOf('=');
-    if (record.slice(0, eq) === 'path') return record.slice(eq + 1);
+    if (eq > 0 && record.slice(0, eq) === 'path') return record.slice(eq + 1);
     at += length;
   }
   return null;
@@ -47,6 +52,7 @@ export function untar(archive: Uint8Array): TarFile[] {
     const header = archive.subarray(at, at + 512);
     if (header.every((b) => b === 0)) break;
     const size = octal(header, 124, 12);
+    if (size < 0 || at + 512 + size > archive.length) break;
     const data = archive.subarray(at + 512, at + 512 + size);
     at += 512 + Math.ceil(size / 512) * 512;
     const file = entry(header, data, state);
@@ -72,7 +78,8 @@ function entry(header: Uint8Array, data: Uint8Array, state: { longName: string |
   const segments = name.split(/\/+/).filter((s) => s && s !== '.');
   segments.shift();
   if (!segments.length || segments.includes('..')) return null;
-  return { path: segments.join('/'), mode: octal(header, 100, 8), data };
+  const mode = octal(header, 100, 8);
+  return { path: segments.join('/'), mode: mode < 0 ? 0o644 : mode, data };
 }
 
 /**
@@ -101,8 +108,14 @@ export class TarReader {
           this.chunks = [];
           break;
         }
+        const size = octal(header, 124, 12);
+        if (size < 0) {
+          this.ended = true;
+          this.chunks = [];
+          break;
+        }
         this.header = header;
-        this.size = octal(header, 124, 12);
+        this.size = size;
       }
       const padded = Math.ceil(this.size / 512) * 512;
       if (this.length < padded) break;

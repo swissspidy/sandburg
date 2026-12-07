@@ -355,10 +355,15 @@ class TrimmedPackuments {
   private startHelper(): Worker {
     const helper = new Worker(new URL(import.meta.url), { workerData: { tag: TRIM_TAG, cacache: dirname(this.require.resolve('cacache/package.json')) } });
     helper.unref();
-    helper.on('message', (bytes: number) => (this.queued -= bytes));
-    helper.on('error', () => {
-      if (this.helper === helper) this.helper = null;
-    });
+    helper.on('message', (bytes: number) => (this.queued = Math.max(0, this.queued - bytes)));
+    const drop = () => {
+      if (this.helper === helper) {
+        this.helper = null;
+        this.queued = 0;
+      }
+    };
+    helper.on('error', drop);
+    helper.on('exit', drop);
     return helper;
   }
 }
