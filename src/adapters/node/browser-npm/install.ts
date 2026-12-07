@@ -134,7 +134,7 @@ export async function installInBrowser(parts: BrowserInstallPart[], registry: Re
       for (const [path, data] of [...files]) if (path.startsWith(swcFrom)) files.set(`${prefix}${NEXT_SWC_WASM.to}/${path.slice(swcFrom.length)}`, data);
     }
     // The shell's index of package binaries (node_modules/.bin), as the host writes it.
-    const bins: Record<string, string> = {};
+    const bins: Record<string, string> = Object.create(null);
     const collator = new Intl.Collator('en');
     const topPackages = [...tree.values()].filter((p) => /^node_modules\/(@[^/]+\/)?[^/]+$/.test(p.path) && p.bin).sort((a, b) => collator.compare(a.path, b.path));
     for (const p of topPackages) {
@@ -144,7 +144,7 @@ export async function installInBrowser(parts: BrowserInstallPart[], registry: Re
         const bin = rawBin.replace(/^\/+/, '');
         const clean = rawFile.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
         if (!bin || bin.includes('/') || bin.includes('..') || !clean || clean.split('/').includes('..')) continue;
-        bins[bin] ??= `${p.path}/${clean}`;
+        if (!Object.hasOwn(bins, bin)) bins[bin] = `${p.path}/${clean}`;
       }
     }
     files.set(`${prefix}node_modules/.sandburg-bins.json`, encoder.encode(JSON.stringify(bins)));

@@ -203,7 +203,7 @@ export function expandScript(files: Files, dir: string, command: string, depth =
 }
 
 function quote(word: string): string {
-  return word === '' || /\s/.test(word) ? JSON.stringify(word) : word;
+  return word === '' || /[\s;&|#]/.test(word) ? JSON.stringify(word) : word;
 }
 
 /**
@@ -421,36 +421,55 @@ function balanced(text: string, open: number): string {
 function splitCommands(command: string): string[] {
   const parts: string[] = [];
   let quote: string | null = null;
-  let start = 0;
+  let cur = '';
+  let wordStart = true;
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
     if (quote) {
-      if (quote === '"' && c === '\\') i++;
+      cur += c;
+      if (quote === '"' && c === '\\' && i + 1 < command.length) cur += command[++i];
       else if (c === quote) quote = null;
+      wordStart = false;
       continue;
     }
     if (c === '\\') {
-      i++;
+      cur += c;
+      if (i + 1 < command.length) cur += command[++i];
+      wordStart = false;
+      continue;
+    }
+    if (c === '#' && wordStart) {
+      const nl = command.indexOf('\n', i + 1);
+      if (nl < 0) break;
+      i = nl - 1;
       continue;
     }
     if (c === "'" || c === '"') {
       quote = c;
+      cur += c;
+      wordStart = false;
       continue;
     }
     if (c === ';') {
-      parts.push(command.slice(start, i));
-      start = i + 1;
+      parts.push(cur);
+      cur = '';
+      wordStart = true;
     } else if (c === '&') {
-      parts.push(command.slice(start, i));
+      parts.push(cur);
+      cur = '';
       if (command[i + 1] === '&') i++;
-      start = i + 1;
+      wordStart = true;
     } else if (c === '|' && command[i + 1] === '|') {
-      parts.push(command.slice(start, i));
+      parts.push(cur);
+      cur = '';
       i++;
-      start = i + 1;
+      wordStart = true;
+    } else {
+      cur += c;
+      wordStart = /\s/.test(c);
     }
   }
-  parts.push(command.slice(start));
+  parts.push(cur);
   return parts;
 }
 

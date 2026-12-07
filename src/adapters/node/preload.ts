@@ -343,6 +343,8 @@ async function buildBundle(key: string, entries: string[]): Promise<{ body: Buff
   return { body: Buffer.concat([bundleHead(header), ...bodies]), files: header.map(([mode, rel]) => [mode, rel]) };
 }
 
+const publishLocks = new Map<string, Promise<void>>();
+
 /**
  * The bundle: a little-endian u32 header length, a JSON header [[mode, path, length], …], then the
  * files' bytes in that order (mode "t": compiled for the runtime, "f": raw).
@@ -354,19 +356,28 @@ async function buildPreloadBundle(key: string, hash: string): Promise<Buffer | n
   const entries = issuedBundles.get(`${key}/${hash}`);
   if (!entries) return null;
   const bundle = (await buildBundle(key, entries)).body;
-  await mkdir(devCacheRoot(), { recursive: true });
-  const tmp = `${file}.${tmpSuffix()}.tmp`;
+  // Serialize publication and old-bundle cleanup per install key so concurrent builds for different
+  // hashes never delete each other's freshly published file; the last publication always survives.
+  const prev = publishLocks.get(key) ?? Promise.resolve();
+  const publish = prev.catch(() => {}).then(async () => {
+    await mkdir(devCacheRoot(), { recursive: true });
+    const tmp = `${file}.${tmpSuffix()}.tmp`;
+    try {
+      await writeFile(tmp, bundle);
+      await renameRetrying(tmp, file);
+    } finally {
+      await rm(tmp, { force: true }).catch(() => {});
+    }
+    const keep = basename(file);
+    for (const old of await readdir(devCacheRoot()).catch(() => [] as string[])) {
+      if (old !== keep && old.startsWith(`preload-${key}-`) && old.endsWith('.bin')) await rm(join(devCacheRoot(), old), { force: true }).catch(() => {});
+    }
+  });
+  publishLocks.set(key, publish);
   try {
-    await writeFile(tmp, bundle);
-    await renameRetrying(tmp, file);
+    await publish;
   } finally {
-    await rm(tmp, { force: true }).catch(() => {});
-  }
-  // Remove older bundles of the install after the new one is in place so concurrent builds do not
-  // delete each other's active files.
-  const keep = basename(file);
-  for (const old of await readdir(devCacheRoot()).catch(() => [] as string[])) {
-    if (old !== keep && old.startsWith(`preload-${key}-`) && old.endsWith('.bin')) await rm(join(devCacheRoot(), old), { force: true }).catch(() => {});
+    if (publishLocks.get(key) === publish) publishLocks.delete(key);
   }
   return bundle;
 }

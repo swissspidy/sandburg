@@ -136,7 +136,13 @@ export async function cacheBundle(key: string): Promise<Buffer | null> {
   const bin = `${json}.${dirsHash}.bin`;
   const [jsonStat, binStat] = await Promise.all([stat(json).catch(() => null), stat(bin).catch(() => null)]);
   if (!jsonStat) return null;
-  if (binStat && binStat.mtimeMs > jsonStat.mtimeMs) return readFile(bin);
+  if (binStat && binStat.mtimeMs > jsonStat.mtimeMs) {
+    const cached = await readFile(bin).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
+    if (cached) return cached;
+  }
   const header: [string, string, number][] = [];
   const bodies: Buffer[] = [];
   for (const [path, content] of Object.entries(await readDevCache(key, dirs))) {

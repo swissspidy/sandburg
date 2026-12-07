@@ -177,4 +177,7 @@ test('expandScript keeps shell operators inside quotes, matchProxy tolerates inv
   assert.equal(matchProxy([{ prefix: '', regex: '[invalid', port: 3001 }], '/api'), null);
   const p = { ...projectFromFiles({ 'apps/a&b/package.json': JSON.stringify({ main: 'index;x.js' }) }, { name: 'mono', path: 'mono' }), app: 'apps/a&b' };
   assert.equal(devScript(p), "cd 'apps/a&b' && node 'index;x.js'");
+  assert.deepEqual(expandScript({}, '', 'npx node server.js "a;"').map((l) => l.words), [['node', 'server.js', 'a;']]);
+  assert.deepEqual(expandScript({}, '', "node server.js # don't change; required for dev").map((l) => l.words), [['node', 'server.js']]);
+  assert.deepEqual(expandScript({}, '', 'node server.js http://example.com#frag').map((l) => l.words), [['node', 'server.js', 'http://example.com#frag']]);
 });

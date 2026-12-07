@@ -489,8 +489,8 @@ export const node: AdapterDescriptor = {
     } catch {
       return false; // the install reports it
     }
-    const all = [root, ...parts.map((o) => o.install)];
-    for (const part of all) if (!(await installer.installed(part, extraDependencies(part)))) return false;
+    if (!(await installer.installed(root, extraDependencies(root)))) return false;
+    for (const { install } of parts) if (!(await installer.installed(install, {}))) return false;
     return true;
   },
   prepare: () => {

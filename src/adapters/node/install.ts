@@ -25,7 +25,7 @@ import { parsePackageJson } from '../../framework.ts';
 import { deferImports } from './deferred-imports.ts';
 import { emnapiOverrides, emnapiToAlign, NEXT_SWC_WASM, SOURCE_PATCHES, WASM_BUILDS, wasiBindings, wasiPlacements, wasmBuildVersion } from './install-rules.ts';
 import { Resolver } from './resolver.ts';
-import { installFromLockfile, installedPackages, linkTree, npmConfig, sweepStore, unpackAhead, unpackHint, type InstalledPackage } from './package-store.ts';
+import { installFromLockfile, installedPackages, linkTree, normalizeBin, npmConfig, sweepStore, unpackAhead, unpackHint, type InstalledPackage } from './package-store.ts';
 import { assertRegistryLockfile, assertRegistryManifest, registryOrigins } from './spec-guard.ts';
 import { writeSoon } from './file-writes.ts';
 import { installsOffline, npmCommand } from './npm-cli.ts';
@@ -40,7 +40,7 @@ const NO_GIT = '/nonexistent/sandburg-git-is-disabled';
 const INSTALL_FLAGS = ['--ignore-scripts', '--no-audit', '--no-fund', '--omit=optional', '--loglevel=error', `--git=${NO_GIT}`];
 
 /** Bump when the transform changes, so cached transforms are rebuilt. */
-export const TRANSFORM_VERSION = 37;
+export const TRANSFORM_VERSION = 38;
 /** Bump when what an install contains changes (e.g. WebAssembly bindings added), so installs are redone. */
 export const LAYOUT_VERSION = 20;
 
@@ -1140,7 +1140,7 @@ export async function replaceFile(path: string, content: string | Buffer): Promi
 async function writeBinIndex(dir: string): Promise<void> {
   const nm = join(dir, 'node_modules');
   const binDir = join(nm, '.bin');
-  const bins: Record<string, string> = {};
+  const bins: Record<string, string> = Object.create(null);
   const names = await readdir(binDir).catch(() => [] as string[]);
   for (const name of names) {
     try {
@@ -1173,13 +1173,8 @@ async function writeBinIndex(dir: string): Promise<void> {
       }
       if (!parsed.bin) continue;
       const pkgName = typeof parsed.name === 'string' ? parsed.name : pkg;
-      const entries = typeof parsed.bin === 'string' ? { [pkgName.split('/').pop()!]: parsed.bin } : typeof parsed.bin === 'object' ? (parsed.bin as Record<string, unknown>) : {};
-      for (const [rawName, rawTarget] of Object.entries(entries)) {
-        if (typeof rawTarget !== 'string') continue;
-        const bin = rawName.replace(/^\/+/, '');
-        const clean = rawTarget.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
-        if (!bin || bin.includes('/') || bin.includes('..') || !clean || clean.split('/').includes('..')) continue;
-        if (!(bin in bins) && existsSyncSafe(join(nm, pkg, clean))) bins[bin] = `node_modules/${pkg}/${clean}`;
+      for (const [bin, clean] of Object.entries(normalizeBin({ name: pkgName, bin: parsed.bin }))) {
+        if (!Object.hasOwn(bins, bin) && existsSyncSafe(join(nm, pkg, clean))) bins[bin] = `node_modules/${pkg}/${clean}`;
       }
     }
   }
