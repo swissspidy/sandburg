@@ -16,7 +16,7 @@ const isIPv4 = (s: string) => IPV4.test(s);
 const isIPv6 = (s: string) => {
   const pct = s.indexOf('%');
   const addr = pct >= 0 ? s.slice(0, pct) : s;
-  if (pct >= 0 && pct === s.length - 1) return false;
+  if (pct >= 0 && !/^[0-9a-zA-Z\-.:]+$/.test(s.slice(pct + 1))) return false;
   if (!/^[0-9a-fA-F:.]+$/.test(addr) || !addr.includes(':')) return false;
   try {
     new URL(`http://[${addr}]/`);
@@ -153,7 +153,7 @@ export class Socket extends Duplex {
     this.timer = undefined;
     const peer = this.peer;
     this.peer = null;
-    if (err || !this.cleanEnd) peer?.close();
+    if (err || !this.cleanEnd || !this.readableEnded) peer?.close();
     cb(err);
   }
   setTimeout(ms?: number, cb?: () => void) {

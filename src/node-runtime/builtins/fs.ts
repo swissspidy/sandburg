@@ -785,6 +785,8 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     bytesRead: number;
     pending: boolean;
     autoClose?: boolean;
+    _forceClose?: boolean;
+    _resolvedPath: string;
     _data: Uint8Array | null;
     _pos: number;
     _end?: number;
@@ -796,6 +798,7 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     bytesWritten: number;
     pending: boolean;
     autoClose?: boolean;
+    _forceClose?: boolean;
     close(cb?: () => void): void;
   }
   /**
@@ -823,8 +826,10 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     });
   }
   function closeFd(this: ReadStream | WriteStream, err: Error | null, cb: (e: Error | null) => void) {
-    if (this.fd !== null && this.autoClose !== false) closeSync(this.fd);
-    this.fd = null;
+    if (this.fd !== null && (this._forceClose || this.autoClose !== false)) {
+      closeSync(this.fd);
+      this.fd = null;
+    }
     cb(err);
   }
   const ReadStream = function (this: ReadStream | undefined, p: PathLike, o?: ReadOpts): ReadStream {
@@ -833,18 +838,19 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     (Readable as unknown as Function).call(this, { encoding: enc(o) ?? undefined, highWaterMark: opts.highWaterMark });
     if (opts.autoClose === false) this.autoClose = false;
     this.path = typeof p === 'string' ? p : text(p);
+    this._resolvedPath = abs(p);
     this.bytesRead = 0;
     this._data = null;
     this._pos = opts.start ?? 0;
     this._end = opts.end;
-    opened(this, () => openSync(p, opts.flags ?? 'r'));
+    opened(this, () => openSync(this._resolvedPath, opts.flags ?? 'r'));
     return this;
   } as unknown as { new (p: PathLike, o?: ReadOpts): ReadStream; (p: PathLike, o?: ReadOpts): ReadStream; prototype: ReadStream };
   Object.setPrototypeOf(ReadStream.prototype, Readable.prototype);
   Object.setPrototypeOf(ReadStream, Readable);
   ReadStream.prototype._read = function (this: ReadStream, size: number) {
     try {
-      this._data ??= vfs.read(abs(this.path));
+      this._data ??= vfs.read(this._resolvedPath);
       const stop = Math.min(this._end === undefined ? this._data.length : this._end + 1, this._pos + size);
       if (this._pos >= stop) return void this.push(null);
       const chunk = Buffer.from(this._data.subarray(this._pos, stop));
@@ -857,7 +863,13 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   };
   ReadStream.prototype._destroy = closeFd;
   ReadStream.prototype.close = function (this: ReadStream, cb?: () => void) {
-    this.destroy();
+    this._forceClose = true;
+    if (this.destroyed && this.fd !== null) {
+      closeSync(this.fd);
+      this.fd = null;
+    } else {
+      this.destroy();
+    }
     cb?.();
   };
 
@@ -897,7 +909,14 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
   };
   WriteStream.prototype._destroy = closeFd;
   WriteStream.prototype.close = function (this: WriteStream, cb?: () => void) {
-    this.end(cb);
+    this._forceClose = true;
+    this.end(() => {
+      if (this.fd !== null) {
+        closeSync(this.fd);
+        this.fd = null;
+      }
+      cb?.();
+    });
   };
 
   const createReadStream = (p: PathLike, o?: ReadOpts) => new ReadStream(p, o);

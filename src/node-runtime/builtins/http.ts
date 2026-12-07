@@ -311,6 +311,7 @@ export class ServerResponse extends Writable {
   statusCode = 200;
   statusMessage = '';
   headersSent = false;
+  _header: string | null = null;
   sendDate = true;
   finished = false;
   req: IncomingMessage;
@@ -417,6 +418,7 @@ export class ServerResponse extends Writable {
       for (const [k, v] of Object.entries(headers)) if (v !== undefined) this.setHeader(k, v as string);
     }
     this.headersSent = true;
+    this._header = `HTTP/1.1 ${this.statusCode} ${this.statusMessage || STATUS_CODES[this.statusCode] || ''}\r\n`;
     return this;
   }
   /** As Node's: informational responses, before the response (sent with what else it sends in this tick). */
@@ -450,12 +452,13 @@ export class ServerResponse extends Writable {
     if (this.#headSent) return;
     this.#headSent = true;
     this.headersSent = true;
+    const status = this.statusCode;
+    const text = this.statusMessage || STATUS_CODES[status] || '';
+    this._header ??= `HTTP/1.1 ${status} ${text}\r\n`;
     const list: [string, string][] = [];
     for (const { name, value } of this.headerMap.values()) {
       for (const v of Array.isArray(value) ? value : [value]) list.push([name, v]);
     }
-    const status = this.statusCode;
-    const text = this.statusMessage || STATUS_CODES[status] || '';
     this.#send(() => this.bridge.start(status, text, list));
   }
   _write(chunk: unknown, encoding: BufferEncoding, cb: (e?: Error | null) => void) {
@@ -1428,8 +1431,14 @@ function makeClient(defaultProtocol: 'http:' | 'https:') {
       else if (opts) o = opts as Record<string, unknown>;
       if (o.protocol || o.hostname || o.host || o.port !== undefined || o.path) {
         const protocol = (o.protocol as string) ?? base.protocol;
-        const hostPart = o.hostname || o.host || o.port !== undefined
-          ? formatHostPort(o.hostname as string | undefined, o.host as string | undefined, o.port !== undefined ? o.port : (o.hostname || o.host ? undefined : base.port))
+        const hasHostname = o.hostname !== undefined;
+        const hasHost = o.host !== undefined;
+        const hostPart = hasHostname || hasHost || o.port !== undefined
+          ? formatHostPort(
+              hasHostname ? (o.hostname as string) : hasHost ? undefined : base.hostname,
+              hasHost ? (o.host as string) : undefined,
+              o.port !== undefined ? o.port : hasHost ? undefined : base.port,
+            )
           : base.host;
         const pathPart = (o.path as string) ?? (base.pathname + base.search);
         url = `${protocol}//${hostPart}${pathPart}`;

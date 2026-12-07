@@ -483,15 +483,28 @@ test('builtins: fs glob/BigIntStats/FileHandle/writeSync/Dir/readv/streams, net 
           await new Promise((r) => { rs.once('open', (f) => { rsFd = f; }); rs.on('data', () => {}); rs.once('end', r); });
           rs.destroy();
           assert.ok(fs.fstatSync(rsFd).isFile());
-          fs.closeSync(rsFd);
+          // Explicit close() releases the fd even when autoClose is false.
+          rs.close();
+          assert.throws(() => fs.fstatSync(rsFd), { code: 'EBADF' });
+          // ReadStream constructed with a relative Buffer path reads from the opened file even after chdir.
+          const origCwd = process.cwd();
+          process.chdir('/app');
+          const relRs = fs.createReadStream(Buffer.from('a.ts'));
+          process.chdir('/');
+          let relData = '';
+          await new Promise((r, j) => { relRs.on('data', (c) => { relData += c.toString(); }); relRs.once('end', r); relRs.once('error', j); });
+          process.chdir(origCwd);
+          assert.equal(relData, 'hello');
           const rootDirents = fs.readdirSync('/', { withFileTypes: true });
           assert.ok(rootDirents.every((d) => !d.parentPath.includes('//')));
 
-          // 2. net: IPv4 leading zeros, IPv6 zone ID, clean half-close preserves unread data, setTimeout fires
+          // 2. net: IPv4 leading zeros, IPv6 zone ID, clean half-close preserves unread data, explicit destroy notifies open peer
           assert.equal(net.isIPv4('01.2.3.4'), false);
           assert.equal(net.isIPv4('127.0.0.1'), true);
           assert.equal(net.isIPv6('fe80::1%eth0'), true);
+          assert.equal(net.isIPv6('fe80::1%1'), true);
           assert.equal(net.isIPv6('fe80::1%'), false);
+          assert.equal(net.isIPv6('fe80::1%eth0%extra'), false);
           const netSrv = net.createServer({ allowHalfOpen: true }, (sock) => {
             assert.equal(sock.pending, false);
             let got = '';
@@ -512,8 +525,21 @@ test('builtins: fs glob/BigIntStats/FileHandle/writeSync/Dir/readv/streams, net 
           });
           assert.equal(reply, 'echo:hi');
           await new Promise((r) => netSrv.close(r));
+          // Explicit destroy() after end() notifies an allowHalfOpen server that hasn't ended yet.
+          let serverSawClose = null;
+          const halfSrv = net.createServer({ allowHalfOpen: true }, (sock) => {
+            serverSawClose = new Promise((r) => sock.once('close', () => r(true)));
+          });
+          await new Promise((r) => halfSrv.listen(0, r));
+          const halfClient = net.connect(halfSrv.address().port, () => {
+            halfClient.end();
+            halfClient.destroy();
+          });
+          await new Promise((r) => halfClient.once('close', r));
+          assert.equal(await serverSawClose, true);
+          await new Promise((r) => halfSrv.close(r));
 
-          // 3. http: writeHead headersSent & array override, socketPath ECONNREFUSED, request(url, opts) port override
+          // 3. http: writeHead headersSent & array override, socketPath ECONNREFUSED, request(url, opts) preserves non-overridden components
           const srv = http.createServer((req, res) => {
             res.setHeader('x-test', 'old');
             res.writeHead(201, ['x-test', 'new', 'set-cookie', 'a=1', 'set-cookie', 'b=2']);
@@ -524,23 +550,48 @@ test('builtins: fs glob/BigIntStats/FileHandle/writeSync/Dir/readv/streams, net 
           await new Promise((r) => srv.listen(0, r));
           const httpPort = srv.address().port;
           const resInfo = await new Promise((r, j) => {
-            http.get('http://localhost:9999/ignored', { port: httpPort, path: '/overridden' }, (res) => {
+            http.get('http://127.0.0.1:9999/ignored', { port: httpPort, path: '/overridden' }, (res) => {
               let body = '';
               res.on('data', (d) => { body += d.toString(); });
               res.on('end', () => r({ status: res.statusCode, x: res.headers['x-test'], cookies: res.headers['set-cookie'], body }));
             }).on('error', j);
           });
           assert.deepEqual(resInfo, { status: 201, x: 'new', cookies: ['a=1', 'b=2'], body: '/overridden' });
+          // Hostname-only override preserves the URL's existing port.
+          const hostOnly = await new Promise((r, j) => {
+            http.get('http://example.invalid:' + httpPort + '/kept-port', { hostname: '127.0.0.1' }, (res) => {
+              let body = '';
+              res.on('data', (d) => { body += d.toString(); });
+              res.on('end', () => r(body));
+            }).on('error', j);
+          });
+          assert.equal(hostOnly, '/kept-port');
           const sockErr = await new Promise((r) => http.get({ socketPath: '/tmp/no-such-socket.sock' }).once('error', (e) => r(e.code)));
           assert.equal(sockErr, 'ECONNREFUSED');
           await new Promise((r) => srv.close(r));
 
-          // 4. scrypt N > 2**30 rejected, zlib bytesWritten & Z_DATA_ERROR, hrtime.bigint, timers/promises setInterval signal, readline
+          // 4. scrypt N > 2**30 rejected, zlib bytesWritten & Z_DATA_ERROR & large backpressure & maxOutputLength, hrtime.bigint, timers/promises setInterval signal, readline
           assert.throws(() => crypto.scryptSync('p', 's', 16, { N: 2 ** 31, r: 1, p: 1, maxmem: 1e15 }), { code: 'ERR_CRYPTO_INVALID_SCRYPT_PARAMS' });
           const gz = zlib.createGzip();
           const gzChunks = [];
           await new Promise((r, j) => { gz.on('data', (c) => gzChunks.push(c)); gz.once('end', r); gz.once('error', j); gz.end('hello world'); });
           assert.equal(gz.bytesWritten, 11);
+          const gzBuf = Buffer.concat(gzChunks);
+          const maxOutErr = await new Promise((r) => zlib.gunzip(gzBuf, { maxOutputLength: 5 }, (e) => r(e && e.code)));
+          assert.equal(maxOutErr, 'ERR_BUFFER_TOO_LARGE');
+          // Large incompressible payload (> highWaterMark) must not deadlock when readable side pauses inner.
+          const bigIn = crypto.randomBytes(96 * 1024);
+          const bigGz = zlib.createGzip();
+          const bigChunks = [];
+          bigGz.end(bigIn);
+          await new Promise((r, j) => {
+            bigGz.on('data', (c) => bigChunks.push(c));
+            bigGz.once('end', r);
+            bigGz.once('error', j);
+          });
+          const roundTrip = await new Promise((r, j) => zlib.gunzip(Buffer.concat(bigChunks), (e, b) => (e ? j(e) : r(b))));
+          assert.equal(roundTrip.length, bigIn.length);
+          assert.equal(Buffer.compare(roundTrip, bigIn), 0);
           const badErr = await new Promise((r) => zlib.gunzip(Buffer.from('not gzip'), (e) => r(e && e.code)));
           assert.equal(badErr, 'Z_DATA_ERROR');
           const t1 = process.hrtime.bigint();
@@ -554,12 +605,14 @@ test('builtins: fs glob/BigIntStats/FileHandle/writeSync/Dir/readv/streams, net 
           const lines = [];
           rl.on('line', (l) => lines.push(l));
           rl.write('a\\r');
+          rl.write('');
           rl.write('\\n');
           rl.write('\\n');
           rl.write(Buffer.from([0xc3]));
           rl.write(Buffer.from([0xa9, 0x0a]));
+          rl.write(new Uint8Array([104, 105, 10]));
           rl.close();
-          assert.deepEqual(lines, ['a', '', 'é']);
+          assert.deepEqual(lines, ['a', '', 'é', 'hi']);
 
           console.log('BUILTINS_OK');
         })().catch((e) => { console.error(e); process.exit(1); });

@@ -97,10 +97,10 @@ export function createNodeSqlite(files: FileAccess) {
     }
 
     *iterate(...args: unknown[]) {
-      this.handle.assertWritable(this.stmt, this.sourceSQL);
-      this.bind(args);
       let stepped = false;
       try {
+        this.handle.assertWritable(this.stmt, this.sourceSQL);
+        this.bind(args);
         while (this.stmt.step()) {
           stepped = true;
           yield this.row();

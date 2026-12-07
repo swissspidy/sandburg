@@ -40,10 +40,36 @@ const portedDecompress: Record<Format, (opts?: unknown) => Transform> = {
   'deflate-raw': (o) => loadPort().createInflateRaw(o as never),
 };
 
+const maxOutputOf = (opts: unknown): number | undefined => {
+  if (!opts || typeof opts !== 'object') return undefined;
+  const v = (opts as Record<string, unknown>).maxOutputLength;
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+};
+
+const maxOutputError = () => Object.assign(new RangeError('Cannot create a Buffer larger than maxOutputLength'), { code: 'ERR_BUFFER_TOO_LARGE' });
+
+function limitOutput(stream: Transform, maxOutputLength?: number): Transform {
+  if (maxOutputLength === undefined) return stream;
+  const rawPush = stream.push.bind(stream);
+  let total = 0;
+  stream.push = function (chunk: unknown, enc?: BufferEncoding) {
+    if (chunk !== null && chunk !== undefined) {
+      const len = typeof chunk === 'string' ? Buffer.byteLength(chunk, enc) : (chunk as Uint8Array).length;
+      total += len;
+      if (total > maxOutputLength) {
+        stream.destroy(maxOutputError());
+        return false;
+      }
+    }
+    return rawPush(chunk, enc);
+  };
+  return stream;
+}
+
 const hasCustomZlibOptions = (opts: unknown): boolean => {
   if (!opts || typeof opts !== 'object') return false;
   const o = opts as Record<string, unknown>;
-  return o.level !== undefined || o.windowBits !== undefined || o.memLevel !== undefined || o.strategy !== undefined || o.dictionary !== undefined || o.finishFlush !== undefined || o.info !== undefined || o.maxOutputLength !== undefined;
+  return o.level !== undefined || o.windowBits !== undefined || o.memLevel !== undefined || o.strategy !== undefined || o.dictionary !== undefined || o.finishFlush !== undefined || o.info !== undefined;
 };
 
 const toZDataError = (e: Error, compress: boolean) =>
@@ -51,7 +77,8 @@ const toZDataError = (e: Error, compress: boolean) =>
 
 /** A compressing stream: native, or the JavaScript port if it is flushed before 1 MB arrives. */
 function compressor(format: Format, options?: unknown): Transform {
-  if (hasCustomZlibOptions(options)) return ported[format](options);
+  const maxOut = maxOutputOf(options);
+  if (hasCustomZlibOptions(options)) return limitOutput(ported[format](options), maxOut);
   let inner: Transform | null = null;
   let held: Uint8Array[] = [];
   let heldBytes = 0;
@@ -75,12 +102,16 @@ function compressor(format: Format, options?: unknown): Transform {
       cb(err);
     },
   });
+  const baseRead = t._read.bind(t);
+  t._read = (size: number) => {
+    inner?.resume();
+    baseRead(size);
+  };
   const choose = (stream: Transform) => {
     inner = stream;
     inner.on('data', (c: Buffer) => {
       if (!t.push(c)) inner?.pause();
     });
-    t.on('drain', () => inner?.resume());
     inner.on('error', (e: Error) => t.destroy(e));
     for (const c of held) inner.write(c);
     held = [];
@@ -103,11 +134,12 @@ function compressor(format: Format, options?: unknown): Transform {
       if (cb) queueMicrotask(cb);
     },
   });
-  return t;
+  return limitOutput(t, maxOut);
 }
 
 function nativeTransform(format: Format, compress: boolean, options?: unknown): Transform {
-  if (!compress && hasCustomZlibOptions(options)) return portedDecompress[format](options);
+  const maxOut = maxOutputOf(options);
+  if (!compress && hasCustomZlibOptions(options)) return limitOutput(portedDecompress[format](options), maxOut);
   const stream = compress ? new CompressionStream(format) : new DecompressionStream(format);
   const writer = stream.writable.getWriter();
   const reader = stream.readable.getReader();
@@ -147,10 +179,16 @@ function nativeTransform(format: Format, compress: boolean, options?: unknown): 
     }
     baseRead(size);
   };
+  let emitted = 0;
   const pumped = (async () => {
     for (;;) {
       const { done, value } = await reader.read();
       if (done || t.destroyed) return;
+      if (maxOut !== undefined && (emitted += value.byteLength) > maxOut) {
+        failed = maxOutputError();
+        t.destroy(failed);
+        return;
+      }
       if (!t.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength)) && !t.destroyed) {
         await new Promise<void>((resolve) => {
           resumeRead = resolve;
@@ -184,14 +222,21 @@ function convenience(format: Format, compress: boolean) {
     const hasOpts = typeof options !== 'function';
     const done = (hasOpts ? cb : options) as (err: Error | null, result?: Buffer) => void;
     const opts = hasOpts ? options : undefined;
-    if (hasCustomZlibOptions(opts)) {
+    const maxOut = maxOutputOf(opts);
+    if (opts && typeof opts === 'object' && (opts as Record<string, unknown>).info) {
       const fnName = compress
         ? format === 'gzip' ? 'gzip' : format === 'deflate' ? 'deflate' : 'deflateRaw'
         : format === 'gzip' ? 'gunzip' : format === 'deflate' ? 'inflate' : 'inflateRaw';
-      (loadPort()[fnName] as (i: Uint8Array | string, o: unknown, c: typeof done) => void)(input, opts, done);
+      (loadPort()[fnName] as (i: Uint8Array | string, o: unknown, c: (err: Error | null, res?: { buffer?: Buffer }) => void) => void)(input, opts, (err, res) => {
+        if (err) return done(err);
+        if (maxOut !== undefined && res?.buffer && res.buffer.length > maxOut) return done(maxOutputError());
+        done(null, res as unknown as Buffer);
+      });
       return;
     }
-    const t = nativeTransform(format, compress);
+    const t = hasCustomZlibOptions(opts)
+      ? limitOutput((compress ? ported[format] : portedDecompress[format])(opts), maxOut)
+      : nativeTransform(format, compress, opts);
     const chunks: Buffer[] = [];
     let settled = false;
     t.on('data', (c: Buffer) => chunks.push(c));

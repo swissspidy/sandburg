@@ -116,6 +116,9 @@ export interface FileAccess {
   resolve(path: string): string;
 }
 
+const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
+const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis);
+
 interface Shared {
   db: OoDb;
   path: string | null;
@@ -123,7 +126,7 @@ interface Shared {
   wal: boolean;
   refs: number;
   dirty: boolean;
-  timer: ReturnType<typeof setTimeout> | null;
+  timer: ReturnType<typeof nativeSetTimeout> | null;
   /** Where it is written back to (see flushDatabases). */
   files: FileAccess;
 }
@@ -228,10 +231,49 @@ function withWal(db: Uint8Array, wal: Uint8Array | null): Uint8Array {
       pages = size;
     }
   }
-  if (!pages || pages * pageSize > MAX_WAL_DB_BYTES) return copy();
+  if (!pages) return copy();
+  if (pages * pageSize > MAX_WAL_DB_BYTES) {
+    throw Object.assign(new Error(`SQLite WAL database exceeds ${MAX_WAL_DB_BYTES} byte limit`), { code: 'SQLITE_FULL' });
+  }
   const out = new Uint8Array(pages * pageSize);
   out.set(db.subarray(0, Math.min(db.length, out.length)));
   for (const [page, data] of committed) if (page >= 1 && page <= pages) out.set(data, (page - 1) * pageSize);
+  return out;
+}
+
+/** Splits a SQL script into individual statements outside quotes and comments. */
+function splitSqlStatements(sql: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 0; i < sql.length; i++) {
+    const c = sql[i];
+    if (c === "'" || c === '"' || c === '`') {
+      for (i++; i < sql.length; i++) {
+        if (sql[i] === c) {
+          if (sql[i + 1] === c) i++;
+          else break;
+        }
+      }
+    } else if (c === '[') {
+      const end = sql.indexOf(']', i + 1);
+      if (end < 0) break;
+      i = end;
+    } else if (c === '-' && sql[i + 1] === '-') {
+      const nl = sql.indexOf('\n', i + 2);
+      if (nl < 0) break;
+      i = nl;
+    } else if (c === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      if (end < 0) break;
+      i = end + 1;
+    } else if (c === ';') {
+      const part = sql.slice(start, i).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = sql.slice(start).trim();
+  if (tail) out.push(tail);
   return out;
 }
 
@@ -322,13 +364,34 @@ export class Handle {
       this.touch();
       return;
     }
-    db.exec('PRAGMA query_only = ON');
-    try {
-      db.exec(sql);
-    } finally {
+    const parts = splitSqlStatements(sql);
+    for (const part of parts) {
+      const stripped = part.replace(/^(?:--[^\n]*\n|\/\*[\s\S]*?\*\/|\s)+/g, '');
+      if (!stripped) continue;
+      if (/^pragma\b/i.test(stripped) && /\bquery_only\s*(?:=|\()/i.test(stripped)) throw readonlyError();
+      const stmt = db.prepare(part);
       try {
-        db.exec('PRAGMA query_only = OFF');
-      } catch {}
+        if (!isReadonly(stmt, part)) throw readonlyError();
+      } finally {
+        stmt.finalize();
+      }
+    }
+    const check = db.prepare('PRAGMA query_only');
+    let prevQueryOnly = 0;
+    try {
+      if (check.step()) prevQueryOnly = Number(check.get(0));
+    } finally {
+      check.finalize();
+    }
+    if (!prevQueryOnly) db.exec('PRAGMA query_only = ON');
+    try {
+      for (const part of parts) db.exec(part);
+    } finally {
+      if (!prevQueryOnly) {
+        try {
+          db.exec('PRAGMA query_only = OFF');
+        } catch {}
+      }
     }
   }
 
@@ -337,18 +400,18 @@ export class Handle {
     const s = this.s;
     if (!s.path || this.readOnly) return;
     s.dirty = true;
-    s.timer ??= setTimeout(() => this.flush(), 20);
+    s.timer ??= nativeSetTimeout(() => this.flush(), 20);
   }
 
   flush(): void {
     const s = this.s;
     if (s.timer !== null) {
-      clearTimeout(s.timer);
+      nativeClearTimeout(s.timer);
       s.timer = null;
     }
     if (s.refs <= 0 || !s.dirty || !s.path) return;
     if (this.inTransaction) {
-      s.timer = setTimeout(() => this.flush(), 20);
+      s.timer = nativeSetTimeout(() => this.flush(), 20);
       return;
     }
     writeBack(s, s.path);
@@ -360,7 +423,7 @@ export class Handle {
     const last = s.refs <= 1;
     if (last) {
       if (s.timer !== null) {
-        clearTimeout(s.timer);
+        nativeClearTimeout(s.timer);
         s.timer = null;
       }
       if (s.dirty && s.path) {
@@ -373,7 +436,7 @@ export class Handle {
     this.closed = true;
     if (--s.refs === 0) {
       if (s.timer !== null) {
-        clearTimeout(s.timer);
+        nativeClearTimeout(s.timer);
         s.timer = null;
       }
       if (s.path) shared.delete(s.path);

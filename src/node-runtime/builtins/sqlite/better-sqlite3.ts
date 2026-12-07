@@ -126,11 +126,12 @@ export function createBetterSqlite3(files: FileAccess) {
     *iterate(...args: unknown[]) {
       if (!this.reader) throw new TypeError('This statement does not return data. Use run() instead');
       const handle = this.database._handle;
-      handle.assertWritable(this.stmt, this.source);
-      const stmt = this.prepared(args);
-      this.busy = true;
+      let stmt: OoStmt | null = null;
       let stepped = false;
       try {
+        handle.assertWritable(this.stmt, this.source);
+        stmt = this.prepared(args);
+        this.busy = true;
         while (stmt.step()) {
           stepped = true;
           yield this.row();
@@ -139,7 +140,7 @@ export function createBetterSqlite3(files: FileAccess) {
         throw wrapError(handle, e);
       } finally {
         this.busy = false;
-        safeReset(stmt);
+        if (stmt) safeReset(stmt);
         if (stepped && !this.readonly) handle.touch();
       }
     }

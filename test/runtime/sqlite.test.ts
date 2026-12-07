@@ -329,11 +329,20 @@ test('SQLite RETURNING writes persist, readOnly rejects writes, REAL stays numbe
           assert.equal(tx.deferred.database, db);
           db.close();
           // Reopen persisted file with readOnly: RETURNING write must have been flushed and writes rejected.
+          const rw = new Database('/app/ret.db');
+          rw.exec('PRAGMA query_only = ON');
           const ro = new Database('/app/ret.db', { readonly: true });
           assert.equal(ro.prepare('SELECT count(*) FROM t').pluck().get(), 1);
+          ro.exec('SELECT 1');
+          // Read-only exec must not clear a writable sibling handle's PRAGMA query_only = ON.
+          assert.equal(rw.pragma('query_only', { simple: true }), 1);
+          rw.exec('PRAGMA query_only = OFF');
           assert.throws(() => ro.prepare("INSERT INTO t (name, score) VALUES ('b', 2.0)").run(), { code: 'SQLITE_READONLY' });
           assert.throws(() => ro.exec("INSERT INTO t (name, score) VALUES ('b', 2.0)"), { code: 'SQLITE_READONLY' });
+          assert.throws(() => ro.exec("PRAGMA query_only = OFF; INSERT INTO t (name, score) VALUES ('b', 2.0)"), { code: 'SQLITE_READONLY' });
+          assert.throws(() => [...ro.prepare("INSERT INTO t (name, score) VALUES ('b', 2.0) RETURNING id").iterate()], { name: 'SqliteError', code: 'SQLITE_READONLY' });
           ro.close();
+          rw.close();
 
           // 2. node:sqlite: URL decode, setAllowUnknownNamedParameters, RETURNING persistence, readOnly
           const spaced = new DatabaseSync(new URL('file:///app/my%20db.sqlite'));
@@ -347,6 +356,7 @@ test('SQLite RETURNING writes persist, readOnly rejects writes, REAL stays numbe
           const roNode = new DatabaseSync('/app/my db.sqlite', { readOnly: true });
           assert.equal(roNode.prepare('SELECT v FROM k').get().v, 'ok');
           assert.throws(() => roNode.prepare("INSERT INTO k (v) VALUES ('x')").run(), { code: 'ERR_SQLITE_ERROR' });
+          assert.throws(() => [...roNode.prepare("INSERT INTO k (v) VALUES ('x') RETURNING v").iterate()], { code: 'ERR_SQLITE_ERROR' });
           roNode.close();
 
           // 3. sqlite3: unhandled run error emits on db, get() returns first row
