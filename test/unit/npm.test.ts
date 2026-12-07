@@ -162,7 +162,14 @@ test('registry: a failure to reach it or read its answer is marked as the regist
 });
 
 test('install: files, the binaries index, and one shared block of memory', async () => {
-  const registry = fakeRegistry({ tool: { '1.0.0': { bin: { tool: './bin/tool.js' }, files: { 'bin/tool.js': '#!/usr/bin/env node\nconsole.log(1)' } } } });
+  const registry = fakeRegistry({
+    tool: {
+      '1.0.0': {
+        bin: { tool: './bin/tool.js', '/leading': './bin/tool.js', 'sub/cmd': './bin/tool.js', '../escape': './bin/tool.js', 'win\\cmd': './bin/tool.js' },
+        files: { 'bin/tool.js': '#!/usr/bin/env node\nconsole.log(1)' },
+      },
+    },
+  });
   const result = await installInBrowser([{ dir: '', packageJson: { devDependencies: { tool: '^1' } }, lockfile: null, extra: {} }], registry, () => {});
   assert.deepEqual(JSON.parse(new TextDecoder().decode(result.files.get('node_modules/.sandburg-bins.json'))), { tool: 'node_modules/tool/bin/tool.js' });
   assert.equal(result.resolved.tool, '1.0.0');

@@ -139,10 +139,9 @@ export async function installInBrowser(parts: BrowserInstallPart[], registry: Re
     const topPackages = [...tree.values()].filter((p) => /^node_modules\/(@[^/]+\/)?[^/]+$/.test(p.path) && p.bin).sort((a, b) => collator.compare(a.path, b.path));
     for (const p of topPackages) {
       const entries = typeof p.bin === 'string' ? { [p.name.split('/').pop()!]: p.bin } : p.bin!;
-      for (const [rawBin, rawFile] of Object.entries(entries)) {
+      for (const [bin, rawFile] of Object.entries(entries)) {
         if (typeof rawFile !== 'string') continue;
-        const bin = rawBin.replace(/^\/+/, '');
-        if (!bin || bin === '.' || bin === '..' || bin.includes('/')) continue;
+        if (!bin || bin === '.' || bin === '..' || bin.includes('/') || bin.includes('\\')) continue;
         const segments: string[] = [];
         let escaped = false;
         for (const seg of rawFile.replace(/\\/g, '/').split('/')) {
