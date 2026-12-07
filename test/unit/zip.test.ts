@@ -159,3 +159,25 @@ test('a zip from Linux, Windows or macOS loads with its names, without its root 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('handles EOCD signature in archive comment, skips dot entries, and rejects truncated buffers cleanly', () => {
+  // Archive comment containing the EOCD magic bytes PK\x05\x06 must not hide the real EOCD record.
+  const base = makeZip({ 'a.txt': 'ok' }, false);
+  const fakeSig = Buffer.from([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const withComment = Buffer.concat([base, fakeSig]);
+  withComment.writeUInt16LE(fakeSig.length, base.length - 2);
+  assert.deepEqual(readZip(withComment).map((e) => [e.path, e.data.toString()]), [['a.txt', 'ok']]);
+
+  // A `.` or `./.` entry normalizes to empty and is skipped rather than producing an empty key.
+  assert.deepEqual(readZip(makeZip({ '.': '', 'a.txt': 'ok' }, false)).map((e) => e.path), ['a.txt']);
+
+  // Truncated central directory or local data throws a corrupt-zip error instead of RangeError.
+  const truncatedCd = Buffer.from(base);
+  truncatedCd.writeUInt32LE(truncatedCd.length - 10, truncatedCd.length - 6); // cdOffset near end
+  assert.throws(() => readZip(truncatedCd), /corrupt zip/);
+
+  const truncatedData = Buffer.from(base);
+  const cdOffset = truncatedData.readUInt32LE(truncatedData.length - 6);
+  truncatedData.writeUInt32LE(999_999, cdOffset + 20); // compressedSize past EOF
+  assert.throws(() => readZip(truncatedData), /corrupt zip/);
+});

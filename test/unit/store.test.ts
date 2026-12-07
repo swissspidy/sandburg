@@ -90,3 +90,29 @@ test("a write's leftover temp record (a crash before its rename) is not a snapsh
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('__proto__ file paths stay own properties in JSON trees, manifests and snapshots; empty and drive paths are refused', async () => {
+  const root = tempDir('sandburg-store-');
+  const tree = join(root, 'tree.json');
+  try {
+    await writeFile(tree, '{"__proto__":{"base64":"AAEC"},"index.html":"<h1>ok</h1>"}');
+    const project = await loadProject(tree);
+    assert.equal(Object.getPrototypeOf(project.files), Object.prototype);
+    assert.deepEqual(Object.keys(project.files).sort(), ['__proto__', 'index.html']);
+    const manifest = manifestOf(project.files);
+    assert.deepEqual(Object.keys(manifest.files).sort(), ['__proto__', 'index.html']);
+
+    const store = new SnapshotStore(root);
+    const id = await store.put(project.files, 'proto');
+    const back = await store.get(id);
+    assert.equal(Object.getPrototypeOf(back.files), Object.prototype);
+    assert.deepEqual(Object.keys(back.files).sort(), ['__proto__', 'index.html']);
+
+    for (const bad of ['', '/', './', 'C:/outside.txt', 'c:\\outside.txt']) {
+      await writeFile(tree, JSON.stringify({ [bad]: 'x' }));
+      await assert.rejects(loadProject(tree), /empty file path|escapes project root/, JSON.stringify(bad));
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

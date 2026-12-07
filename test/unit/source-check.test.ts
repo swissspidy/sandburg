@@ -552,3 +552,40 @@ test("a check's whole answer is read, however large: 1,500 findings, far more th
   assert.equal(found.length, 1_500);
   assert.ok(JSON.stringify(found).length > 128 * 1024, "more than twice a pipe's 64 KB");
 });
+
+test('checkSources passes .yarnrc.yml and bunfig.toml to its worker, strips root HTML queries, merges array extends, and preserves JSONC string commas', async () => {
+  const yarnLock = '__metadata:\n  version: 10\n  cacheKey: 10c0\n\n"scheduler@npm:^0.27.0":\n  version: 0.27.0\n  resolution: "scheduler@npm:^0.27.0"\n';
+  const base = {
+    'package.json': pkg({ react: '^19.3.0', 'react-dom': '^19.3.0' }),
+    'index.html': '<script type="module" src="/src/main.tsx?t=123"></script>',
+    'src/main.tsx': "import { unstable_now } from 'scheduler';\nimport React from 'react';\nexport default [unstable_now, React];\n",
+  };
+  assert.deepEqual(await checkSources({ ...base, 'yarn.lock': yarnLock, '.yarnrc.yml': 'nodeLinker: node-modules\n' }), []);
+  const bunLock = '{\n  "lockfileVersion": 2,\n  "configVersion": 1,\n  "packages": {\n    "scheduler": ["scheduler@0.27.0", "", {}, "sha512-a=="],\n  },\n}\n';
+  const bunFound = await checkSources({ ...base, 'bun.lock': bunLock, 'bunfig.toml': '[install]\nlinker = "isolated"\n' });
+  assert.deepEqual(bunFound.map((f) => `${f.rule}:${f.message}`), ['undeclared-import:scheduler']);
+
+  // Array extends merges earlier configs rather than overwriting them, root HTML scripts strip ?query,
+  // and JSONC strings keep ",]" / ",}".
+  const extended = await check({
+    'package.json': JSON.stringify({ name: 'x', description: 'a,]b,}', dependencies: { vite: '^6' } }),
+    'index.html': '<script type="module" src="/src/boot.ts?v=1"></script>',
+    'tsconfig.a.json': '{ "compilerOptions": { "paths": { "@lib/*": ["./src/lib/*"] } } }',
+    'tsconfig.b.json': '{ "compilerOptions": { "target": "ES2022" } }',
+    'tsconfig.json': '{ "extends": ["./tsconfig.a.json", "./tsconfig.b.json"], }',
+    'src/lib/util.ts': 'export const ok = 1;\n',
+    'src/boot.ts': "import { ok } from '@lib/util';\nimport missing from 'undeclared-pkg';\nconsole.log(ok, missing);\n",
+  });
+  assert.deepEqual(extended, ['imports undeclared package "undeclared-pkg" (src/boot.ts:2)']);
+  // Without array extends merging, `@lib/util` would not resolve `src/lib/util.ts` and `undeclared-in-lib` would be missed.
+  const viaAlias = await check({
+    'package.json': JSON.stringify({ name: 'x', description: 'a,]b,}', dependencies: { vite: '^6' } }),
+    'index.html': '<script type="module" src="/src/boot.ts?v=1"></script>',
+    'tsconfig.a.json': '{ "compilerOptions": { "paths": { "@lib/*": ["./src/lib/*"] } } }',
+    'tsconfig.b.json': '{ "compilerOptions": { "target": "ES2022" } }',
+    'tsconfig.json': '{ "extends": ["./tsconfig.a.json", "./tsconfig.b.json"], }',
+    'src/lib/util.ts': "import ghost from 'ghost-pkg';\nexport const ok = ghost;\n",
+    'src/boot.ts': "import { ok } from '@lib/util';\nconsole.log(ok);\n",
+  });
+  assert.deepEqual(viaAlias, ['imports undeclared package "ghost-pkg" (src/lib/util.ts:1)']);
+});

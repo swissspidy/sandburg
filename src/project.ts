@@ -119,6 +119,11 @@ export function projectFromFiles(files: FileTree, meta: { name: string; path: st
   };
 }
 
+/** Sets a FileTree entry as an own property so a `__proto__` path never mutates the object's prototype. */
+function setFile(files: FileTree, path: string, content: FileTree[string]): void {
+  Object.defineProperty(files, path, { value: content, enumerable: true, writable: true, configurable: true });
+}
+
 /** A zip's entries as a file tree, with the same exclusions as a directory (node_modules, .git, check files, …). */
 function filesFromZip(buf: Buffer): FileTree {
   const files: FileTree = {};
@@ -132,7 +137,7 @@ function filesFromZip(buf: Buffer): FileTree {
     const file = parts.at(-1)!;
     if (IGNORED_FILES.test(file)) continue;
     if (data.length > MAX_FILE_BYTES) throw new Error(`file too large: ${clean}`);
-    files[clean] = isText(data) ? data.toString('utf8') : { base64: data.toString('base64') };
+    setFile(files, clean, isText(data) ? data.toString('utf8') : { base64: data.toString('base64') });
   }
   return files;
 }
@@ -142,9 +147,9 @@ function parseFileTree(value: unknown): FileTree {
   if (!tree || typeof tree !== 'object') throw new Error('JSON project must be an object of path → contents');
   const files: FileTree = {};
   for (const [path, content] of Object.entries(tree)) {
-    if (typeof content === 'string') files[normalize(path)] = content;
+    if (typeof content === 'string') setFile(files, normalize(path), content);
     else if (content && typeof (content as { base64?: unknown }).base64 === 'string') {
-      files[normalize(path)] = { base64: (content as { base64: string }).base64 };
+      setFile(files, normalize(path), { base64: (content as { base64: string }).base64 });
     } else throw new Error(`JSON project: invalid contents for ${path}`);
   }
   return files;
@@ -160,7 +165,7 @@ async function readDirectory(root: string): Promise<FileTree> {
       } else if (entry.isFile() && !IGNORED_FILES.test(entry.name) && !JUNK_FILES.has(entry.name)) {
         const buf = await readFile(full);
         if (buf.length > MAX_FILE_BYTES) throw new Error(`file too large: ${relative(root, full)}`);
-        files[relative(root, full).split(sep).join('/')] = isText(buf) ? buf.toString('utf8') : { base64: buf.toString('base64') };
+        setFile(files, relative(root, full).split(sep).join('/'), isText(buf) ? buf.toString('utf8') : { base64: buf.toString('base64') });
       }
     }
   }
@@ -170,7 +175,8 @@ async function readDirectory(root: string): Promise<FileTree> {
 
 function normalize(path: string): string {
   const clean = path.replace(/\\/g, '/').replace(/^\.?\/+/, '');
-  if (clean.split('/').includes('..')) throw new Error(`path escapes project root: ${path}`);
+  if (!clean) throw new Error(`empty file path: ${JSON.stringify(path)}`);
+  if (/^[a-z]:/i.test(clean) || clean.split('/').includes('..')) throw new Error(`path escapes project root: ${path}`);
   // A JSON tree's or zip's names: NUL or a line break reads as a separator to whatever lists paths,
   // and a lone surrogate has no UTF-8 (it is written as U+FFFD, the same file as another's).
   if (/[\0\n\r]/.test(clean)) throw new Error(`path has a NUL or a line break: ${JSON.stringify(path)}`);

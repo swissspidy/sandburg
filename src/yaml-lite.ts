@@ -57,8 +57,8 @@ function block(lines: Line[], at: { i: number }, indent: number, depth: number):
     }
     if (entry.value) put(map, entry.key, scalarOrFlow(entry.value));
     else if (at.i < lines.length && lines[at.i].indent > indent && depth < MAX_DEPTH) put(map, entry.key, block(lines, at, lines[at.i].indent, depth + 1));
-    // A sequence may sit at its key's indentation ("packages:\n- a").
-    else if (at.i < lines.length && lines[at.i].indent === indent && lines[at.i].text.startsWith('- ') && depth < MAX_DEPTH) put(map, entry.key, block(lines, at, indent, depth + 1));
+    // A sequence may sit at its key's indentation ("packages:\n- a" or "items:\n-\n  a: 1").
+    else if (at.i < lines.length && lines[at.i].indent === indent && (lines[at.i].text.startsWith('- ') || lines[at.i].text === '-') && depth < MAX_DEPTH) put(map, entry.key, block(lines, at, indent, depth + 1));
     else put(map, entry.key, '');
     skipDeeper(lines, at, indent);
   }
@@ -148,7 +148,7 @@ function flowScalar(text: string, at: { i: number }, stop: string): string {
     }
   }
   const start = at.i;
-  while (at.i < text.length && !',]}'.includes(text[at.i]) && !(stop && text[at.i] === stop && /[\s,\]}]|$/.test(text[at.i + 1] ?? ''))) at.i++;
+  while (at.i < text.length && !',]}'.includes(text[at.i]) && !(stop && text[at.i] === stop && (at.i + 1 >= text.length || /[\s,\]}]/.test(text[at.i + 1])))) at.i++;
   return text.slice(start, at.i).trim();
 }
 
@@ -183,8 +183,10 @@ function stripComment(line: string): string {
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (quote) {
-      if (c === quote) quote = null;
-      else if (c === '\\' && quote === '"') i++;
+      if (c === quote) {
+        if (quote === "'" && line[i + 1] === "'") i++;
+        else quote = null;
+      } else if (c === '\\' && quote === '"') i++;
     } else if (c === '"' || c === "'") {
       // A quote opens a quoted scalar only at its start (after `: `, `- `, `[`, `{`, `,` or the line's start).
       if (i === 0 || /[\s:[{,-]/.test(line[i - 1])) quote = c;
