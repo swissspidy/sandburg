@@ -372,7 +372,25 @@ test('node-runtime core: Request/Response Content-Type, AsyncLocalStorage bind/d
           p5.port1.postMessage('after-abort');
           await new Promise((r) => setTimeout(r, 20));
           assert.deepEqual(got5, ['after-abort']);
-          port1.close(); port2.close(); extra.port2.close(); p3.port1.close(); p3.port2.close(); p4.port1.close(); p4.port2.close(); p5.port1.close(); p5.port2.close();
+          // Callable options with capture: true register and remove cleanly; closing a port releases its signal abort listener.
+          const p6 = new MessageChannel();
+          let fnOptHits = 0;
+          const fnOptListener = () => { fnOptHits++; };
+          const callableOpts = Object.assign(() => {}, { capture: true });
+          p6.port2.addEventListener('message', fnOptListener, callableOpts);
+          p6.port2.removeEventListener('message', fnOptListener, callableOpts);
+          p6.port2.start();
+          p6.port1.postMessage('removed');
+          await new Promise((r) => setTimeout(r, 20));
+          assert.equal(fnOptHits, 0);
+          const ac6 = new AbortController();
+          let abortRemoved = 0;
+          const origRemove = ac6.signal.removeEventListener.bind(ac6.signal);
+          ac6.signal.removeEventListener = (...a) => { if (a[0] === 'abort') abortRemoved++; return origRemove(...a); };
+          p6.port2.addEventListener('message', () => {}, { signal: ac6.signal });
+          p6.port2.close();
+          assert.equal(abortRemoved, 1);
+          port1.close(); port2.close(); extra.port2.close(); p3.port1.close(); p3.port2.close(); p4.port1.close(); p4.port2.close(); p5.port1.close(); p5.port2.close(); p6.port1.close();
 
           // 5. util, url, crypto, zlib, events, stream
           await util.aborted(AbortSignal.abort());

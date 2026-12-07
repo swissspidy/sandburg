@@ -254,20 +254,20 @@ export function installNodeMessagePorts(): void {
     cleanup: () => void;
   }
   const registrations = new WeakMap<MessagePort, WeakMap<object, { bubble?: ListenerEntry; capture?: ListenerEntry }>>();
+  const portCleanups = new WeakMap<MessagePort, Set<() => void>>();
   const captureFlag = (options: unknown) => (typeof options === 'boolean' ? options : Boolean((options as AddEventListenerOptions | null | undefined)?.capture));
   type Listen = (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) => void;
   const addEventListener = MessagePort.prototype.addEventListener as Listen;
   const removeEventListener = MessagePort.prototype.removeEventListener as Listen;
-  P.addEventListener = function (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) {
-    if (type !== 'message' || !listener) return addEventListener.call(this, type, listener, options);
+  const registerMessage = (port: MessagePort, type: string, listener: EventListenerOrEventListenerObject, options?: unknown) => {
     const optsObj = (typeof options === 'object' || typeof options === 'function') && options !== null ? (options as AddEventListenerOptions) : null;
     const capture = typeof options === 'boolean' ? options : Boolean(optsObj?.capture);
     const isOnce = Boolean(optsObj?.once);
     const passive = optsObj?.passive;
     const signal = optsObj?.signal;
     if (signal?.aborted) return;
-    let byListener = registrations.get(this);
-    if (!byListener) registrations.set(this, (byListener = new WeakMap()));
+    let byListener = registrations.get(port);
+    if (!byListener) registrations.set(port, (byListener = new WeakMap()));
     let slots = byListener.get(listener);
     if (!slots) byListener.set(listener, (slots = {}));
     const slot = capture ? 'capture' : 'bubble';
@@ -278,12 +278,17 @@ export function installNodeMessagePorts(): void {
       ? { capture, once: false, ...(passive !== undefined ? { passive } : {}), ...(signal !== undefined ? { signal } : {}) }
       : options;
     let onAbort: (() => void) | undefined;
+    const cleanupOnClose = () => {
+      entry.cleanup();
+      removeEventListener.call(port, type, entry.wrapper, capture);
+    };
     const entry: ListenerEntry = {
       once: isOnce,
       registered: true,
       signal,
       cleanup: () => {
         entry.registered = false;
+        portCleanups.get(port)?.delete(cleanupOnClose);
         if (onAbort) {
           signal?.removeEventListener('abort', onAbort);
           onAbort = undefined;
@@ -300,14 +305,21 @@ export function installNodeMessagePorts(): void {
         else listener.handleEvent(event);
       },
     };
-    addEventListener.call(this, type, entry.wrapper, nativeOpts);
+    addEventListener.call(port, type, entry.wrapper, nativeOpts);
     slots[slot] = entry;
-    if (signal) {
+    if (signal && !closedPorts.has(port)) {
+      let cleanups = portCleanups.get(port);
+      if (!cleanups) portCleanups.set(port, (cleanups = new Set()));
+      cleanups.add(cleanupOnClose);
       onAbort = () => {
         entry.cleanup();
       };
       signal.addEventListener('abort', onAbort, { once: true });
     }
+  };
+  P.addEventListener = function (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) {
+    if (type !== 'message' || !listener) return addEventListener.call(this, type, listener, options);
+    return registerMessage(this, type, listener, options);
   };
   P.removeEventListener = function (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) {
     if (type === 'message' && listener) {
@@ -410,6 +422,11 @@ export function installNodeMessagePorts(): void {
   const closed = (port: MessagePort) => {
     closedPorts.add(port);
     refdPorts.delete(port);
+    const cleanups = portCleanups.get(port);
+    if (cleanups) {
+      portCleanups.delete(port);
+      for (const fn of [...cleanups]) fn();
+    }
     close.call(port);
     queueMicrotask(() => emitters.get(port)?.emit('close'));
   };
