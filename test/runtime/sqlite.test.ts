@@ -341,6 +341,7 @@ test('SQLite RETURNING writes persist, readOnly rejects writes, REAL stays numbe
           assert.throws(() => ro.exec('PRAGMA query_only /*comment*/ = OFF; INSERT INTO t (name, score) VALUES (\\'b\\', 2.0)'), { code: 'SQLITE_READONLY' });
           assert.throws(() => ro.exec('PRAGMA main.[query_only](0); INSERT INTO t (name, score) VALUES (\\'b\\', 2.0)'), { code: 'SQLITE_READONLY' });
           assert.throws(() => ro.prepare('PRAGMA "query_only" = OFF'), { code: 'SQLITE_READONLY' });
+          assert.throws(() => ro.prepare('; PRAGMA "query_only" = OFF'), { code: 'SQLITE_READONLY' });
           assert.equal(rw.pragma('query_only', { simple: true }), 1);
           assert.equal(ro.prepare('SELECT count(*) FROM t').pluck().get(), 1);
           rw.exec('PRAGMA query_only = OFF');

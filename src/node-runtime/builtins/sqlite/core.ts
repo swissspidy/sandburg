@@ -124,6 +124,10 @@ function isQueryOnlyMutation(sql: string): boolean {
       i++;
       continue;
     }
+    if (ch === ';' && tokens.length === 0) {
+      i++;
+      continue;
+    }
     if (ch === '-' && sql[i + 1] === '-') {
       const nl = sql.indexOf('\n', i + 2);
       if (nl < 0) break;

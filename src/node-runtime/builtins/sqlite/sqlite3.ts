@@ -341,7 +341,11 @@ export function createSqlite3(files: FileAccess) {
 
     close(cb?: Callback) {
       this._queue(() => {
-        this._handle?.close();
+        try {
+          this._handle?.close();
+        } catch (e) {
+          return this._fail(e instanceof Error ? e : new Error(String(e)), cb, this);
+        }
         this.open = false;
         cb?.call(this, null);
         this.emit('close');
