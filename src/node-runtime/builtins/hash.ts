@@ -367,8 +367,8 @@ const encode = (bytes: Uint8Array, enc: unknown): Buffer | string => {
 export class Hash extends Transform {
   private h: HashState | null;
   private readonly alg: string;
-  constructor(alg: string, from?: HashState) {
-    super();
+  constructor(alg: string, from?: HashState, options?: object) {
+    super(options);
     this.alg = alg;
     this.h = from ? from.copy(alg) : new HashState(alg);
   }
@@ -383,9 +383,9 @@ export class Hash extends Transform {
     this.h = null;
     return encode(out, outputEncoding);
   }
-  copy(): Hash {
+  copy(options?: object): Hash {
     if (!this.h) throw finalized();
-    return new Hash(this.alg, this.h);
+    return new Hash(this.alg, this.h, options);
   }
   _transform(chunk: unknown, enc: BufferEncoding, cb: (e?: Error | null) => void) {
     try {
@@ -406,8 +406,8 @@ export class Hmac extends Transform {
   private inner: HashState | null;
   private readonly outerKey: Uint8Array;
   private readonly alg: string;
-  constructor(alg: string, key: unknown) {
-    super();
+  constructor(alg: string, key: unknown, options?: object) {
+    super(options);
     this.alg = alg;
     const block = ALGORITHMS[alg].block;
     let k = keyBytes(key);

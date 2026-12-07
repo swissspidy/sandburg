@@ -270,3 +270,218 @@ test('buffer.isUtf8 and transcode, an odd hex digit, path.matchesGlob, fileURLTo
     keyGen: ['undefined', 'undefined'],
   });
 });
+
+test('node-runtime core: Request/Response Content-Type, AsyncLocalStorage bind/disable, Buffer SAB/NaN, MessagePort, stream/util/url/crypto/zlib/events, loader, and child_process -p', async () => {
+  const out = await h.run(
+    {
+      'node_modules/tied/package.json': JSON.stringify({
+        name: 'tied',
+        exports: { './*': './a.js', './*.js': './b.js' },
+      }),
+      'node_modules/tied/a.js': 'module.exports = "a";\n',
+      'node_modules/tied/b.js': 'module.exports = "b";\n',
+      'node_modules/slash/package.json': JSON.stringify({
+        name: 'slash',
+        exports: { '.': './root.js', './': './dir.js' },
+      }),
+      'node_modules/slash/root.js': 'module.exports = "root";\n',
+      'node_modules/slash/dir.js': 'module.exports = "dir";\n',
+      'hash#1%.mjs': 'export const u = import.meta.url;\n',
+      'main.js': `
+        const assert = require('assert');
+        const fs = require('fs');
+        const util = require('util');
+        const url = require('url');
+        const crypto = require('crypto');
+        const zlib = require('zlib');
+        const stream = require('stream');
+        const EventEmitter = require('events');
+        const { AsyncLocalStorage } = require('async_hooks');
+        const { MessageChannel, receiveMessageOnPort } = require('worker_threads');
+        const { execFileSync, spawn } = require('child_process');
+
+        (async () => {
+          // 1. Request/Response preserve auto-generated Content-Type
+          const fd = new FormData();
+          fd.append('a', '1');
+          const req = new Request('http://example.com', { method: 'POST', body: fd });
+          assert.ok(/^multipart\\/form-data; boundary=/.test(req.headers.get('content-type') || ''));
+          const res = new Response('hello');
+          assert.match(res.headers.get('content-type') || '', /^text\\/plain/);
+
+          // 2. AsyncLocalStorage.bind outside store + disable()/run()
+          const als = new AsyncLocalStorage();
+          const boundOutside = AsyncLocalStorage.bind(() => als.getStore());
+          assert.equal(als.run('outer', () => boundOutside()), undefined);
+          als.run('first', () => {
+            als.disable();
+            assert.equal(als.getStore(), undefined);
+          });
+          assert.equal(als.run('second', () => als.getStore()), 'second');
+
+          // 3. Buffer SharedArrayBuffer UTF-8 decode, NaN slice bounds, negative write offset
+          const sab = new SharedArrayBuffer(128);
+          const sabView = new Uint8Array(sab);
+          sabView.set(Buffer.from('x'.repeat(80)));
+          const sabBuf = Buffer.from(sab, 0, 80);
+          assert.equal(sabBuf.toString('utf8'), 'x'.repeat(80));
+          assert.equal(sabBuf.toString('utf8', NaN, NaN), '');
+          assert.equal(sabBuf.toString('utf8', NaN), 'x'.repeat(80));
+          assert.equal(sabBuf.toString('base64', 0, NaN), '');
+          assert.throws(() => Buffer.alloc(100).write('a'.repeat(80), -1));
+          assert.throws(() => Buffer.alloc(100).write('a'.repeat(80), 0, -1, 'utf16le'), { code: 'ERR_OUT_OF_RANGE' });
+
+          // 4. MessagePort transfer GAP + hasRef + once after receiveMessageOnPort + normal/once dedupe + inherited options & abort replacement
+          const { port1, port2 } = new MessageChannel();
+          assert.equal(port1.hasRef(), false);
+          port1.ref();
+          assert.equal(port1.hasRef(), true);
+          port1.unref();
+          assert.equal(port1.hasRef(), false);
+          const extra = new MessageChannel();
+          port1.postMessage({ ok: 1 }, [extra.port1]);
+          assert.equal(receiveMessageOnPort(port2), undefined);
+          port2.start();
+          const gotTransferred = await new Promise((r) => port2.addEventListener('message', (e) => r(e.ports.length), { once: true }));
+          assert.equal(gotTransferred, 1);
+          const p3 = new MessageChannel();
+          p3.port1.postMessage('sync-read');
+          p3.port1.postMessage('event-read');
+          assert.deepEqual(receiveMessageOnPort(p3.port2), { message: 'sync-read' });
+          p3.port2.start();
+          const onceVal = await new Promise((r) => p3.port2.addEventListener('message', (e) => r(e.data), { once: true }));
+          assert.equal(onceVal, 'event-read');
+          const p4 = new MessageChannel();
+          let dedupeHits = 0;
+          const dupFn = () => { dedupeHits++; };
+          p4.port2.addEventListener('message', dupFn);
+          p4.port2.addEventListener('message', dupFn, { once: true });
+          p4.port2.start();
+          p4.port1.postMessage('ping');
+          await new Promise((r) => setTimeout(r, 20));
+          assert.equal(dedupeHits, 1);
+          // Replacing listener from an earlier abort handler on an inherited options object.
+          const p5 = new MessageChannel();
+          const ac5 = new AbortController();
+          const got5 = [];
+          const fn5 = (e) => got5.push(e.data);
+          ac5.signal.addEventListener('abort', () => { p5.port2.addEventListener('message', fn5); });
+          p5.port2.addEventListener('message', fn5, Object.create({ signal: ac5.signal }));
+          ac5.abort();
+          p5.port2.start();
+          p5.port1.postMessage('after-abort');
+          await new Promise((r) => setTimeout(r, 20));
+          assert.deepEqual(got5, ['after-abort']);
+          // Callable options with capture: true register and remove cleanly; closing a port releases its signal abort listener.
+          const p6 = new MessageChannel();
+          let fnOptHits = 0;
+          const fnOptListener = () => { fnOptHits++; };
+          const callableOpts = Object.assign(() => {}, { capture: true });
+          p6.port2.addEventListener('message', fnOptListener, callableOpts);
+          p6.port2.removeEventListener('message', fnOptListener, callableOpts);
+          p6.port2.start();
+          p6.port1.postMessage('removed');
+          await new Promise((r) => setTimeout(r, 20));
+          assert.equal(fnOptHits, 0);
+          const ac6 = new AbortController();
+          let abortRemoved = 0;
+          const origRemove = ac6.signal.removeEventListener.bind(ac6.signal);
+          ac6.signal.removeEventListener = (...a) => {
+            if (a[0] === 'abort') abortRemoved++;
+            origRemove(...a);
+            throw new Error('cleanup throw');
+          };
+          const dispatchHits = [];
+          p6.port2.addEventListener('message', () => {
+            dispatchHits.push('first');
+            p6.port2.close();
+          });
+          p6.port2.addEventListener('message', (e) => { dispatchHits.push('second:' + e.data); }, { signal: ac6.signal });
+          let closeFired = false;
+          p6.port2.once('close', () => { closeFired = true; });
+          p6.port1.postMessage('during-close');
+          await new Promise((r) => setTimeout(r, 30));
+          assert.deepEqual(dispatchHits, ['first', 'second:during-close']);
+          assert.equal(abortRemoved, 1);
+          assert.equal(closeFired, true);
+          port1.close(); port2.close(); extra.port2.close(); p3.port1.close(); p3.port2.close(); p4.port1.close(); p4.port2.close(); p5.port1.close(); p5.port2.close(); p6.port1.close();
+
+          // 5. util, url, crypto, zlib, events, stream
+          await util.aborted(AbortSignal.abort());
+          assert.equal(util.types.isAnyArrayBuffer(new SharedArrayBuffer(4)), true);
+          assert.equal(url.domainToUnicode('xn--mnchen-3ya.de'), 'münchen.de');
+          assert.equal(url.domainToASCII('bad host!'), '');
+          assert.equal(url.domainToASCII('[::1]'), '[::1]');
+          assert.equal(url.domainToASCII('%65xample.com'), 'example.com');
+          assert.equal(url.domainToASCII('example.com:80'), '');
+          assert.equal(new crypto.Hash('sha256').update('hi').digest('hex'), crypto.createHash('sha256').update('hi').digest('hex'));
+          assert.equal(new crypto.Hmac('sha256', 'k').update('hi').digest('hex'), crypto.createHmac('sha256', 'k').update('hi').digest('hex'));
+          assert.equal(zlib.crc32(new Uint16Array([0x6261])), zlib.crc32('ab'));
+
+          const ee = new EventEmitter({ captureRejections: true });
+          let errCount = 0;
+          ee.on('error', () => { errCount++; });
+          ee.emit('error', new Error('boom'));
+          assert.equal(errCount, 1);
+          // Explicit 'error' emit still routes async rejection to captureRejectionSymbol.
+          const eeCap = new EventEmitter({ captureRejections: true });
+          const captured = new Promise((r) => { eeCap[EventEmitter.captureRejectionSymbol] = (e) => r(e.message); });
+          eeCap.on('error', async () => { throw new Error('async-err'); });
+          eeCap.emit('error', new Error('trigger'));
+          assert.equal(await captured, 'async-err');
+
+          // Writable.toWeb abort on idle writable (including deferred _destroy error) does not emit an unhandled 'error'.
+          const idleWritable = new stream.Writable({ write(_c, _e, cb) { cb(); } });
+          await stream.Writable.toWeb(idleWritable).abort(new Error('cancel-idle'));
+          assert.equal(idleWritable.destroyed, true);
+          const deferredWritable = new stream.Writable({
+            write(_c, _e, cb) { cb(); },
+            destroy(err, cb) { setTimeout(() => cb(err), 10); },
+          });
+          await stream.Writable.toWeb(deferredWritable).abort(new Error('cancel-deferred'));
+          assert.equal(deferredWritable.destroyed, true);
+
+          // stream.Readable.fromWeb objectMode & zero-length chunk
+          const objWeb = new ReadableStream({
+            start(c) { c.enqueue({ a: 1 }); c.close(); },
+          });
+          const objNode = stream.Readable.fromWeb(objWeb, { objectMode: true });
+          const objs = [];
+          for await (const x of objNode) objs.push(x);
+          assert.deepEqual(objs, [{ a: 1 }]);
+
+          // stream.duplexPair destroy settles pending write
+          const [d1, d2] = stream.duplexPair();
+          const wrote = new Promise((r) => d1.write('hello', () => r('done')));
+          d2.destroy();
+          assert.equal(await wrote, 'done');
+
+          // 6. loader exports tie-breaking, trailing slash, percent-encoded import.meta.url, pkgCache invalidation
+          assert.equal(require('tied/foo.js'), 'b');
+          assert.equal(require('slash/'), 'dir');
+          const hashMod = await import('./hash#1%.mjs');
+          assert.equal(url.fileURLToPath(hashMod.u), '/app/hash#1%.mjs');
+          fs.mkdirSync('/app/dynpkg', { recursive: true });
+          fs.writeFileSync('/app/dynpkg/package.json', JSON.stringify({ main: 'v1.js' }));
+          fs.writeFileSync('/app/dynpkg/v1.js', 'module.exports = 1;\\n');
+          fs.writeFileSync('/app/dynpkg/v2.js', 'module.exports = 2;\\n');
+          assert.equal(require('/app/dynpkg'), 1);
+          fs.writeFileSync('/app/dynpkg/package.json', JSON.stringify({ main: 'v2.js' }));
+          assert.equal(require('/app/dynpkg'), 2);
+
+          // 7. child_process: node -p multi-statement & already-aborted signal
+          assert.equal(execFileSync(process.execPath, ['-p', 'const x = 1; x + 2'], { encoding: 'utf8' }).trim(), '3');
+          const abortedChild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { signal: AbortSignal.abort() });
+          const sig = await new Promise((r) => abortedChild.once('exit', (_c, s) => r(s)));
+          assert.equal(sig, 'SIGTERM');
+
+          console.log('ALL_OK');
+        })().catch((e) => { console.error(e); process.exit(1); });
+      `,
+    },
+    '/app/main.js',
+  );
+  assert.equal(out.fatal, null, out.fatal ?? out.stderr);
+  assert.equal(out.stderr, '');
+  assert.equal(out.stdout.trim(), 'ALL_OK');
+});

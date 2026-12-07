@@ -26,6 +26,8 @@ export const WASM_CRASH_CHANNEL = 'sandburg-wasm-thread-crash';
 // --- the shared VFS ----------------------------------------------------------------------
 
 const HEADER = 16;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 const READ_OPS = new Set<VfsOp>(['exists', 'stat', 'read', 'readdir']);
 /** How long a thread waits for its parent before reading from its snapshot instead. */
 const PARENT_PATIENCE_MS = 200;
@@ -40,6 +42,8 @@ export class RemoteVfs extends Vfs {
   private post: (msg: VfsCall) => void;
   /** PARENT_BLOCKED_MS, unless given (tests). */
   private blockedMs: number;
+  private rpcSab: SharedArrayBuffer | null = null;
+  private rpcHeader: Int32Array | null = null;
 
   constructor(post: (msg: VfsCall) => void, blockedMs = PARENT_BLOCKED_MS) {
     super(() => {
@@ -72,36 +76,60 @@ export class RemoteVfs extends Vfs {
     }
     let capacity = 1 << 16;
     for (;;) {
-      const sab = new SharedArrayBuffer(HEADER + capacity);
-      const header = new Int32Array(sab, 0, 4);
+      let sab: SharedArrayBuffer;
+      let header: Int32Array;
+      if (this.rpcSab && this.rpcHeader && this.rpcSab.byteLength >= HEADER + capacity) {
+        sab = this.rpcSab;
+        header = this.rpcHeader;
+        Atomics.store(header, 0, 0);
+      } else {
+        sab = new SharedArrayBuffer(HEADER + capacity);
+        header = new Int32Array(sab, 0, 4);
+        this.rpcSab = sab;
+        this.rpcHeader = header;
+      }
       this.post({ type: 'vfs-rpc', sab, op, args });
-      if (Atomics.wait(header, 0, 0, PARENT_PATIENCE_MS) === 'timed-out') {
+      const patienceDeadline = performance.now() + PARENT_PATIENCE_MS;
+      while (Atomics.load(header, 0) === 0) {
+        const left = patienceDeadline - performance.now();
+        if (left <= 0 || Atomics.wait(header, 0, 0, left) === 'timed-out') break;
+      }
+      if (Atomics.load(header, 0) === 0) {
         if (!this.stalled || Atomics.load(this.stalled, 0) !== 0) this.stalledSince = performance.now() - PARENT_PATIENCE_MS;
         this.stalled = header;
         let answer = READ_OPS.has(op) ? this.fallback(op, args, false) : undefined;
         if (!answer && READ_OPS.has(op)) {
-          const left = this.blockedMs - (performance.now() - this.stalledSince);
-          if (left <= 0 || Atomics.wait(header, 0, 0, left) === 'timed-out') answer = this.fallback(op, args, true);
+          while (Atomics.load(header, 0) === 0) {
+            const left = this.blockedMs - (performance.now() - this.stalledSince);
+            if (left <= 0 || Atomics.wait(header, 0, 0, left) === 'timed-out') break;
+          }
+          if (Atomics.load(header, 0) === 0) answer = this.fallback(op, args, true);
         }
         if (answer) {
+          // Detach the stalled buffer so a late reply from the parent cannot overwrite the next call.
+          if (this.rpcSab === sab) {
+            this.rpcSab = null;
+            this.rpcHeader = null;
+          }
           if (answer.value instanceof Error) throw answer.value;
           return answer.value;
         }
-        Atomics.wait(header, 0, 0);
+        while (Atomics.load(header, 0) === 0) Atomics.wait(header, 0, 0);
       }
-      const status = header[0]; // 1 ok, 2 error, 3 needs a bigger buffer
-      const length = header[1];
+      if (this.stalled === header) this.stalled = null;
+      const status = Atomics.load(header, 0); // 1 ok, 2 error, 3 needs a bigger buffer
+      const length = Atomics.load(header, 1);
       if (status === 3) {
         capacity = length;
         continue;
       }
       const bytes = new Uint8Array(sab, HEADER, length).slice();
       if (status === 2) {
-        const e = JSON.parse(new TextDecoder().decode(bytes)) as { code?: string; syscall?: string; path?: string; message: string };
+        const e = JSON.parse(decoder.decode(bytes)) as { code?: string; syscall?: string; path?: string; message: string };
         throw e.code ? new FsError(e.code, e.syscall ?? op, e.path ?? '') : new Error(e.message);
       }
-      if (header[2] === 1) return bytes;
-      return length ? JSON.parse(new TextDecoder().decode(bytes)) : undefined;
+      if (Atomics.load(header, 2) === 1) return bytes;
+      return length ? JSON.parse(decoder.decode(bytes)) : undefined;
     }
   }
 
@@ -436,10 +464,10 @@ export function vfsAnswer(vfs: Vfs, op: VfsOp, args: unknown[]): VfsAnswer {
   try {
     const result = (vfs[op] as (...a: unknown[]) => unknown).apply(vfs, args);
     if (result instanceof Uint8Array) return { status: 1, kind: 1, bytes: result };
-    return { status: 1, kind: 0, bytes: result === undefined ? new Uint8Array(0) : new TextEncoder().encode(JSON.stringify(result)) };
+    return { status: 1, kind: 0, bytes: result === undefined ? new Uint8Array(0) : encoder.encode(JSON.stringify(result)) };
   } catch (e) {
     const err = e as FsError;
-    return { status: 2, kind: 0, bytes: new TextEncoder().encode(JSON.stringify({ code: err.code, syscall: err.syscall, path: err.path, message: err.message })) };
+    return { status: 2, kind: 0, bytes: encoder.encode(JSON.stringify({ code: err.code, syscall: err.syscall, path: err.path, message: err.message })) };
   }
 }
 
@@ -447,13 +475,13 @@ export function vfsAnswer(vfs: Vfs, op: VfsOp, args: unknown[]): VfsAnswer {
 export function writeVfsAnswer(sab: SharedArrayBuffer, { status, kind, bytes }: VfsAnswer): void {
   const header = new Int32Array(sab, 0, 4);
   if (bytes.length > sab.byteLength - HEADER) {
-    header[0] = 3;
-    header[1] = bytes.length;
+    Atomics.store(header, 1, bytes.length);
+    Atomics.store(header, 0, 3);
   } else {
     new Uint8Array(sab, HEADER, bytes.length).set(bytes);
-    header[1] = bytes.length;
-    header[2] = kind;
-    header[0] = status;
+    Atomics.store(header, 1, bytes.length);
+    Atomics.store(header, 2, kind);
+    Atomics.store(header, 0, status);
   }
   Atomics.notify(header, 0);
 }

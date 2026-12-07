@@ -406,7 +406,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
     else if (args[0] === 'start' || args[0] === 'test' || args[0] === 'dev') name = args[0];
     else if (runner !== 'npm' && args[0] && !/^(install|i|add|exec|dlx|x)$/.test(args[0])) name = args[0];
     if (!name) return null;
-    const idx = args.indexOf(name);
+    const idx = args[0] === 'run' || args[0] === 'run-script' ? 1 : 0;
     // npm takes the first `--` after the name only: a later one is the script's.
     const extra = args.slice(idx + 1);
     if (extra.includes('--')) extra.splice(extra.indexOf('--'), 1);
@@ -493,7 +493,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
    * `unset`, those taken out of it that came in it (unset HOME). done's `exit`: the script ends there
    * (exit, a special builtin's error), as in sh.
    */
-  const command = (input: string[], dir: string, env: Record<string, string>, scope: Record<string, string>, exported: Set<string>, unset: Set<string>, done: (code: number, cwd?: string, exit?: boolean) => void) => {
+  const command = (input: string[], dir: string, env: Record<string, string>, scope: Record<string, string>, exported: Set<string>, unset: Set<string>, lastStatus: number, done: (code: number, cwd?: string, exit?: boolean) => void) => {
     const words = [...input];
     const assigned: Record<string, string> = {};
     while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
@@ -579,8 +579,15 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         return later(0);
       case 'false':
         return later(1);
-      case 'exit':
-        return later(Number(args[0] ?? 0), undefined, true);
+      case 'exit': {
+        if (args[0] === undefined) return later(lastStatus, undefined, true);
+        if (!/^[+-]?\d+$/.test(args[0])) {
+          host.write(2, `sh: exit: ${args[0]}: numeric argument required\n`);
+          return later(2, undefined, true);
+        }
+        const raw = args[0].startsWith('+') ? args[0].slice(1) : args[0];
+        return later(Number(((BigInt(raw) % 256n) + 256n) % 256n), undefined, true);
+      }
       case 'sleep': {
         const seconds = sleepSeconds(args);
         if (typeof seconds === 'string') {
@@ -591,22 +598,23 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
           host.sync.sleep(seconds * 1000);
           return done(0);
         }
-        // Past setTimeout's range (sleep inf): never.
-        if (seconds * 1000 > 2 ** 31 - 1) return;
         // Stopped with the script (kill): its timer would keep the process busy, and the script "starting", until it ran out.
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const sleeping = {
           kill: () => {
             // The global one, as the setTimeout below is: the program's timers, in the runtime.
-            globalThis.clearTimeout(timer);
+            if (timer !== undefined) globalThis.clearTimeout(timer);
             running.delete(sleeping);
             done(143);
           },
         };
-        const timer = setTimeout(() => {
+        running.add(sleeping);
+        // Past setTimeout's range (sleep inf): waits until killed.
+        if (seconds * 1000 > 2 ** 31 - 1) return;
+        timer = setTimeout(() => {
           running.delete(sleeping);
           done(0);
         }, seconds * 1000);
-        running.add(sleeping);
         return;
       }
       case 'env':
@@ -617,9 +625,9 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
           host.write(1, Object.entries(vars).map(([n, v]) => `${n}=${v}\n`).join(''));
           return later(0);
         }
-        return command(args, dir, localEnv, scope, exported, unset, done);
+        return command(args, dir, localEnv, { ...scope }, new Set(exported), new Set(unset), lastStatus, done);
       case 'cross-env':
-        return command(args, dir, localEnv, scope, exported, unset, done);
+        return command(args, dir, localEnv, { ...scope }, new Set(exported), new Set(unset), lastStatus, done);
       case 'sh':
       case 'bash':
       case '/bin/sh':
@@ -628,10 +636,10 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
         break;
     }
     if (SCRIPT_RUNNERS.test(cmd)) {
-      if (cmd === 'npm' && args[0] === 'exec') return command(args.slice(1).filter((a) => a !== '--' && !/^(-y|--yes)$/.test(a)), dir, localEnv, scope, exported, unset, done);
-      if ((cmd === 'pnpm' || cmd === 'yarn') && (args[0] === 'exec' || args[0] === 'dlx')) return command(args.slice(1), dir, localEnv, scope, exported, unset, done);
+      if (cmd === 'npm' && args[0] === 'exec') return command(args.slice(1).filter((a) => a !== '--' && !/^(-y|--yes)$/.test(a)), dir, localEnv, { ...scope }, new Set(exported), new Set(unset), lastStatus, done);
+      if ((cmd === 'pnpm' || cmd === 'yarn') && (args[0] === 'exec' || args[0] === 'dlx')) return command(args.slice(1), dir, localEnv, { ...scope }, new Set(exported), new Set(unset), lastStatus, done);
       // `bun x vite` is bunx; `--bun` (run it with Bun instead of Node) has no meaning here.
-      if (cmd === 'bun' && args[0] === 'x') return command(args.slice(1).filter((a) => a !== '--bun' && a !== '--'), dir, localEnv, scope, exported, unset, done);
+      if (cmd === 'bun' && args[0] === 'x') return command(args.slice(1).filter((a) => a !== '--bun' && a !== '--'), dir, localEnv, { ...scope }, new Set(exported), new Set(unset), lastStatus, done);
       const target = packageScript(words, dir);
       if (target && 'error' in target) {
         host.write(2, `sh: ${target.error}\n`);
@@ -673,7 +681,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
     }
     if (cmd === 'npx' || cmd === 'bunx') {
       const rest = args.filter((a) => !/^(-y|--yes|--no-install|-q|--quiet|--bun)$/.test(a));
-      return command(rest, dir, localEnv, scope, exported, unset, done);
+      return command(rest, dir, localEnv, { ...scope }, new Set(exported), new Set(unset), lastStatus, done);
     }
     let argv: string[] | null = null;
     const runner = FILE_RUNNERS.test(cmd) ? fileRunner(cmd, args) : null;
@@ -794,7 +802,7 @@ export function runScript(script: string, cwd: string, env: Record<string, strin
       if (step.piped) host.write(2, `sh: pipes are not supported; running "${step.group !== undefined ? `(${step.group})` : words.join(' ')}" alone\n`);
       const childEnv = environment(own, ownExported, ownUnset);
       const run = (then: (code: number, newDir?: string, exit?: boolean) => void) =>
-        step.group !== undefined ? sequence(step.group, cwd, childEnv, (code) => then(code), undefined, { vars: own, exported: ownExported }) : command(words, cwd, childEnv, own, ownExported, ownUnset, then);
+        step.group !== undefined ? sequence(step.group, cwd, childEnv, (code) => then(code), undefined, { vars: own, exported: ownExported }) : command(words, cwd, childEnv, own, ownExported, ownUnset, last, then);
       if (step.then === '&') {
         background++;
         run(() => {

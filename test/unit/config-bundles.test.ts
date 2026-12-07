@@ -95,6 +95,19 @@ test('a bundle is not kept when a file it was made from is written while it is m
   await bundles()('/app/vite.config.ts', true, bundle);
   await bundles()('/app/vite.config.ts', true, bundle);
   assert.equal(made, 2);
+
+  // Dot-segment dependency spelling (./config/shared.ts) matches canonical VFS write path (/app/config/shared.ts).
+  const vfs2 = project();
+  let made2 = 0;
+  const bundles2 = () => createConfigBundles(vfs2, createTransformCache(vfs2, () => '/app'), () => '/app');
+  const dotBundle = async () => {
+    made2++;
+    vfs2.write('/app/config/shared.ts', enc(`export default { base: "/dot-${made2}/" };`));
+    return { code: 'export default { base: "/" };', dependencies: ['./config/shared.ts', './vite.config.ts'] };
+  };
+  await bundles2()('/app/vite.config.ts', true, dotBundle);
+  await bundles2()('/app/vite.config.ts', true, dotBundle);
+  assert.equal(made2, 2);
 });
 
 test('a file outside the project counts the settings above it, up to the root', async () => {

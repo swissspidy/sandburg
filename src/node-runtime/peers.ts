@@ -328,12 +328,12 @@ function loopbackRequest(m: Extract<ToParent, { type: 'lb-request' }>, from: glo
       });
       const dispatched = server.dispatch(m.method, m.url, m.headers, body, bridge);
       entry.abort = dispatched.abort;
-      if (body === STREAMED) bodies.set(id, dispatched);
+      if (body === STREAMED && open) bodies.set(id, dispatched);
     } else {
       const out = nestedPorts.get(m.port) !== from && loopback.route!(m.port, m.method, m.url, m.headers, body, bridge);
       if (!out) bridge.error(`connect ECONNREFUSED ${typeof m.port === 'string' ? m.port : `127.0.0.1:${m.port}`}`, 'ECONNREFUSED');
       else {
-        if (body === STREAMED) bodies.set(id, out);
+        if (body === STREAMED && open) bodies.set(id, out);
         cancels.set(id, () => {
           bodies.delete(id);
           close();

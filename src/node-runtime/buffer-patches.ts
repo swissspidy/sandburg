@@ -74,9 +74,11 @@ export function patchUtf8(): void {
     return whole;
   };
   const slice = (buf: Uint8Array, start?: unknown, end?: unknown) => {
-    const s = typeof start === 'number' && start > 0 ? Math.floor(start) : 0;
-    const e = typeof end === 'number' && end < buf.length ? Math.floor(end) : buf.length;
-    return e <= s ? '' : decoder.decode(buf.subarray(s, e));
+    const s = typeof start === 'number' && !Number.isNaN(start) ? Math.max(0, Math.min(buf.length, Math.trunc(start))) : 0;
+    const e = typeof end !== 'number' ? buf.length : Number.isNaN(end) ? 0 : Math.max(0, Math.min(buf.length, Math.trunc(end)));
+    if (e <= s) return '';
+    const view = buf.subarray(s, e);
+    return decoder.decode(typeof SharedArrayBuffer !== 'undefined' && view.buffer instanceof SharedArrayBuffer ? new Uint8Array(view) : view);
   };
   B.prototype.toString = function (this: Uint8Array, enc?: unknown, start?: unknown, end?: unknown) {
     return isUtf8(enc) && this.length > SHORT ? slice(this, start, end) : Reflect.apply(toString, this, [enc, start, end]);
@@ -86,7 +88,7 @@ export function patchUtf8(): void {
   };
   const encodeInto = (buf: Uint8Array, str: string, offset: number, length: number) => {
     const start = Math.max(0, Math.min(offset, buf.length));
-    return encoder.encodeInto(str, buf.subarray(start, Math.min(buf.length, start + length))).written;
+    return encoder.encodeInto(str, buf.subarray(start, Math.min(buf.length, start + Math.max(0, length)))).written;
   };
   // buf.write(string[, offset[, length]][, encoding])
   B.prototype.write = function (this: Uint8Array, str: unknown, a?: unknown, b?: unknown, c?: unknown) {
@@ -102,9 +104,15 @@ export function patchUtf8(): void {
         enc = c;
       }
     }
+    if (!Number.isInteger(offset) || offset < 0 || offset > this.length) {
+      throw Object.assign(new RangeError(`The value of "offset" is out of range. It must be >= 0 and <= ${this.length}. Received ${offset}`), { code: 'ERR_OUT_OF_RANGE' });
+    }
+    if (!Number.isInteger(length) || length < 0) {
+      throw Object.assign(new RangeError(`The value of "length" is out of range. It must be >= 0 and <= ${this.length}. Received ${length}`), { code: 'ERR_OUT_OF_RANGE' });
+    }
     // As Node's: an odd hex digit at the end is no byte (the polyfill writes it as one).
     if (typeof str === 'string' && str.length & 1 && typeof enc === 'string' && /^hex$/i.test(enc)) return write.call(this, str.slice(0, -1), a, b, c);
-    if (typeof str === 'string' && str.length > SHORT && offset >= 0 && offset <= this.length && isUtf16(enc)) return utf16Into(this, str, offset, Math.min(length, this.length - offset));
+    if (typeof str === 'string' && str.length > SHORT && isUtf16(enc)) return utf16Into(this, str, offset, Math.min(length, this.length - offset));
     if (typeof str !== 'string' || str.length <= SHORT || !isUtf8(enc)) return write.call(this, str, a, b, c);
     return encodeInto(this, str, offset, Math.min(length, this.length - offset));
   };
@@ -204,8 +212,8 @@ export function patchBase64(): void {
   B.prototype.toString = function (this: Uint8Array, enc?: unknown, start?: unknown, end?: unknown) {
     const name = typeof enc === 'string' && this.length > 64 ? enc.toLowerCase() : '';
     if (name !== 'base64' && name !== 'base64url') return toString.call(this, enc, start, end);
-    const s = typeof start === 'number' && start > 0 ? Math.floor(start) : 0;
-    const e = typeof end === 'number' && end < this.length ? Math.floor(end) : this.length;
+    const s = typeof start === 'number' && !Number.isNaN(start) ? Math.max(0, Math.min(this.length, Math.trunc(start))) : 0;
+    const e = typeof end !== 'number' ? this.length : Number.isNaN(end) ? 0 : Math.max(0, Math.min(this.length, Math.trunc(end)));
     return e <= s ? '' : native.call(this.subarray(s, e), name === 'base64url' ? URL_SAFE : undefined);
   };
 }

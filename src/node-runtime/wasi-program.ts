@@ -106,7 +106,7 @@ export function wasiLauncher(load: (id: string) => unknown): void {
       for (let i = 0; ; ) {
         const nl = body.indexOf('\r\n', i);
         const size = nl < 0 ? 0 : parseInt(body.subarray(i, nl).toString('latin1'), 16);
-        if (!size) break;
+        if (!(size > 0)) break;
         parts.push(body.subarray(nl + 2, nl + 2 + size));
         i = nl + 2 + size + 2;
       }
@@ -222,7 +222,16 @@ export function wasiLauncher(load: (id: string) => unknown): void {
             waiting = null;
             reply({ ready: list });
           };
-          if (clocks.length) timer = timers.setTimeout(() => finish(now()), Math.max(0, Math.min(...clocks.map((c) => c.at)) - Date.now()));
+          const arm = () => {
+            if (!clocks.length) return;
+            const delay = Math.max(0, Math.min(...clocks.map((c) => c.at)) - Date.now());
+            timer = timers.setTimeout(() => {
+              const list = now();
+              if (list.length) finish(list);
+              else arm();
+            }, Math.min(delay, 2 ** 31 - 1));
+          };
+          arm();
           const check = () => {
             const list = now();
             if (list.length) finish(list);
@@ -278,7 +287,7 @@ export function wasiLauncher(load: (id: string) => unknown): void {
     const request = (msg: object) => {
       Atomics.store(ctl, 0, 0);
       parentPort!.postMessage(msg);
-      Atomics.wait(ctl, 0, 0);
+      while (Atomics.load(ctl, 0) === 0) Atomics.wait(ctl, 0, 0);
       const view = new DataView(data);
       const n = view.getUint32(0, true);
       const obj = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, n).slice())) as { errno?: number; fd?: number; ready?: number[] };
@@ -360,6 +369,7 @@ export function wasiLauncher(load: (id: string) => unknown): void {
         return isSocket(fd) ? request({ op: 'shutdown', fd, how }).errno! : base.sock_shutdown(fd, how);
       },
       fd_close(fd) {
+        nonBlocking.delete(fd);
         return isSocket(fd) ? request({ op: 'close', fd }).errno! : base.fd_close(fd);
       },
       fd_read(fd, iov, len, nread) {

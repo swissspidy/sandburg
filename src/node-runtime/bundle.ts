@@ -69,7 +69,7 @@ const aliases: esbuild.Plugin = {
     build.onResolve({ filter: /^(stream|path|crypto|zlib|querystring|buffer|events|util|assert|string_decoder|url)\/?$/ }, (args) => {
       if (args.pluginData === 'sandburg-inner') return undefined; // our own re-resolve below
       const name = args.path.replace(/\/$/, '');
-      if (args.importer.includes('/src/node-runtime/') && !map[name]) return undefined;
+      if (args.importer.includes(`${sep}src${sep}node-runtime${sep}`) && !map[name]) return undefined;
       return build.resolve(map[name] ?? `${name}/`, { resolveDir: args.resolveDir, kind: args.kind, pluginData: 'sandburg-inner' });
     });
   },

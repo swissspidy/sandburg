@@ -963,8 +963,10 @@ function request(msg: Extract<ToWorker, { type: 'request' }>) {
       info: (status, statusText, headers) => answer({ type: 'response-info', id, status, statusText, headers }),
       idle: msg.idle,
     });
-    if (inflight.has(id)) requestAborts.set(id, dispatched.abort);
-    if (streamed) requestBodies.set(id, dispatched);
+    if (inflight.has(id)) {
+      requestAborts.set(id, dispatched.abort);
+      if (streamed) requestBodies.set(id, dispatched);
+    }
   } catch (e) {
     // process.exit() in the handler ('request' is emitted as the request is dispatched) ends the process.
     if (e instanceof ExitError) return exited(e.code);

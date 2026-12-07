@@ -857,6 +857,8 @@ export function digestWhenWritten(path: string): void {
   toDigest.add(path);
 }
 
+const MAX_WRITTEN = 128;
+
 function digestWritten(): void {
   const d = digester;
   for (const path of toDigest) {
@@ -864,6 +866,7 @@ function digestWritten(): void {
     try {
       data = vfs.read(path);
     } catch {
+      written.delete(path);
       continue;
     }
     if (!d || data.length < ASK_FIRST || (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf)) continue;
@@ -872,7 +875,9 @@ function digestWritten(): void {
     bytes.set(prefix);
     bytes.set(data, prefix.length);
     const shared = new SharedArrayBuffer(40);
+    written.delete(path);
     written.set(path, { data, shared });
+    if (written.size > MAX_WRITTEN) written.delete(written.keys().next().value!);
     nativeWorkerPost.call(d.worker, { shared, bytes: bytes.buffer }, { transfer: [bytes.buffer] });
   }
   toDigest.clear();
@@ -883,8 +888,12 @@ export function writtenDigest(path: string): string | null {
   const known = written.get(path);
   if (!known || !digester || Atomics.load(digester.state, 1) !== 1) return null;
   try {
-    if (vfs.read(path) !== known.data) return null;
+    if (vfs.read(path) !== known.data) {
+      written.delete(path);
+      return null;
+    }
   } catch {
+    written.delete(path);
     return null;
   }
   // One the helper is still computing is waited for: asking for another would queue behind it.
