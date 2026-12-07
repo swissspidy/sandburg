@@ -1,5 +1,38 @@
 # sandburg
 
+## 0.6.1
+
+### Patch Changes
+
+- [#276](https://github.com/swissspidy/sandburg/pull/276) [`0b0cd9a`](https://github.com/swissspidy/sandburg/commit/0b0cd9af84a100efef95c5d2aec6992dc1119fa6) Thanks [@swissspidy](https://github.com/swissspidy)! - Fix bugs and performance issues in the Node adapter's installer, compiler, resolver, and caches:
+  
+  - Harden tar archive parsing against negative sizes, malformed PAX lengths, and out-of-bounds slices; handle packages named `constructor` and `Object.prototype` dist-tag names in browser resolution; apply `SOURCE_PATCHES` once after all parts unpack in multi-part browser installs; parallelize lockfile packument lookups.
+  - Preserve public export names when renaming inline exported declarations of reserved CommonJS names in `esm-names.ts`, and enter the rename pass for standalone `__sandburg_*` wrapper collisions in `compile.ts`.
+  - Always pass `--git` disabled in `sideInstall`, reuse `settle()` for atomic placement, add a `package.json` `bin` fallback in `writeBinIndex()` when Windows npm writes non-symlink shims, and mark `linkBins` entries as seen only when their target exists.
+  - Cache combined `FileIndex` promises and support `Installer.remembered()` for combined installs (enabling `pushAhead` on cold monorepo/fullstack runs), parallelize preload bundle builds with bounded concurrency, and delete old preload bundles only after the new bundle is renamed into place.
+  - Fix `compile-worker` double-`onerror` pool eviction and rejected-promise caching, `TrimmedPackuments` worker crash/exit accounting, `git-spec` percent-encoding `URIError`, `git-packages` per-commit budget isolation and `.sandburg/git.json` preservation, `dev-cache` `.bin` invalidation, quote-aware `expandScript`, `matchProxy` regex safety, `devScript` shell quoting, and `node.isWarm()` for static and multi-part projects.
+
+- [#274](https://github.com/swissspidy/sandburg/pull/274) [`f48b00f`](https://github.com/swissspidy/sandburg/commit/f48b00fd1c729cced5f19ae537dcbf6aa2ec182a) Thanks [@swissspidy](https://github.com/swissspidy)! - Fix host-side project parsing and source-check issues: eliminate quadratic/exponential backtracking in workspace glob matching, forward `.yarnrc.yml` and `bunfig.toml` to the source-check worker (fixing Yarn Berry and Bun strict-layout checks), merge multi-entry `tsconfig.json` `extends` arrays, preserve JSONC string literals containing trailing-comma sequences, fix YAML flow-key and single-quote comment edge cases, harden zip archive bounds and EOCD comment handling, and prevent `__proto__` file paths from mutating project file trees.
+
+- [#279](https://github.com/swissspidy/sandburg/pull/279) [`4a77d92`](https://github.com/swissspidy/sandburg/commit/4a77d92e5aab22ccde18175a8fd894f39571032a) Thanks [@swissspidy](https://github.com/swissspidy)! - Fix SQLite persistence, read-only enforcement, and parameter handling; fs streams, glob, FileHandle, and writeSync semantics; net half-close and IP validation; HTTP header, socketPath, and URL option handling; RSA/scrypt validation; zlib backpressure and cleanup; process hrtime/setInterval; readline; and WASI stdio forwarding.
+
+- [#278](https://github.com/swissspidy/sandburg/pull/278) [`333d2fc`](https://github.com/swissspidy/sandburg/commit/333d2fc722005994dccad38c070dc08d1c43fb3f) Thanks [@swissspidy](https://github.com/swissspidy)! - Fix bugs and improve performance across the browser Node.js runtime core:
+  
+  - **Threads & IPC**: enforce release/acquire atomic ordering and reuse shared VFS RPC buffers in `RemoteVfs`, roll back `MessagePort` mailbox entries on `postMessage` errors, prevent `receiveMessageOnPort` from dropping transferred `MessagePort`s, fix `{ once: true }` listener handling and `hasRef()`, and bound `jsonSafe` traversal.
+  - **Fetch, Async Context & Buffers**: preserve auto-generated `Content-Type` headers in `Request`/`Response`, fix `AsyncLocalStorage.bind()`/`AsyncResource.bind()` empty-context restoration and `disable()`/`run()` semantics, and handle `SharedArrayBuffer` views, `NaN` slice bounds, and invalid write offsets in `Buffer` patches.
+  - **WebSocket, WASI, Loader & Builtins**: use a linear-time sliding buffer and fix close state transitions in `WsClientCodec`, clamp long `poll_oneoff` timers and clear closed fds in `wasi-program`, transfer copied buffers in `compile-ahead`, fix `exports` pattern tie-breaking, trailing-slash subpaths, `file://` percent-encoding, and `package.json` cache invalidation in the module loader, clean up request body maps on early responses, and fix edge cases in `stream`, `util`, `url`, `crypto`, `zlib.crc32`, `events`, `shell`, `child_process`, and `Vfs.rmdir('/')`.
+
+- [#275](https://github.com/swissspidy/sandburg/pull/275) [`7edd3ab`](https://github.com/swissspidy/sandburg/commit/7edd3abc784e71c766b3ae199dd661d1b5e218cd) Thanks [@swissspidy](https://github.com/swissspidy)! - Fix memory leaks, shutdown reliability, host routing, and proxy compatibility across sessions, `sandburg serve`, `sandburg compare`, and Docker reference runs:
+  
+  - Lower memory use during long sessions by releasing cached upstream responses after reading them, and keep disk cache writes atomic and clean on failures.
+  - Prevent cross-sandbox host routing mismatches and handle malformed or oversized incoming requests and WebSocket upgrades cleanly.
+  - Improve proxy compatibility with TLS `https:` upstream proxies, IPv6 proxy hostnames, `NO_PROXY=*` / bracketed IPv6 exclusions, and bounded tunnel handshakes.
+  - Make shutdown and cancellation reliable across `sandburg serve`, `sandburg compare`, sessions, checks, batches, and Docker reference runs (including aborting in-flight installs and validating mounted file paths).
+
+- [#280](https://github.com/swissspidy/sandburg/pull/280) [`01c5cf2`](https://github.com/swissspidy/sandburg/commit/01c5cf263c54e3c748fa84ee066da1f8d77722d8) Thanks [@swissspidy](https://github.com/swissspidy)! - Fix edge cases in page-check assertions, host readiness/rendering checks, and Turbopack/Go WASI builds: assertions now report results accurately across interactions, navigation, and cross-frame values; oversized check outputs report a blocking error; host rendering and input-readiness checks handle SVG, shadow DOM, and multi-document edge cases; and WASI helpers handle high memory addresses, Go build flags and embed patterns, and temporary file cleanup after failures.
+
+- [#277](https://github.com/swissspidy/sandburg/pull/277) [`9a826ea`](https://github.com/swissspidy/sandburg/commit/9a826ea4f331e7e09dd4657948bbcec956e425b4) Thanks [@swissspidy](https://github.com/swissspidy)! - Fix service worker, browser runtime, and WebSocket shim edge cases: preserve multi-byte UTF-8 sequences split across streaming HTML chunks during shim injection, fix port reconnection races and cleanup across run disposal, mark runtime workers in the embedded browser runtime so server-side `fetch` does not leak page cookies, anchor localhost URL rewriting and preserve `Blob` send ordering in the WebSocket shim, prevent reload loops when `sessionStorage` is unavailable, and settle all pending queries and WebSockets when a runtime stops or crashes.
+
 ## 0.6.0
 
 ### Minor Changes
