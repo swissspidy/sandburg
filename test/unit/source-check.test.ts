@@ -552,3 +552,52 @@ test("a check's whole answer is read, however large: 1,500 findings, far more th
   assert.equal(found.length, 1_500);
   assert.ok(JSON.stringify(found).length > 128 * 1024, "more than twice a pipe's 64 KB");
 });
+
+test('checkSources passes .yarnrc.yml and bunfig.toml to its worker, strips root HTML queries, merges array extends, and preserves JSONC string commas', async () => {
+  const yarnLock = '__metadata:\n  version: 10\n  cacheKey: 10c0\n\n"scheduler@npm:^0.27.0":\n  version: 0.27.0\n  resolution: "scheduler@npm:^0.27.0"\n';
+  const base = {
+    'package.json': pkg({ react: '^19.3.0', 'react-dom': '^19.3.0' }),
+    'index.html': '<script type="module" src="/src/main.tsx?t=123"></script>',
+    'src/main.tsx': "import { unstable_now } from 'scheduler';\nimport React from 'react';\nexport default [unstable_now, React];\n",
+  };
+  assert.deepEqual(await checkSources({ ...base, 'yarn.lock': yarnLock, '.yarnrc.yml': 'nodeLinker: node-modules\n' }), []);
+  const bunLock = '{\n  "lockfileVersion": 2,\n  "configVersion": 1,\n  "packages": {\n    "scheduler": ["scheduler@0.27.0", "", {}, "sha512-a=="],\n  },\n}\n';
+  const bunFound = await checkSources({ ...base, 'bun.lock': bunLock, 'bunfig.toml': '[install]\nlinker = "isolated"\n' });
+  assert.deepEqual(bunFound.map((f) => `${f.rule}:${f.message}`), ['undeclared-import:scheduler']);
+
+  // Array extends merges earlier configs rather than overwriting them, root HTML scripts strip ?query,
+  // and JSONC strings keep ",]" / ",}" inside tsconfig paths targets.
+  const viaAlias = await check({
+    'package.json': pkg({ vite: '^6' }),
+    'index.html': '<script type="module" src="/src/boot.ts?v=1"></script>',
+    'tsconfig.a.json': '{ "compilerOptions": { "paths": { "@lib/*": ["./src/a,]b,}/*"], }, }, }',
+    'tsconfig.b.json': '{ "compilerOptions": { "target": "ES2022" } }',
+    'tsconfig.json': '{ "extends": ["./tsconfig.a.json", "./tsconfig.b.json"], }',
+    'src/a,]b,}/util.ts': "import ghost from 'ghost-pkg';\nexport const ok = ghost;\n",
+    'src/boot.ts': "import { ok } from '@lib/util';\nconsole.log(ok);\n",
+  });
+  assert.deepEqual(viaAlias, ['imports undeclared package "ghost-pkg" (src/a,]b,}/util.ts:1)']);
+
+  // A later extended parent overriding baseUrl re-bases earlier paths, and an explicit empty paths: {} clears them.
+  const rebased = await check({
+    'package.json': pkg({ vite: '^6' }),
+    'index.html': page('/src/boot.ts'),
+    'tsconfig.a.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "local/*": ["./lib/*"] } } }',
+    'tsconfig.b.json': '{ "compilerOptions": { "baseUrl": "./src" } }',
+    'tsconfig.json': '{ "extends": ["./tsconfig.a.json", "./tsconfig.b.json"] }',
+    'src/lib/util.ts': "import ghost from 'rebased-ghost';\nexport const ok = ghost;\n",
+    'src/boot.ts': "import { ok } from 'local/util';\nconsole.log(ok);\n",
+  });
+  assert.deepEqual(rebased, ['imports undeclared package "rebased-ghost" (src/lib/util.ts:1)']);
+
+  const cleared = await check({
+    'package.json': pkg({ vite: '^6' }),
+    'index.html': page('/src/boot.ts'),
+    'tsconfig.a.json': '{ "compilerOptions": { "paths": { "local/*": ["./src/lib/*"] } } }',
+    'tsconfig.b.json': '{ "compilerOptions": { "paths": {} } }',
+    'tsconfig.json': '{ "extends": ["./tsconfig.a.json", "./tsconfig.b.json"] }',
+    'src/lib/util.ts': 'export const ok = 1;\n',
+    'src/boot.ts': "import { ok } from 'local/util';\nconsole.log(ok);\n",
+  });
+  assert.deepEqual(cleared, ['imports undeclared package "local" (src/boot.ts:1)']);
+});

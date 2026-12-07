@@ -83,7 +83,7 @@ const PROVIDED = new Set(['server-only', 'client-only', 'styled-jsx']);
 const ASSET = /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|json|wasm|html?|md|mdx|txt|ya?ml|glsl|wgsl)$|\?/;
 const LOADERS: Record<string, esbuild.Loader> = { ts: 'ts', mts: 'ts', cts: 'ts', tsx: 'tsx', js: 'jsx', mjs: 'jsx', cjs: 'jsx', jsx: 'jsx' };
 const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock)$/;
-const CONFIG = /(?:^|\/)(?:package\.json|[tj]sconfig(?:\.[\w-]+)?\.json|[^/]*\.html?|[^/]*config\.[cm]?[jt]s|\.babelrc[^/]*|\.npmrc|pnpm-workspace\.yaml)$/;
+const CONFIG = /(?:^|\/)(?:package\.json|[tj]sconfig(?:\.[\w-]+)?\.json|[^/]*\.html?|[^/]*config\.[cm]?[jt]s|\.babelrc[^/]*|\.npmrc|pnpm-workspace\.yaml|\.yarnrc\.yml|bunfig\.toml)$/;
 
 /** The argument that runs this module as the check's process (checkSources). */
 const CHILD_FLAG = '--sandburg-source-check';
@@ -195,6 +195,11 @@ function bytes(content: string, cap: number): number {
   return content.length > cap ? cap + 1 : Buffer.byteLength(content, 'utf8');
 }
 
+/** Sets a FileTree entry as an own property so `__proto__` is stored as a key. */
+function setFile(files: FileTree, path: string, content: string): void {
+  Object.defineProperty(files, path, { value: content, enumerable: true, writable: true, configurable: true });
+}
+
 /** The files the check reads, as text, each within its cap and all within MAX_TOTAL_BYTES (sources first). */
 function readable(files: FileTree): FileTree {
   const out: FileTree = {};
@@ -206,7 +211,7 @@ function readable(files: FileTree): FileTree {
     if (typeof content !== 'string' || total + content.length > MAX_TOTAL_BYTES) return false;
     const size = bytes(content, cap);
     if (size > cap || total + size > MAX_TOTAL_BYTES) return false;
-    out[path] = content;
+    setFile(out, path, content);
     total += size;
     return true;
   };
@@ -219,7 +224,7 @@ function readable(files: FileTree): FileTree {
 
 /** The text of a project's file, or null for one stored as bytes. */
 function text(files: FileTree, path: string): string | null {
-  const content = files[path];
+  const content = Object.hasOwn(files, path) ? files[path] : undefined;
   return typeof content === 'string' ? content : null;
 }
 
@@ -237,13 +242,33 @@ function normalize(path: string): string | null {
   return out.join('/');
 }
 
-/** Comments out of JSON with comments (tsconfig.json), where they are not inside a string; null when it does not parse. */
+/** Comments and trailing commas out of JSONC (tsconfig.json, bun.lock), only outside string literals; null when it does not parse. */
 function parseJsonc(source: string): unknown {
   try {
-    return JSON.parse(withoutComments(source).replace(/,(\s*[}\]])/g, '$1'));
+    return JSON.parse(stripTrailingCommas(withoutComments(source)));
   } catch {
     return null;
   }
+}
+
+/** Removes trailing commas before `}` or `]` outside JSON string literals, in one pass. */
+function stripTrailingCommas(source: string): string {
+  let out = '';
+  let from = 0;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (c === '"') {
+      for (i++; i < source.length && source[i] !== '"'; i++) if (source[i] === '\\') i++;
+    } else if (c === ',') {
+      let j = i + 1;
+      while (j < source.length && (source[j] === ' ' || source[j] === '\t' || source[j] === '\n' || source[j] === '\r')) j++;
+      if (source[j] === '}' || source[j] === ']') {
+        out += source.slice(from, i);
+        from = i + 1;
+      }
+    }
+  }
+  return from === 0 ? source : out + source.slice(from);
 }
 
 /**
@@ -266,7 +291,7 @@ function withoutComments(source: string): string {
       i = from - 1;
     }
   }
-  return out + source.slice(from);
+  return from === 0 ? source : out + source.slice(from);
 }
 
 /** One `<script>` element of an HTML-like file: its attributes' text, and where its content starts and ends (equal when it has none). */
@@ -458,20 +483,40 @@ const ESBUILD_OPTIONS = ['experimentalDecorators', 'emitDecoratorMetadata', 'use
 function tsconfigs(files: FileTree): (file: string) => TsConfig {
   type Json = { extends?: string | string[]; compilerOptions?: Record<string, unknown>; references?: { path?: unknown }[]; include?: unknown; files?: unknown };
   const cache = new Map<string, TsConfig>();
-  const json = (path: string) => parseJsonc(text(files, path) ?? '') as Json | null;
+  const jsonCache = new Map<string, Json | null>();
+  const json = (path: string) => {
+    if (jsonCache.has(path)) return jsonCache.get(path)!;
+    const parsed = parseJsonc(text(files, path) ?? '') as Json | null;
+    jsonCache.set(path, parsed);
+    return parsed;
+  };
   /** A config a path names: the file, with `.json`, or a directory's tsconfig.json. */
   const named = (target: string | null) => (target === null ? null : ([target, `${target}.json`, `${target}/tsconfig.json`].find((p) => text(files, p) !== null) ?? null));
-  const read = (path: string, depth: number): TsConfig => {
+  type RawTsConfig = {
+    esbuild: Record<string, unknown>;
+    baseUrl: string | null;
+    paths: [string, string, string][] | null;
+    unresolved?: true;
+  };
+  const read = (path: string, depth: number): RawTsConfig => {
     const config = depth > 8 ? null : json(path);
-    if (!config) return { esbuild: {}, baseUrl: null, paths: [], unresolved: true };
-    let base: TsConfig = { esbuild: {}, baseUrl: null, paths: [] };
+    if (!config) return { esbuild: {}, baseUrl: null, paths: null, unresolved: true };
+    let base: RawTsConfig = { esbuild: {}, baseUrl: null, paths: null };
     for (const extended of [config.extends ?? []].flat()) {
       if (typeof extended !== 'string') continue;
       // A package's config (`@tsconfig/svelte`), or one not in the project: what it sets is not known.
       const file = extended.startsWith('.') ? named(normalize(dirOf(path) + extended)) : null;
-      const unresolved = base.unresolved;
-      base = file ? read(file, depth + 1) : { ...base, unresolved: true };
-      if (unresolved) base = { ...base, unresolved };
+      if (!file) {
+        base = { ...base, unresolved: true };
+        continue;
+      }
+      const next = read(file, depth + 1);
+      base = {
+        esbuild: { ...base.esbuild, ...next.esbuild },
+        baseUrl: next.baseUrl ?? base.baseUrl,
+        paths: next.paths !== null ? next.paths : base.paths,
+        ...(base.unresolved || next.unresolved ? { unresolved: true } : {}),
+      };
     }
     const options = config.compilerOptions ?? {};
     const dir = dirOf(path);
@@ -480,18 +525,23 @@ function tsconfigs(files: FileTree): (file: string) => TsConfig {
     const baseUrl = typeof options.baseUrl === 'string' ? normalize(dir + options.baseUrl) : base.baseUrl;
     let paths = base.paths;
     if (options.paths && typeof options.paths === 'object') {
-      // Targets are relative to baseUrl, else to the config's directory.
-      const root = baseUrl ?? dir;
-      paths = Object.entries(options.paths as Record<string, unknown>).flatMap(([pattern, targets]) => {
-        const target = Array.isArray(targets) && typeof targets[0] === 'string' ? normalize(`${root}/${targets[0]}`) : null;
-        return target === null ? [] : [[pattern, target] as [string, string]];
-      });
+      paths = Object.entries(options.paths as Record<string, unknown>).flatMap(([pattern, targets]) =>
+        Array.isArray(targets) && typeof targets[0] === 'string' ? [[pattern, targets[0], dir] as [string, string, string]] : [],
+      );
     }
     return { esbuild: esbuildOptions, baseUrl, paths, ...(base.unresolved ? { unresolved: true } : {}) };
   };
   const cached = (path: string) => {
     let config = cache.get(path);
-    if (!config) cache.set(path, (config = read(path, 0)));
+    if (!config) {
+      const raw = read(path, 0);
+      // Targets are relative to the effective baseUrl, else to the config directory that declared them.
+      const paths = (raw.paths ?? []).flatMap(([pattern, target, originDir]) => {
+        const resolved = normalize(`${raw.baseUrl ?? originDir}/${target}`);
+        return resolved === null ? [] : [[pattern, resolved] as [string, string]];
+      });
+      cache.set(path, (config = { esbuild: raw.esbuild, baseUrl: raw.baseUrl, paths, ...(raw.unresolved ? { unresolved: true } : {}) }));
+    }
     return config;
   };
   /** Whether a config's `files` or `include` (default: everything under it) covers a file, as tsc reads them. */
@@ -836,7 +886,7 @@ function importLine(code: string, specifier: string): number {
 
 /** The app's roots, in `app` (a directory of the project, '' or ending in '/'): files whose every module is the app's. */
 function roots(files: FileTree, sources: string[], app: string): Set<string> {
-  const has = (p: string) => p in files;
+  const has = (p: string) => Object.hasOwn(files, p);
   const config = (name: string) => ['js', 'mjs', 'cjs', 'ts', 'mts'].some((e) => has(`${app}${name}.config.${e}`));
   const dirs = ['app/', 'pages/', 'src/routes/', 'src/pages/'];
   if (config('next')) dirs.push('src/app/');
@@ -859,7 +909,8 @@ function roots(files: FileTree, sources: string[], app: string): Set<string> {
     for (const tag of scriptTags(text(files, page) ?? '', 0, 256)) {
       const src = attribute(tag.attrs, 'src');
       if (!src || /^[a-z][a-z0-9+.-]*:|^\/\//i.test(src)) continue;
-      const path = normalize(src.startsWith('/') ? app + src.slice(1) : dirOf(page) + src.replace(/[?#].*$/, ''));
+      const cleanSrc = src.replace(/[?#].*$/, '');
+      const path = normalize(cleanSrc.startsWith('/') ? app + cleanSrc.slice(1) : dirOf(page) + cleanSrc);
       if (path !== null && has(path)) found.add(path);
     }
   }
@@ -887,7 +938,15 @@ function candidates(path: string | null): string[] {
 
 /** Resolves imports to the project's files: relative, from the app's root (`/src/x`), aliased, and of workspace packages. */
 function resolver(files: FileTree, app: string, tsconfigFor: (file: string) => TsConfig, workspaces: Map<string, string>) {
-  const has = (p: string) => p in files;
+  const has = (p: string) => Object.hasOwn(files, p);
+  const pkgCache = new Map<string, Record<string, unknown> | null>();
+  const readPkg = (path: string) => {
+    if (pkgCache.has(path)) return pkgCache.get(path)!;
+    const raw = text(files, path);
+    const parsed = raw !== null ? (parseJsonc(raw) as Record<string, unknown> | null) : null;
+    pkgCache.set(path, parsed);
+    return parsed;
+  };
   const nuxt = ['js', 'mjs', 'ts'].some((e) => has(`${app}nuxt.config.${e}`));
   const srcDir = nuxt && Object.keys(files).some((p) => p.startsWith(`${app}app/`)) ? `${app}app/` : app;
   const first = (paths: (string | null)[]) => paths.flatMap(candidates).find(has) ?? null;
@@ -905,9 +964,9 @@ function resolver(files: FileTree, app: string, tsconfigFor: (file: string) => T
   /** A `#name` import by the `imports` of the package.json nearest the importer (`"#lib/*": "./src/lib/*"`). */
   const subpathImport = (importer: string, spec: string): string | null => {
     for (let dir = dirOf(importer); ; dir = dirOf(dir.slice(0, -1))) {
-      const manifest = text(files, `${dir}package.json`);
-      if (manifest !== null) {
-        const map = (parseJsonc(manifest) as { imports?: Record<string, unknown> } | null)?.imports ?? {};
+      const path = `${dir}package.json`;
+      if (text(files, path) !== null) {
+        const map = (readPkg(path)?.imports as Record<string, unknown> | undefined) ?? {};
         for (const [pattern, value] of Object.entries(map)) {
           const target = conditional(value);
           const star = pattern.indexOf('*');
@@ -945,7 +1004,7 @@ function resolver(files: FileTree, app: string, tsconfigFor: (file: string) => T
     if (dir !== undefined) {
       const sub = spec.slice(pkg.length + 1);
       if (sub) return { file: first([normalize(dir + sub), normalize(`${dir}src/${sub}`)]), alias: false };
-      const manifest = parseJsonc(text(files, `${dir}package.json`) ?? '') as { main?: unknown; module?: unknown; exports?: unknown; source?: unknown } | null;
+      const manifest = readPkg(`${dir}package.json`) as { main?: unknown; module?: unknown; exports?: unknown; source?: unknown } | null;
       const exp = manifest?.exports;
       const dot = exp && typeof exp === 'object' && !Array.isArray(exp) && '.' in exp ? (exp as Record<string, unknown>)['.'] : exp;
       const entries = [manifest?.source, conditional(dot), manifest?.module, manifest?.main];
@@ -1123,7 +1182,7 @@ async function child(budgetMs: number): Promise<void> {
   const files: FileTree = {};
   for (const line of rest) {
     const [path, content] = JSON.parse(line) as [string, string];
-    files[path] = content;
+    setFile(files, path, content);
   }
   const found = await checkSourcesHere(files, JSON.parse(first) as SourceCheckOptions);
   // esbuild's service ends once stopped; this process waits for it (and so reaps it) before it ends.

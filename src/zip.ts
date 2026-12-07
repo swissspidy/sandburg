@@ -28,7 +28,7 @@ export function readZip(buf: Buffer): ZipEntry[] {
   let total = 0;
   let p = cdOffset;
   for (let i = 0; i < count; i++) {
-    if (buf.readUInt32LE(p) !== CENTRAL_SIG) throw new Error('corrupt zip: bad central directory');
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== CENTRAL_SIG) throw new Error('corrupt zip: bad central directory');
     const flags = buf.readUInt16LE(p + 8);
     const method = buf.readUInt16LE(p + 10);
     const compressedSize = buf.readUInt32LE(p + 20);
@@ -37,6 +37,7 @@ export function readZip(buf: Buffer): ZipEntry[] {
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
     const localOffset = buf.readUInt32LE(p + 42);
+    if (p + 46 + nameLen + extraLen + commentLen > buf.length) throw new Error('corrupt zip: truncated central directory');
     const rawName = buf.subarray(p + 46, p + 46 + nameLen);
     // Windows PowerShell 5.1's Compress-Archive separates with backslashes.
     const spelled = entryName(rawName, flags, buf.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen)).replace(/\\/g, '/');
@@ -48,6 +49,7 @@ export function readZip(buf: Buffer): ZipEntry[] {
     }
     // One spelling per file: `a/./b.js` and `a//b.js` are `a/b.js`, so they count as duplicates of it.
     const name = spelled.split('/').filter((part) => part !== '' && part !== '.').join('/');
+    if (!name) continue; // `.` or `./.` directory entry
     if (flags & 0x1) throw new Error(`encrypted zip entries are not supported: ${name}`);
     // Two entries for one file (`a/b.js` and `a\\b.js`): which one is the app's is not for the reader to guess.
     if (seen.has(name)) throw new Error(`zip has two entries for ${name}`);
@@ -55,8 +57,9 @@ export function readZip(buf: Buffer): ZipEntry[] {
     total += size;
     if (total > MAX_TOTAL_BYTES) throw new Error('zip expands beyond 256 MB');
 
-    if (buf.readUInt32LE(localOffset) !== LOCAL_SIG) throw new Error(`corrupt zip: bad local header for ${name}`);
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== LOCAL_SIG) throw new Error(`corrupt zip: bad local header for ${name}`);
     const dataStart = localOffset + 30 + buf.readUInt16LE(localOffset + 26) + buf.readUInt16LE(localOffset + 28);
+    if (dataStart + compressedSize > buf.length) throw new Error(`corrupt zip: truncated entry for ${name}`);
     const raw = buf.subarray(dataStart, dataStart + compressedSize);
     let data: Buffer;
     if (method === 0) data = Buffer.from(raw);
@@ -95,7 +98,7 @@ function entryName(raw: Buffer, flags: number, extra: Buffer): string {
 function findEndOfCentralDirectory(buf: Buffer): number {
   // The EOCD record is 22 bytes plus a comment of up to 64 KiB, at the end of the file.
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 0xffff); i--) {
-    if (buf.readUInt32LE(i) === EOCD_SIG) return i;
+    if (buf.readUInt32LE(i) === EOCD_SIG && i + 22 + buf.readUInt16LE(i + 20) === buf.length) return i;
   }
   throw new Error('not a zip archive (no end of central directory)');
 }

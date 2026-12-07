@@ -33,26 +33,65 @@ export function workspacePatterns(files: FileTree, pkg: PackageJson | null): str
   return declared ? out : null;
 }
 
-/** A workspace glob as a regular expression over directory paths: `*` one segment, `**` any number. */
-function globToRegExp(glob: string): RegExp {
+/**
+ * Matches a directory path against a workspace glob (`*` one segment, `**` any number, `?` one
+ * character) in O(glob * dir) time without RegExp backtracking.
+ */
+function matchesGlob(dir: string, glob: string): boolean {
   const clean = glob.replace(/^\.\//, '').replace(/\/+$/, '');
-  let re = '';
+  const len = dir.length;
+  // dp[j] is 1 when the prefix of `clean` processed so far matches dir.slice(0, j).
+  const dp = new Uint8Array(len + 1);
+  dp[0] = 1;
   for (let i = 0; i < clean.length; i++) {
     const c = clean[i];
     if (c === '*' && clean[i + 1] === '*') {
-      // `**/` (or a trailing `**`): any number of directories, none included.
       if (clean[i + 2] === '/') {
-        re += '(?:[^/]+/)*';
+        // `**/`: zero or more non-empty path segments, each followed by `/`.
+        for (let j = 0; j < len; j++) {
+          if (!dp[j]) continue;
+          const slash = dir.indexOf('/', j);
+          if (slash > j) dp[slash + 1] = 1;
+        }
         i += 2;
       } else {
-        re += '.*';
+        // `**`: any sequence of characters (including `/`).
+        let first = -1;
+        for (let j = 0; j <= len; j++) {
+          if (dp[j]) {
+            first = j;
+            break;
+          }
+        }
+        if (first < 0) return false;
+        dp.fill(1, first);
         i += 1;
       }
-    } else if (c === '*') re += '[^/]*';
-    else if (c === '?') re += '[^/]';
-    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    } else if (c === '*') {
+      for (let j = 0; j < len; j++) {
+        if (dp[j] && dir[j] !== '/') dp[j + 1] = 1;
+      }
+    } else if (c === '?') {
+      let any = false;
+      for (let j = len; j >= 1; j--) {
+        const ok = dp[j - 1] && dir[j - 1] !== '/' ? 1 : 0;
+        dp[j] = ok;
+        if (ok) any = true;
+      }
+      dp[0] = 0;
+      if (!any) return false;
+    } else {
+      let any = false;
+      for (let j = len; j >= 1; j--) {
+        const ok = dp[j - 1] && dir[j - 1] === c ? 1 : 0;
+        dp[j] = ok;
+        if (ok) any = true;
+      }
+      dp[0] = 0;
+      if (!any) return false;
+    }
   }
-  return new RegExp(`^${re}$`);
+  return dp[len] === 1;
 }
 
 /** Whether `dir` (project-relative, no trailing slash) is one of the workspaces `patterns` name. */
@@ -61,8 +100,8 @@ export function isWorkspace(dir: string, patterns: string[]): boolean {
   let member = false;
   for (const p of patterns) {
     if (p.startsWith('!')) {
-      if (globToRegExp(p.slice(1)).test(dir)) member = false;
-    } else if (globToRegExp(p).test(dir)) member = true;
+      if (matchesGlob(dir, p.slice(1))) member = false;
+    } else if (matchesGlob(dir, p)) member = true;
   }
   return member;
 }

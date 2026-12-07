@@ -135,3 +135,26 @@ test("a project's own .sandburg/ files are left out, however it is loaded", asyn
   writeFileSync(json, JSON.stringify(files));
   assert.deepEqual(Object.keys((await loadProject(json)).files).sort(), ['index.js', 'package.json']);
 });
+
+test('workspace globs match in polynomial time without RegExp backtracking', () => {
+  const started = performance.now();
+  assert.equal(isWorkspace('a'.repeat(30), [`${'a*'.repeat(20)}b`]), false);
+  assert.equal(isWorkspace(`${'a/'.repeat(24)}c`, [`${'**/'.repeat(15)}b`]), false);
+  assert.equal(isWorkspace('a/b/c', ['a/**/c']), true);
+  assert.equal(isWorkspace('a/c', ['a/**/c']), true);
+  assert.equal(isWorkspace('a/x/y', ['a/**']), true);
+  assert.equal(isWorkspace('a/b', ['a/?']), true);
+  assert.equal(isWorkspace('a/bc', ['a/?']), false);
+  assert.ok(performance.now() - started < 500, `took ${performance.now() - started} ms`);
+});
+
+test('YAML: flow mapping keys with colons, escaped single quotes before #, and bare - at key indent', () => {
+  assert.deepEqual(parseYaml('x: {http://a.b: 1}'), { x: { 'http://a.b': '1' } });
+  assert.deepEqual(parseYaml('x: {foo:{specifier: ^1.0.0, version: 1.2.3}, bar:[a, b]}'), {
+    x: { foo: { specifier: '^1.0.0', version: '1.2.3' }, bar: ['a', 'b'] },
+  });
+  assert.deepEqual(parseYaml("a: 'it''s # not a comment' # real comment\n"), { a: "it's # not a comment" });
+  assert.deepEqual(parseYaml('items:\n-\n  a: 1\n-\n  b: 2\n'), { items: [{ a: '1' }, { b: '2' }] });
+  assert.deepEqual(parseYaml('packages:\n-\n  apps/*\n- packages/*\n'), { packages: ['apps/*', 'packages/*'] });
+  assert.deepEqual(parseYaml('packages:\n  -\n    apps/*\n  - packages/*\n'), { packages: ['apps/*', 'packages/*'] });
+});

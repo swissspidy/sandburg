@@ -64,9 +64,14 @@ export function hashFiles(hash: Hash, files: FileTree): Hash {
   return hash;
 }
 
+/** Sets a path entry as an own property so `__proto__` neither mutates the prototype nor is silently dropped. */
+function setOwn<T>(map: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(map, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 export function manifestOf(files: FileTree): SnapshotManifest {
   const out: Record<string, string> = {};
-  for (const path of Object.keys(files).sort()) out[path] = blobHash(files[path]);
+  for (const path of Object.keys(files).sort()) setOwn(out, path, blobHash(files[path]));
   return { files: out };
 }
 
@@ -126,7 +131,7 @@ export class SnapshotStore {
     for (const [path, hash] of Object.entries(record.files)) {
       const buf = await readFile(this.blobPath(hash));
       if (createHash('sha256').update(buf).digest('hex') !== hash) throw new Error(`corrupt blob ${hash} (${path})`);
-      files[path] = isText(buf) ? buf.toString('utf8') : { base64: buf.toString('base64') };
+      setOwn(files, path, isText(buf) ? buf.toString('utf8') : { base64: buf.toString('base64') });
     }
     return { record, files };
   }
