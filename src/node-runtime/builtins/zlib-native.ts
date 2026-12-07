@@ -29,15 +29,29 @@ export function useZlibPort(load: () => typeof zlibPort): void {
 
 type Callback = (e?: Error | null) => void;
 
+const normalizePortOptions = (opts: unknown): unknown => {
+  if (!opts || typeof opts !== 'object') return opts;
+  const o = opts as Record<string, unknown>;
+  const dict = o.dictionary;
+  if (dict === undefined || Buffer.isBuffer(dict)) return opts;
+  if (ArrayBuffer.isView(dict)) {
+    return { ...o, dictionary: Buffer.from(dict.buffer, dict.byteOffset, dict.byteLength) };
+  }
+  if (dict instanceof ArrayBuffer) {
+    return { ...o, dictionary: Buffer.from(dict) };
+  }
+  return opts;
+};
+
 const ported: Record<Format, (opts?: unknown) => Transform> = {
-  gzip: (o) => loadPort().createGzip(o as never),
-  deflate: (o) => loadPort().createDeflate(o as never),
-  'deflate-raw': (o) => loadPort().createDeflateRaw(o as never),
+  gzip: (o) => loadPort().createGzip(normalizePortOptions(o) as never),
+  deflate: (o) => loadPort().createDeflate(normalizePortOptions(o) as never),
+  'deflate-raw': (o) => loadPort().createDeflateRaw(normalizePortOptions(o) as never),
 };
 const portedDecompress: Record<Format, (opts?: unknown) => Transform> = {
-  gzip: (o) => loadPort().createGunzip(o as never),
-  deflate: (o) => loadPort().createInflate(o as never),
-  'deflate-raw': (o) => loadPort().createInflateRaw(o as never),
+  gzip: (o) => loadPort().createGunzip(normalizePortOptions(o) as never),
+  deflate: (o) => loadPort().createInflate(normalizePortOptions(o) as never),
+  'deflate-raw': (o) => loadPort().createInflateRaw(normalizePortOptions(o) as never),
 };
 
 const maxOutputOf = (opts: unknown): number | undefined => {
@@ -72,13 +86,15 @@ const hasCustomZlibOptions = (opts: unknown): boolean => {
   return o.level !== undefined || o.windowBits !== undefined || o.memLevel !== undefined || o.strategy !== undefined || o.dictionary !== undefined || o.finishFlush !== undefined || o.info !== undefined;
 };
 
-const toZDataError = (e: Error, compress: boolean) =>
-  (e as Error & { code?: string }).code === 'Z_DATA_ERROR' ? e : Object.assign(new Error(compress ? e.message : 'incorrect header check'), { code: 'Z_DATA_ERROR', errno: -3 });
+const toZDataError = (e: unknown, compress: boolean) => {
+  if (e instanceof Error && (e as Error & { code?: string }).code === 'Z_DATA_ERROR') return e;
+  const msg = e instanceof Error ? e.message : String(e ?? 'zlib stream error');
+  return Object.assign(new Error(compress ? msg : 'incorrect header check'), { code: 'Z_DATA_ERROR', errno: -3 });
+};
 
 /** A compressing stream: native, or the JavaScript port if it is flushed before 1 MB arrives. */
 function compressor(format: Format, options?: unknown): Transform {
-  const maxOut = maxOutputOf(options);
-  if (hasCustomZlibOptions(options)) return limitOutput(ported[format](options), maxOut);
+  if (hasCustomZlibOptions(options)) return ported[format](options);
   let inner: Transform | null = null;
   let held: Uint8Array[] = [];
   let heldBytes = 0;
@@ -134,11 +150,10 @@ function compressor(format: Format, options?: unknown): Transform {
       if (cb) queueMicrotask(cb);
     },
   });
-  return limitOutput(t, maxOut);
+  return t;
 }
 
-function nativeTransform(format: Format, compress: boolean, options?: unknown): Transform {
-  const maxOut = maxOutputOf(options);
+function nativeTransform(format: Format, compress: boolean, options?: unknown, maxOut?: number): Transform {
   if (!compress && hasCustomZlibOptions(options)) return limitOutput(portedDecompress[format](options), maxOut);
   const stream = compress ? new CompressionStream(format) : new DecompressionStream(format);
   const writer = stream.writable.getWriter();
@@ -153,20 +168,21 @@ function nativeTransform(format: Format, compress: boolean, options?: unknown): 
       const bytes = chunk.buffer instanceof ArrayBuffer ? (chunk as Uint8Array<ArrayBuffer>) : new Uint8Array(chunk);
       writer.write(bytes).then(
         () => cb(),
-        (e: Error) => cb(failed ?? (failed = toZDataError(e, compress))),
+        (e: unknown) => cb(t.destroyed ? null : (failed ?? (failed = toZDataError(e, compress)))),
       );
     },
     flush(cb: (e?: Error | null) => void) {
       writer.close().then(
-        () => pumped.then(() => cb(failed), (e: Error) => cb(failed ?? toZDataError(e, compress))),
-        (e: Error) => cb(failed ?? (failed = toZDataError(e, compress))),
+        () => pumped.then(() => cb(failed), (e: unknown) => cb(t.destroyed ? null : (failed ?? toZDataError(e, compress)))),
+        (e: unknown) => cb(t.destroyed ? null : (failed ?? (failed = toZDataError(e, compress)))),
       );
     },
     destroy(err, cb) {
       resumeRead?.();
       resumeRead = null;
-      void writer.abort(err ?? undefined).catch(() => {});
-      void reader.cancel(err ?? undefined).catch(() => {});
+      const reason = err ?? new Error('zlib stream destroyed');
+      void writer.abort(reason).catch(() => {});
+      void reader.cancel(reason).catch(() => {});
       cb(err);
     },
   });
@@ -195,7 +211,7 @@ function nativeTransform(format: Format, compress: boolean, options?: unknown): 
         });
       }
     }
-  })().catch((e: Error) => {
+  })().catch((e: unknown) => {
     if (t.destroyed) return;
     failed = toZDataError(e, compress);
     t.destroy(failed);
@@ -227,7 +243,7 @@ function convenience(format: Format, compress: boolean) {
       const fnName = compress
         ? format === 'gzip' ? 'gzip' : format === 'deflate' ? 'deflate' : 'deflateRaw'
         : format === 'gzip' ? 'gunzip' : format === 'deflate' ? 'inflate' : 'inflateRaw';
-      (loadPort()[fnName] as (i: Uint8Array | string, o: unknown, c: (err: Error | null, res?: { buffer?: Buffer }) => void) => void)(input, opts, (err, res) => {
+      (loadPort()[fnName] as (i: Uint8Array | string, o: unknown, c: (err: Error | null, res?: { buffer?: Buffer }) => void) => void)(input, normalizePortOptions(opts), (err, res) => {
         if (err) return done(err);
         if (maxOut !== undefined && res?.buffer && res.buffer.length > maxOut) return done(maxOutputError());
         done(null, res as unknown as Buffer);
@@ -236,7 +252,7 @@ function convenience(format: Format, compress: boolean) {
     }
     const t = hasCustomZlibOptions(opts)
       ? limitOutput((compress ? ported[format] : portedDecompress[format])(opts), maxOut)
-      : nativeTransform(format, compress, opts);
+      : nativeTransform(format, compress, opts, maxOut);
     const chunks: Buffer[] = [];
     let settled = false;
     t.on('data', (c: Buffer) => chunks.push(c));

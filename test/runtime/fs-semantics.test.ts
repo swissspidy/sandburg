@@ -478,6 +478,8 @@ test('builtins: fs glob/BigIntStats/FileHandle/writeSync/Dir/readv/streams, net 
           await new Promise((r, j) => dir.close((e) => (e ? j(e) : r())));
           const wsErr = await new Promise((r) => fs.createWriteStream('').once('error', (e) => r(e.code)));
           assert.equal(wsErr, 'ENOENT');
+          const rsEmptyErr = await new Promise((r) => fs.createReadStream('').once('error', (e) => r(e.code)));
+          assert.equal(rsEmptyErr, 'ENOENT');
           const rs = fs.createReadStream('/app/a.ts', { autoClose: false });
           let rsFd = null;
           await new Promise((r) => { rs.once('open', (f) => { rsFd = f; }); rs.on('data', () => {}); rs.once('end', r); });
@@ -594,6 +596,16 @@ test('builtins: fs glob/BigIntStats/FileHandle/writeSync/Dir/readv/streams, net 
           assert.equal(Buffer.compare(roundTrip, bigIn), 0);
           const badErr = await new Promise((r) => zlib.gunzip(Buffer.from('not gzip'), (e) => r(e && e.code)));
           assert.equal(badErr, 'Z_DATA_ERROR');
+          // TypedArray dictionary normalizes to Buffer; stream factory ignores convenience-only maxOutputLength; immediate destroy does not fail.
+          const dictGz = zlib.createGzip({ dictionary: new Uint8Array([65, 66, 67]) });
+          dictGz.destroy();
+          const streamMaxOut = zlib.createGunzip({ maxOutputLength: 5 });
+          const streamMaxChunks = [];
+          await new Promise((r, j) => { streamMaxOut.on('data', (c) => streamMaxChunks.push(c)); streamMaxOut.once('end', r); streamMaxOut.once('error', j); streamMaxOut.end(gzBuf); });
+          assert.equal(Buffer.concat(streamMaxChunks).toString(), 'hello world');
+          const fastDestroy = zlib.createGunzip();
+          fastDestroy.write(Buffer.from('not gzip'));
+          fastDestroy.destroy();
           const t1 = process.hrtime.bigint();
           const t2 = process.hrtime.bigint();
           assert.ok(t2 >= t1);

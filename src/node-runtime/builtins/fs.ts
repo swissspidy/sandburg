@@ -838,17 +838,21 @@ export function createFs(vfs: Vfs, cwd: () => string, write?: (stream: 'stdout' 
     (Readable as unknown as Function).call(this, { encoding: enc(o) ?? undefined, highWaterMark: opts.highWaterMark });
     if (opts.autoClose === false) this.autoClose = false;
     this.path = typeof p === 'string' ? p : text(p);
-    this._resolvedPath = abs(p);
+    this._resolvedPath = '';
     this.bytesRead = 0;
     this._data = null;
     this._pos = opts.start ?? 0;
     this._end = opts.end;
-    opened(this, () => openSync(this._resolvedPath, opts.flags ?? 'r'));
+    opened(this, () => {
+      this._resolvedPath = abs(p);
+      return openSync(this._resolvedPath, opts.flags ?? 'r');
+    });
     return this;
   } as unknown as { new (p: PathLike, o?: ReadOpts): ReadStream; (p: PathLike, o?: ReadOpts): ReadStream; prototype: ReadStream };
   Object.setPrototypeOf(ReadStream.prototype, Readable.prototype);
   Object.setPrototypeOf(ReadStream, Readable);
   ReadStream.prototype._read = function (this: ReadStream, size: number) {
+    if (openErrors.has(this)) return;
     try {
       this._data ??= vfs.read(this._resolvedPath);
       const stop = Math.min(this._end === undefined ? this._data.length : this._end + 1, this._pos + size);

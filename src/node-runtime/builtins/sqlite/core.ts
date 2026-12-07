@@ -365,17 +365,6 @@ export class Handle {
       return;
     }
     const parts = splitSqlStatements(sql);
-    for (const part of parts) {
-      const stripped = part.replace(/^(?:--[^\n]*\n|\/\*[\s\S]*?\*\/|\s)+/g, '');
-      if (!stripped) continue;
-      if (/^pragma\b/i.test(stripped) && /\bquery_only\s*(?:=|\()/i.test(stripped)) throw readonlyError();
-      const stmt = db.prepare(part);
-      try {
-        if (!isReadonly(stmt, part)) throw readonlyError();
-      } finally {
-        stmt.finalize();
-      }
-    }
     const check = db.prepare('PRAGMA query_only');
     let prevQueryOnly = 0;
     try {
@@ -385,7 +374,18 @@ export class Handle {
     }
     if (!prevQueryOnly) db.exec('PRAGMA query_only = ON');
     try {
-      for (const part of parts) db.exec(part);
+      for (const part of parts) {
+        const stripped = part.replace(/^(?:--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$)|\s)+/g, '');
+        if (!stripped) continue;
+        if (/^pragma\b/i.test(stripped) && /\bquery_only\s*(?:=|\()/i.test(stripped)) throw readonlyError();
+        const stmt = db.prepare(part);
+        try {
+          if (!isReadonly(stmt, part)) throw readonlyError();
+        } finally {
+          stmt.finalize();
+        }
+        db.exec(part);
+      }
     } finally {
       if (!prevQueryOnly) {
         try {

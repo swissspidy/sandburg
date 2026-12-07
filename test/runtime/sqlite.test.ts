@@ -333,7 +333,8 @@ test('SQLite RETURNING writes persist, readOnly rejects writes, REAL stays numbe
           rw.exec('PRAGMA query_only = ON');
           const ro = new Database('/app/ret.db', { readonly: true });
           assert.equal(ro.prepare('SELECT count(*) FROM t').pluck().get(), 1);
-          ro.exec('SELECT 1');
+          ro.exec('SELECT 1; -- trailing comment');
+          ro.exec("ATTACH ':memory:' AS aux; SELECT * FROM aux.sqlite_schema; DETACH aux");
           // Read-only exec must not clear a writable sibling handle's PRAGMA query_only = ON.
           assert.equal(rw.pragma('query_only', { simple: true }), 1);
           rw.exec('PRAGMA query_only = OFF');
