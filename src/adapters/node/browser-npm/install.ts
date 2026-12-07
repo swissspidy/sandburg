@@ -144,7 +144,9 @@ export async function installInBrowser(parts: BrowserInstallPart[], registry: Re
         const bin = rawBin.replace(/^\/+/, '');
         const clean = rawFile.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
         if (!bin || bin.includes('/') || bin.includes('..') || !clean || clean.split('/').includes('..')) continue;
-        if (!Object.hasOwn(bins, bin)) bins[bin] = `${p.path}/${clean}`;
+        const target = `${p.path}/${clean}`;
+        if (!files.has(`${prefix}${target}`)) continue;
+        if (!Object.hasOwn(bins, bin)) bins[bin] = target;
       }
     }
     files.set(`${prefix}node_modules/.sandburg-bins.json`, encoder.encode(JSON.stringify(bins)));

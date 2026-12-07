@@ -42,7 +42,7 @@ const INSTALL_FLAGS = ['--ignore-scripts', '--no-audit', '--no-fund', '--omit=op
 /** Bump when the transform changes, so cached transforms are rebuilt. */
 export const TRANSFORM_VERSION = 38;
 /** Bump when what an install contains changes (e.g. WebAssembly bindings added), so installs are redone. */
-export const LAYOUT_VERSION = 20;
+export const LAYOUT_VERSION = 21;
 
 export interface InstallInfo {
   key: string;

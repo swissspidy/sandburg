@@ -450,7 +450,7 @@ function splitCommands(command: string): string[] {
       wordStart = false;
       continue;
     }
-    if (c === ';') {
+    if (c === ';' || c === '\n') {
       parts.push(cur);
       cur = '';
       wordStart = true;

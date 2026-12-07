@@ -180,4 +180,8 @@ test('expandScript keeps shell operators inside quotes, matchProxy tolerates inv
   assert.deepEqual(expandScript({}, '', 'npx node server.js "a;"').map((l) => l.words), [['node', 'server.js', 'a;']]);
   assert.deepEqual(expandScript({}, '', "node server.js # don't change; required for dev").map((l) => l.words), [['node', 'server.js']]);
   assert.deepEqual(expandScript({}, '', 'node server.js http://example.com#frag').map((l) => l.words), [['node', 'server.js', 'http://example.com#frag']]);
+  assert.deepEqual(
+    expandScript({}, '', 'cd api # use API;\nnode server.js').map((l) => [l.dir, l.words]),
+    [['api', ['node', 'server.js']]],
+  );
 });
