@@ -566,28 +566,17 @@ test('checkSources passes .yarnrc.yml and bunfig.toml to its worker, strips root
   assert.deepEqual(bunFound.map((f) => `${f.rule}:${f.message}`), ['undeclared-import:scheduler']);
 
   // Array extends merges earlier configs rather than overwriting them, root HTML scripts strip ?query,
-  // and JSONC strings keep ",]" / ",}".
-  const extended = await check({
-    'package.json': JSON.stringify({ name: 'x', description: 'a,]b,}', dependencies: { vite: '^6' } }),
-    'index.html': '<script type="module" src="/src/boot.ts?v=1"></script>',
-    'tsconfig.a.json': '{ "compilerOptions": { "paths": { "@lib/*": ["./src/lib/*"] } } }',
-    'tsconfig.b.json': '{ "compilerOptions": { "target": "ES2022" } }',
-    'tsconfig.json': '{ "extends": ["./tsconfig.a.json", "./tsconfig.b.json"], }',
-    'src/lib/util.ts': 'export const ok = 1;\n',
-    'src/boot.ts': "import { ok } from '@lib/util';\nimport missing from 'undeclared-pkg';\nconsole.log(ok, missing);\n",
-  });
-  assert.deepEqual(extended, ['imports undeclared package "undeclared-pkg" (src/boot.ts:2)']);
-  // Without array extends merging, `@lib/util` would not resolve `src/lib/util.ts` and `undeclared-in-lib` would be missed.
+  // and JSONC strings keep ",]" / ",}" inside tsconfig paths targets.
   const viaAlias = await check({
-    'package.json': JSON.stringify({ name: 'x', description: 'a,]b,}', dependencies: { vite: '^6' } }),
+    'package.json': pkg({ vite: '^6' }),
     'index.html': '<script type="module" src="/src/boot.ts?v=1"></script>',
-    'tsconfig.a.json': '{ "compilerOptions": { "paths": { "@lib/*": ["./src/lib/*"] } } }',
+    'tsconfig.a.json': '{ "compilerOptions": { "paths": { "@lib/*": ["./src/a,]b,}/*"], }, }, }',
     'tsconfig.b.json': '{ "compilerOptions": { "target": "ES2022" } }',
     'tsconfig.json': '{ "extends": ["./tsconfig.a.json", "./tsconfig.b.json"], }',
-    'src/lib/util.ts': "import ghost from 'ghost-pkg';\nexport const ok = ghost;\n",
+    'src/a,]b,}/util.ts': "import ghost from 'ghost-pkg';\nexport const ok = ghost;\n",
     'src/boot.ts': "import { ok } from '@lib/util';\nconsole.log(ok);\n",
   });
-  assert.deepEqual(viaAlias, ['imports undeclared package "ghost-pkg" (src/lib/util.ts:1)']);
+  assert.deepEqual(viaAlias, ['imports undeclared package "ghost-pkg" (src/a,]b,}/util.ts:1)']);
 
   // A later extended parent overriding baseUrl re-bases earlier paths, and an explicit empty paths: {} clears them.
   const rebased = await check({
