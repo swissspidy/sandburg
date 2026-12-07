@@ -363,3 +363,38 @@ test('mount rejects project file paths that escape the mount directory', async (
   });
   await run.dispose();
 });
+
+test('dispose aborts an in-flight install() exec, while normal install() succeeds', async () => {
+  const workDir = tempDir('sandburg-ref-');
+  let startedExec!: () => void;
+  const execStarted = new Promise<void>((r) => (startedExec = r));
+  let execSignal: AbortSignal | undefined;
+  const { docker: abortDocker } = fakeDocker({
+    exec: (_args, options) => {
+      execSignal = options.signal;
+      startedExec();
+      return new Promise((_resolve, reject) => {
+        options.signal!.addEventListener('abort', () => reject(new Error('install aborted')));
+      });
+    },
+  });
+  const abortRun = dockerReference({ workDir, docker: abortDocker })();
+  await withProxy(undefined, () => abortRun.mount(project));
+  const installing = abortRun.install().then(
+    () => null,
+    (err: unknown) => err,
+  );
+  await execStarted;
+  await abortRun.dispose();
+  assert.equal(execSignal?.aborted, true);
+  const installErr = await installing;
+  assert.ok(installErr instanceof Error);
+  assert.match(installErr.message, /install aborted/);
+
+  // Control: normal install succeeds and returns an install report.
+  const okRun = dockerReference({ workDir, docker: fakeDocker({ exec: async () => '' }).docker })();
+  await withProxy(undefined, () => okRun.mount(project));
+  const report = await okRun.install();
+  assert.equal(report.resolution, 'none');
+  await okRun.dispose();
+});

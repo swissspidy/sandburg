@@ -91,7 +91,7 @@ test('returns 400 on malformed percent-encoding and closes promptly with open ke
   t.after(closeServed);
   const bad = await get(served.url, '/sandburg/%ZZ');
   assert.equal(bad.status, 400);
-  // Open a keep-alive connection and verify close() does not hang waiting for it to idle out.
+  // Hold an active connection open with a partial HTTP request and verify close() tears it down promptly.
   const { connect } = await import('node:net');
   const u = new URL(served.url);
   const sock = connect(Number(u.port), '127.0.0.1');
@@ -99,13 +99,15 @@ test('returns 400 on malformed percent-encoding and closes promptly with open ke
   await new Promise<void>((resolve, reject) => {
     sock.once('error', reject);
     sock.once('connect', () => {
-      sock.write(`GET / HTTP/1.1\r\nHost: ${u.host}\r\nConnection: keep-alive\r\n\r\n`);
+      sock.write(`GET / HTTP/1.1\r\nHost: ${u.host}\r\n`);
+      resolve();
     });
-    sock.once('data', () => resolve());
   });
   sock.on('error', () => {});
-  const started = performance.now();
-  await closeServed();
-  assert.ok(performance.now() - started < 2_000, 'close() hung on keep-alive connection');
+  const closedInTime = await Promise.race([
+    closeServed().then(() => true),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000).unref()),
+  ]);
+  assert.equal(closedInTime, true, 'close() hung on active connection');
   sock.destroy();
 });

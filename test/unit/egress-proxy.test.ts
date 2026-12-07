@@ -383,3 +383,18 @@ test('an https: HTTPS_PROXY initiates TLS before sending Proxy-Authorization cre
     await new Promise<void>((r) => rawTcp.close(() => r()));
   }
 });
+
+test('a client flooding >256 KiB before CONNECT completes gets 413 and cancels the pending upstream socket', { timeout: 10_000 }, async () => {
+  const upstream = await upstreamProxy(() => {});
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    const answer = rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n' + 'x'.repeat(300 * 1024));
+    assert.match(await answer, / 413 /);
+    assert.match(stats.failed[0]?.reason ?? '', /too much data/);
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
+});

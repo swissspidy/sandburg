@@ -2,9 +2,9 @@
 "sandburg": patch
 ---
 
-Fix resource leaks, host routing, and networking edge cases across the orchestrator, egress gateway/proxy, `serve`, and Docker reference:
+Fix memory leaks, shutdown reliability, host routing, and proxy compatibility across sessions, `sandburg serve`, `sandburg compare`, and Docker reference runs:
 
-- Dispose Playwright `APIResponse` objects after reading bodies and following redirects in `EgressGateway` to avoid retaining every upstream response body in memory for the lifetime of a `Session`, and use retrying atomic renames with temp-file cleanup in `egress.ts` and `code-cache.ts`.
-- Require exact single-label `Host` matching in `HostServer.sandboxOf()`, attach upgrade socket error handlers before handshake writes, and drain oversized request bodies cleanly.
-- Support IPv6 `HTTPS_PROXY` hostnames, `NO_PROXY=*`, and bounded CONNECT header/pre-connect buffering in `EgressProxy`.
-- Abort early `checkSources` workers when the ready phase finishes early, avoid leaking abort/wake/unsubscribe listeners in `checks`, `batch`, and `collect-garbage`, close keep-alive connections promptly in `serve`, harden path containment and signal/timer cleanup in `dockerReference`, and prevent double-close / skipped-close in `compare`.
+- Lower memory use during long sessions by releasing cached upstream responses after reading them, and keep disk cache writes atomic and clean on failures.
+- Prevent cross-sandbox host routing mismatches and handle malformed or oversized incoming requests and WebSocket upgrades cleanly.
+- Improve proxy compatibility with TLS `https:` upstream proxies, IPv6 proxy hostnames, `NO_PROXY=*` / bracketed IPv6 exclusions, and bounded tunnel handshakes.
+- Make shutdown and cancellation reliable across `sandburg serve`, `sandburg compare`, sessions, checks, batches, and Docker reference runs (including aborting in-flight installs and validating mounted file paths).

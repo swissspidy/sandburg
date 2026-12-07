@@ -92,34 +92,59 @@ export class EgressProxy {
     policy.stats.tunneled = (policy.stats.tunneled ?? 0) + 1;
     // The browser hangs up while the connection upstream is still being made: it goes too. Its
     // socket is read meanwhile to see that (what it sends before the answer goes upstream after).
+    const earlyOverflow = 'client sent too much data before CONNECT completed';
+    if (head.length > MAX_EARLY_BYTES) {
+      record(policy.stats.failed, { url: origin, method: 'CONNECT', reason: earlyOverflow });
+      socket.end('HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n');
+      socket.resume();
+      return;
+    }
     let opening: Socket | null = null;
-    const early: Buffer[] = [head];
+    let aborted = false;
+    let rejectedEarly = false;
+    const early: Buffer[] = head.length ? [head] : [];
     let earlyBytes = head.length;
-    const keep = (chunk: Buffer) => {
-      early.push(chunk);
-      earlyBytes += chunk.length;
-      if (earlyBytes >= MAX_EARLY_BYTES) socket.pause();
-    };
     // With an error: a connect still under way settles (tcp waits for `connect` or `error` alone).
-    const hungUp = () => opening?.destroy(new Error('the browser hung up before the connection upstream was made'));
+    const hungUp = () => {
+      aborted = true;
+      opening?.destroy(new Error('the browser hung up before the connection upstream was made'));
+    };
     const waited = () => {
       socket.off('data', keep);
       socket.off('end', hungUp);
       socket.off('close', hungUp);
       socket.pause();
     };
+    const keep = (chunk: Buffer) => {
+      if (aborted) return;
+      earlyBytes += chunk.length;
+      if (earlyBytes > MAX_EARLY_BYTES) {
+        aborted = true;
+        rejectedEarly = true;
+        waited();
+        early.length = 0;
+        opening?.destroy(new Error(earlyOverflow));
+        record(policy.stats.failed, { url: origin, method: 'CONNECT', reason: earlyOverflow });
+        socket.end('HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n');
+        socket.resume();
+        return;
+      }
+      early.push(chunk);
+    };
     socket.on('data', keep);
     socket.once('end', hungUp);
     socket.once('close', hungUp);
     openUpstream(host, port, (upstream) => {
+      if (aborted) return void upstream.destroy(new Error('CONNECT aborted before upstream was ready'));
       opening = upstream;
       this.track(upstream);
     })
       .then((upstream) => {
         waited();
-        if (socket.destroyed || socket.readableEnded) return void upstream.destroy();
+        if (aborted || socket.destroyed || socket.readableEnded) return void upstream.destroy();
         socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         for (const chunk of early) if (chunk.length) upstream.write(chunk);
+        early.length = 0;
         upstream.pipe(socket);
         socket.pipe(upstream);
         const close = () => {
@@ -131,7 +156,8 @@ export class EgressProxy {
       })
       .catch((err: Error) => {
         waited();
-        if (socket.destroyed || socket.readableEnded) return void socket.destroy(); // the browser's own hang-up, not a failure
+        if (rejectedEarly) return;
+        if (aborted || socket.destroyed || socket.readableEnded) return void socket.destroy(); // the browser's own hang-up, not a failure
         record(policy.stats.failed, { url: origin, method: 'CONNECT', reason: err.message });
         socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
         socket.resume();
