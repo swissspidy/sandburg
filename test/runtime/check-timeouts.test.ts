@@ -299,8 +299,12 @@ test('in the page: missing elements fail .not and empty checks, toHaveAttribute 
       await expect(missing).not.toBeVisible({ timeout: 100 });
       await expect(missing).toBeHidden({ timeout: 100 });
 
-      // toHaveAttribute(name, { timeout }) treats the 2nd arg as options, not expected value.
+      // toHaveAttribute(name, { timeout }) treats the 2nd arg as options, supports ignoreCase, and matches cross-realm RegExp.
       await expect(app.locator('#mid')).toHaveAttribute('data-flag', { timeout: 200 });
+      await expect(app.locator('#mid')).toHaveAttribute('id', 'MID', { ignoreCase: true });
+      await mustFail(() => expect(app.locator('#mid')).toHaveAttribute('id', 'MID', { timeout: 100 }), 'toHaveAttribute case-sensitive');
+      await expect(app.locator('#mid')).toHaveAttribute('id', await app.evaluate(() => /^mid$/));
+      await mustFail(async () => expect(app.locator('#mid')).toHaveAttribute('id', await app.evaluate(() => /^other$/), { timeout: 100 }), 'toHaveAttribute cross-realm regex mismatch');
 
       // Disabled input is not editable.
       await expect(app.locator('#dis')).not.toBeEditable({ timeout: 200 });

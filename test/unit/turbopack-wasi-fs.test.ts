@@ -108,8 +108,8 @@ test('wakeful poll_oneoff and shared.cjs imports handle high-address negative i3
     };
   };
 
-  // >2 GiB ArrayBuffer so high addresses appear as negative signed 32-bit integers from WebAssembly.
-  const buffer = new ArrayBuffer(0x80000100);
+  // >2 GiB ArrayBuffer (with 4 KiB headroom for long platform temp paths) so high addresses appear as negative signed i32.
+  const buffer = new ArrayBuffer(0x80001000);
   const memory = { buffer };
   const view = new DataView(buffer);
   const base = 0x80000000;

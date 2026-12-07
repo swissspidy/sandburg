@@ -204,9 +204,11 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
         return { pass: n === expected, received: n };
       },
     }),
-    toHaveAttribute: (name: string, value?: Text | { timeout?: number }) => {
+    toHaveAttribute: (name: string, value?: Text | { timeout?: number; ignoreCase?: boolean }, options?: { timeout?: number; ignoreCase?: boolean }) => {
       // A plain object as the 2nd argument is the options bag ({ timeout }), not an expected attribute value.
-      const expected = typeof value === 'string' || value instanceof RegExp ? value : undefined;
+      const isPattern = typeof value === 'object' && value !== null && isRegExp(value);
+      const expected = typeof value === 'string' || isPattern ? value : undefined;
+      const ignoreCase = Boolean((expected === undefined ? (value as { ignoreCase?: boolean } | undefined) : options)?.ignoreCase);
       return {
         name: 'toHaveAttribute',
         label: 'Expected',
@@ -215,7 +217,14 @@ function locatorMatchers(locator: Locator): Record<string, (...args: never[]) =>
           const el = one();
           if (!el) return missing();
           const v = el.getAttribute(name);
-          const pass = v !== null && (expected === undefined || (expected instanceof RegExp ? matchesText(v, expected) : v === expected));
+          const pass =
+            v !== null &&
+            (expected === undefined ||
+              (isPattern
+                ? matchesText(v, expected as RegExp, ignoreCase)
+                : ignoreCase
+                  ? v.toLowerCase() === (expected as string).toLowerCase()
+                  : v === expected));
           return { pass, received: v };
         },
       };
