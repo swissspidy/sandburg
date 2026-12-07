@@ -8,10 +8,11 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { request as playwrightRequest, type APIRequestContext, type BrowserContext, type CDPSession, type Frame, type Page } from 'playwright-core';
 import type { NetworkEntry } from '../types.ts';
+import { renameRetrying } from '../rename-retrying.ts';
 import { traceTransfer } from '../transfer-trace.ts';
 
 export interface EgressOptions {
@@ -320,23 +321,29 @@ export class EgressGateway {
     // root-relative imports, so module resolution is unaffected.
     let target = url;
     let res = await api.fetch(target, { method, headers, maxRedirects: 0, timeout: 60_000 });
-    for (let hop = 0; res.status() >= 300 && res.status() < 400 && res.headers().location; hop++) {
-      if (hop === 5) throw new Error(`too many redirects from ${url}`);
-      target = new URL(res.headers().location, target).href;
-      if (!allowed(new URL(target).origin)) throw new Error(`redirect to non-allowlisted origin: ${target}`);
-      res = await api.fetch(target, { method, headers, maxRedirects: 0, timeout: 60_000 });
+    let response: CachedResponse;
+    try {
+      for (let hop = 0; res.status() >= 300 && res.status() < 400 && res.headers().location; hop++) {
+        if (hop === 5) throw new Error(`too many redirects from ${url}`);
+        target = new URL(res.headers().location, target).href;
+        if (!allowed(new URL(target).origin)) throw new Error(`redirect to non-allowlisted origin: ${target}`);
+        await res.dispose().catch(() => {});
+        res = await api.fetch(target, { method, headers, maxRedirects: 0, timeout: 60_000 });
+      }
+      response = {
+        status: res.status(),
+        headers: Object.fromEntries(
+          res
+            .headersArray()
+            .filter((h) => !HOP_HEADERS.has(h.name.toLowerCase()))
+            .map((h) => [h.name.toLowerCase(), h.value]),
+        ),
+        body: await res.body(),
+      };
+    } finally {
+      await res.dispose().catch(() => {});
     }
-    const response: CachedResponse = {
-      status: res.status(),
-      headers: Object.fromEntries(
-        res
-          .headersArray()
-          .filter((h) => !HOP_HEADERS.has(h.name.toLowerCase()))
-          .map((h) => [h.name.toLowerCase(), h.value]),
-      ),
-      body: await res.body(),
-    };
-    if (cacheable(response.status)) await writeCache(path, url, response);
+    if (cacheable(response.status)) await writeCache(path, url, response).catch(() => {});
     return response;
   }
 
@@ -344,7 +351,10 @@ export class EgressGateway {
     if (!this.upstream) {
       const server = process.env.HTTPS_PROXY ?? process.env.https_proxy;
       const bypass = process.env.NO_PROXY ?? process.env.no_proxy;
-      this.upstream = playwrightRequest.newContext({ proxy: server ? { server, bypass } : undefined });
+      this.upstream = playwrightRequest.newContext({ proxy: server ? { server, bypass } : undefined }).catch((err) => {
+        this.upstream = null;
+        throw err;
+      });
     }
     return this.upstream;
   }
@@ -366,10 +376,15 @@ export async function writeCache(path: string, url: string, response: CachedResp
   const meta: CacheMeta = { url, status: response.status, headers: response.headers, body: createHash('sha256').update(response.body).digest('hex') };
   // Body first, metadata last: a reader only trusts entries whose metadata exists.
   const tmp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}`;
-  await writeFile(`${tmp}.body`, response.body);
-  await rename(`${tmp}.body`, `${path}.body`);
-  await writeFile(`${tmp}.json`, JSON.stringify(meta));
-  await rename(`${tmp}.json`, `${path}.json`);
+  try {
+    await writeFile(`${tmp}.body`, response.body);
+    await renameRetrying(`${tmp}.body`, `${path}.body`);
+    await writeFile(`${tmp}.json`, JSON.stringify(meta));
+    await renameRetrying(`${tmp}.json`, `${path}.json`);
+  } finally {
+    await rm(`${tmp}.body`, { force: true }).catch(() => {});
+    await rm(`${tmp}.json`, { force: true }).catch(() => {});
+  }
 }
 
 /**

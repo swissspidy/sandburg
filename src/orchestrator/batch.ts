@@ -216,8 +216,16 @@ export async function runBatch(session: Session, items: BatchItem[], options: Ba
         waitedForMemory = true;
         // An app that ends frees its memory, but so may the others as they go on: look again in a while.
         await new Promise<void>((r) => {
-          const timer = setTimeout(r, MEMORY_POLL_MS);
-          wake.push(() => (clearTimeout(timer), r()));
+          const onWake = () => {
+            clearTimeout(timer);
+            r();
+          };
+          const timer = setTimeout(() => {
+            const idx = wake.indexOf(onWake);
+            if (idx >= 0) wake.splice(idx, 1);
+            r();
+          }, MEMORY_POLL_MS);
+          wake.push(onWake);
         });
       } else break;
     }

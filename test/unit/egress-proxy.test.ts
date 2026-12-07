@@ -291,3 +291,127 @@ test("an HTTPS_PROXY password that does not percent-decode fails its CONNECT wit
     await proxy.close();
   }
 });
+
+test('an upstream proxy sending unbounded CONNECT headers without CRLFCRLF fails with 502', { timeout: 10_000 }, async () => {
+  const upstream = await upstreamProxy((sock) => {
+    sock.write('HTTP/1.1 200 OK\r\nX-Pad: ' + 'a'.repeat(20_000));
+  });
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    assert.match(await rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'), / 502 /);
+    assert.match(stats.failed[0]?.reason ?? '', /exceeded/);
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
+});
+
+test('NO_PROXY=* bypasses HTTPS_PROXY', { timeout: 10_000 }, async () => {
+  let hitUpstream = false;
+  const upstream = await upstreamProxy((sock) => {
+    hitUpstream = true;
+    sock.end('HTTP/1.1 500 Nope\r\n\r\n');
+  });
+  const prevNoProxy = process.env.NO_PROXY;
+  process.env.NO_PROXY = '*';
+  const target = createServer((sock) => sock.end('direct'));
+  await new Promise<void>((r) => target.listen(0, '127.0.0.1', r));
+  const targetPort = (target.address() as { port: number }).port;
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    const res = await rawRequest(proxy.port, `CONNECT 127.0.0.1:${targetPort} HTTP/1.1\r\nHost: 127.0.0.1:${targetPort}\r\n\r\n`);
+    assert.match(res, / 200 /);
+    assert.equal(hitUpstream, false);
+  } finally {
+    if (prevNoProxy === undefined) delete process.env.NO_PROXY;
+    else process.env.NO_PROXY = prevNoProxy;
+    upstream.restore();
+    await proxy.close();
+    await new Promise<void>((r) => target.close(() => r()));
+  }
+});
+
+test('an upstream proxy sending >16 KiB CONNECT headers terminated in a single chunk still fails with 502', { timeout: 10_000 }, async () => {
+  const upstream = await upstreamProxy((sock) => {
+    sock.write('HTTP/1.1 200 OK\r\nX-Pad: ' + 'a'.repeat(20_000) + '\r\n\r\n');
+  });
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    assert.match(await rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'), / 502 /);
+    assert.match(stats.failed[0]?.reason ?? '', /exceeded/);
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
+});
+
+test('an https: HTTPS_PROXY initiates TLS before sending Proxy-Authorization credentials', { timeout: 10_000 }, async () => {
+  const received: Buffer[] = [];
+  const rawTcp = createServer((sock) => {
+    sock.on('error', () => {});
+    sock.on('data', (chunk: Buffer) => {
+      received.push(chunk);
+      sock.end();
+    });
+  });
+  await new Promise<void>((r) => rawTcp.listen(0, '127.0.0.1', r));
+  const rawPort = (rawTcp.address() as { port: number }).port;
+  const saved = Object.fromEntries(['HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy'].map((k) => [k, process.env[k]]));
+  for (const k of Object.keys(saved)) delete process.env[k];
+  process.env.HTTPS_PROXY = `https://alice:supersecret@127.0.0.1:${rawPort}`;
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    assert.match(await rawRequest(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'), / 502 /);
+    const wire = Buffer.concat(received);
+    assert.ok(wire.length > 0 && wire[0] === 0x16, 'expected TLS ClientHello (0x16), not plaintext HTTP');
+    assert.ok(!wire.toString('latin1').includes('Proxy-Authorization'));
+    assert.ok(!wire.toString('latin1').includes('supersecret'));
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await proxy.close();
+    await new Promise<void>((r) => rawTcp.close(() => r()));
+  }
+});
+
+test('a client flooding >256 KiB before CONNECT completes gets 413, cancels upstream, and drains extra unread data cleanly', { timeout: 10_000 }, async () => {
+  const upstream = await upstreamProxy(() => {});
+  const stats = newEgressStats();
+  const proxy = new EgressProxy(() => true, stats);
+  await proxy.listen();
+  try {
+    const { connect } = await import('node:net');
+    const sock = connect(proxy.port, '127.0.0.1');
+    sock.on('error', () => {});
+    const chunks: Buffer[] = [];
+    const response = new Promise<string>((resolve) => {
+      sock.on('data', (c: Buffer) => chunks.push(c));
+      sock.once('end', () => resolve(Buffer.concat(chunks).toString('latin1')));
+    });
+    const closed = new Promise<void>((resolve) => sock.once('close', () => resolve()));
+    await new Promise<void>((resolve) => sock.once('connect', resolve));
+    sock.write('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n');
+    const waiting = await upstream.connected;
+    // Cross 256 KiB after dialing has started, then send extra trailing data and half-close.
+    sock.write('x'.repeat(270 * 1024));
+    sock.write('y'.repeat(16 * 1024));
+    sock.end();
+    assert.match(await response, / 413 /);
+    await closed;
+    if (!waiting.closed) await new Promise((r) => waiting.once('close', r));
+    assert.match(stats.failed[0]?.reason ?? '', /too much data/);
+  } finally {
+    upstream.restore();
+    await proxy.close();
+  }
+});

@@ -76,11 +76,19 @@ export async function serve(options: ServeOptions): Promise<Served> {
     // another address, chosen with --host, any name is (a reverse proxy's, a LAN name).
     if (!name || (onLoopback && !isLoopback(name))) return void res.writeHead(403, { 'content-type': 'text/plain' }).end('forbidden host');
     if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405).end();
-    const path = new URL(req.url ?? '/', 'http://x').pathname;
+    const parsed = URL.parse(req.url ?? '/', 'http://x');
+    if (!parsed) return void res.writeHead(400).end();
+    const path = parsed.pathname;
     if (path === '/' || path === '/index.html') return void res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }).end(PAGE);
     if (path === PROJECT_JSON) return void res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-cache' }).end(project);
     if (path.startsWith('/sandburg/')) {
-      const file = normalize(join(runtimeDir, decodeURIComponent(path.slice('/sandburg/'.length))));
+      let rel: string;
+      try {
+        rel = decodeURIComponent(path.slice('/sandburg/'.length));
+      } catch {
+        return void res.writeHead(400).end();
+      }
+      const file = normalize(join(runtimeDir, rel));
       if (!file.startsWith(runtimeDir + sep)) return void res.writeHead(404).end();
       const body = await readFile(file).catch(() => null);
       if (!body) return void res.writeHead(404).end();
@@ -103,7 +111,10 @@ export async function serve(options: ServeOptions): Promise<Served> {
   const shown = ['127.0.0.1', '::1', 'localhost', '0.0.0.0', '::'].includes(listenHost) ? 'localhost' : listenHost.includes(':') ? `[${listenHost}]` : listenHost;
   return {
     url: `http://${shown}:${port}/`,
-    close: () => new Promise<void>((done) => server.close(() => done())),
+    close: () => {
+      server.closeAllConnections();
+      return new Promise<void>((done) => server.close(() => done()));
+    },
   };
 }
 
@@ -167,12 +178,16 @@ export async function serveMain(argv: string[]): Promise<number> {
   say(`Serving ${project.name} (${project.framework}) at ${served.url}`);
   say("The app runs in your browser: its packages install from the npm registry, and its requests are your browser's, with no egress allowlist (unlike sandburg run). No checks run.");
   if (!isLoopback(host)) {
-    const at = new URL(served.url).port;
+    const at = new URL(served.url).port || '80';
     warn(`warning: listening on ${host}, not on 127.0.0.1: whoever reaches it gets the project's source and runs its app. Browsers need HTTPS or localhost for the runtime; forwarding the port over SSH instead (ssh -N -L ${at}:localhost:${at} user@this-machine, from your own) keeps it on localhost.`);
   }
   say('Press Ctrl-C to stop.');
   await new Promise<void>((done) => {
-    const stop = () => done();
+    const stop = () => {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+      done();
+    };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
   });

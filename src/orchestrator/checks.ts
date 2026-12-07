@@ -254,11 +254,13 @@ async function checksIn(input: ChecksInput, progress: ChecksProgress, phase: Abo
           const configured = input.expectTimeoutMs ? expect.configure({ timeout: input.expectTimeoutMs }) : expect;
           const checkExpect = stoppable(input.appIdle && input.expectTimeoutMs ? settlingExpect(expect, input.expectTimeoutMs, input.appIdle) : configured, signal);
           const timer = setTimeout(() => timeout.abort(named('TimeoutError', `check "${name}" timed out`)), input.checkTimeoutMs);
+          const abort = aborted(signal);
           try {
             work = withSignal(signal, () => Promise.resolve().then(() => fn({ app, page, expect: checkExpect, appUrl, signal })));
-            await Promise.race([work, aborted(signal)]);
+            await Promise.race([work, abort.promise]);
           } finally {
             clearTimeout(timer);
+            abort.cancel();
           }
           return { status: 'passed' };
         },
@@ -606,12 +608,22 @@ async function timed(check: Planned, fn: () => Promise<{ status: CheckStatus; me
   }
 }
 
-/** Rejects with the signal's reason once it aborts. */
-function aborted(signal: AbortSignal): Promise<never> {
-  return new Promise((_, reject) => {
+/** Rejects with the signal's reason once it aborts; cancel() removes the listener when not needed. */
+function aborted(signal: AbortSignal): { promise: Promise<never>; cancel: () => void } {
+  let onAbort: (() => void) | null = null;
+  const promise = new Promise<never>((_, reject) => {
     if (signal.aborted) reject(signal.reason);
-    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    else {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   });
+  return {
+    promise,
+    cancel: () => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    },
+  };
 }
 
 function reasonOf(signal: AbortSignal): string {

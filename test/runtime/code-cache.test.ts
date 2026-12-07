@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright-core';
@@ -124,6 +124,16 @@ test('entries on disk: by the script text, the browser and the salt; a damaged o
     // A directory it cannot write: the code is still produced, and used.
     await writeFile(join(dir, 'file'), '');
     assert.ok(await new CodeCache(browser, 'flags', join(dir, 'file', 'sub')).prepare(script()));
+    // When rename fails (target path is a directory), the produced code is still returned and no .tmp file is left behind.
+    const blockerDir = await mkdtemp(join(tmpdir(), 'sandburg-code-cache-rename-'));
+    try {
+      await mkdir(join(blockerDir, file));
+      assert.ok(await new CodeCache(browser, 'flags', blockerDir).prepare(script()));
+      const leftoverTmp = (await readdir(blockerDir)).filter((n) => n.endsWith('.tmp'));
+      assert.deepEqual(leftoverTmp, []);
+    } finally {
+      await rm(blockerDir, { recursive: true, force: true });
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

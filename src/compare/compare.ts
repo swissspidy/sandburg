@@ -158,7 +158,7 @@ export async function compare(session: Session, items: BatchItem[], options: Com
     schemaVersion: 1,
     createdAt: new Date().toISOString(),
     runtime: [...new Set(browserRun.results.map((r) => `${r.runtime.name} ${r.runtime.version}`))].sort().join(', '),
-    reference: `${referenceRun.results[0]?.runtime.name} ${referenceRun.results[0]?.runtime.version}`,
+    reference: referenceRun.results[0] ? `${referenceRun.results[0].runtime.name} ${referenceRun.results[0].runtime.version}` : options.reference.name,
     vcpus,
     vcpuHourUsd,
     overall: rates(comparable),

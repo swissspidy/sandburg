@@ -63,3 +63,75 @@ test('checks a checks phase out of time skipped are not listed as failed', async
   const report = await compare(session, [{ project: 'late', label: 'late' }], { reference: { name: 'docker', factory: () => ({}) as NodeRuntime }, prewarm: false, batchDir: tempDir('sandburg-compare-'), vcpus: 1 });
   assert.deepEqual(report.pairs[0].browser.failedChecks, ['hangs', 'breaks']);
 });
+
+test('empty compare avoids undefined reference label and renderReport escapes table delimiters in labels', async () => {
+  const { renderReport } = await import('../../src/compare/report.ts');
+  const session = fakeSession({ 'a|b\nc': ['passed', 'failed'] });
+  const empty = await compare(session, [], { reference: { name: 'docker', factory: () => ({}) as NodeRuntime }, prewarm: false, batchDir: tempDir('sandburg-compare-'), vcpus: 1 });
+  assert.equal(empty.reference, 'docker');
+  const report = await compare(session, [{ project: 'a|b\nc', label: 'a|b\nc' }], { reference: { name: 'docker', factory: () => ({}) as NodeRuntime }, prewarm: false, batchDir: tempDir('sandburg-compare-'), vcpus: 1 });
+  const md = renderReport(report);
+  assert.ok(md.includes('| a\\|b c |'), md);
+});
+
+test('Session.close() shares one shutdown across concurrent callers and still closes host and egress on error', async () => {
+  const { Session } = await import('../../src/orchestrator/session.ts');
+  const dir = tempDir('sandburg-session-close-');
+  const session = new Session({ cacheDir: dir, storeDir: dir, codeCacheDir: null });
+  const s = session as unknown as {
+    browser: { close: () => Promise<void> } | null;
+    host: { close: () => Promise<void> };
+    egress: { close: () => Promise<void> };
+  };
+  let finishBrowser!: () => void;
+  let browserCloses = 0;
+  let hostCloses = 0;
+  let egressCloses = 0;
+  s.browser = {
+    close: () => {
+      browserCloses++;
+      return new Promise<void>((r) => (finishBrowser = r));
+    },
+  };
+  s.host = { close: async () => void hostCloses++ };
+  s.egress = { close: async () => void egressCloses++ };
+
+  let firstDone = false;
+  let secondDone = false;
+  const p1 = session.close().then(() => (firstDone = true));
+  const p2 = session.close().then(() => (secondDone = true));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(firstDone, false);
+  assert.equal(secondDone, false);
+  assert.equal(hostCloses, 0);
+  assert.equal(egressCloses, 0);
+  finishBrowser();
+  await Promise.all([p1, p2]);
+  assert.equal(browserCloses, 1);
+  assert.equal(hostCloses, 1);
+  assert.equal(egressCloses, 1);
+
+  // A rejecting browser.close() still closes host and egress, retains the browser handle, and retries browser.close() on the next close().
+  const s2 = new Session({ cacheDir: dir, storeDir: dir, codeCacheDir: null });
+  const raw2 = s2 as unknown as typeof s;
+  let browser2 = 0;
+  let host2 = 0;
+  let egress2 = 0;
+  raw2.browser = {
+    close: async () => {
+      if (++browser2 === 1) throw new Error('browser close failed');
+    },
+  };
+  raw2.host = { close: async () => void host2++ };
+  raw2.egress = { close: async () => void egress2++ };
+  await assert.rejects(s2.close(), /browser close failed/);
+  assert.equal(browser2, 1);
+  assert.equal(host2, 1);
+  assert.equal(egress2, 1);
+  assert.ok(raw2.browser !== null);
+  await s2.close();
+  assert.equal(browser2, 2);
+  assert.equal(host2, 2);
+  assert.equal(egress2, 2);
+  assert.equal(raw2.browser, null);
+});

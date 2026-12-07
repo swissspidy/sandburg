@@ -11,8 +11,9 @@
  * proxy credentials with a service worker's script fetch.)
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { connect, isIPv6, type Socket } from 'node:net';
+import { connect, isIP, isIPv6, type Socket } from 'node:net';
 import type { AddressInfo } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 import type { Duplex } from 'node:stream';
 import { record, type EgressStats, type OriginMatcher } from './egress.ts';
 
@@ -91,29 +92,60 @@ export class EgressProxy {
     policy.stats.tunneled = (policy.stats.tunneled ?? 0) + 1;
     // The browser hangs up while the connection upstream is still being made: it goes too. Its
     // socket is read meanwhile to see that (what it sends before the answer goes upstream after).
+    const earlyOverflow = 'client sent too much data before CONNECT completed';
+    if (head.length > MAX_EARLY_BYTES) {
+      record(policy.stats.failed, { url: origin, method: 'CONNECT', reason: earlyOverflow });
+      socket.end('HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n');
+      socket.resume();
+      return;
+    }
     let opening: Socket | null = null;
-    const early: Buffer[] = [head];
-    const keep = (chunk: Buffer) => early.push(chunk);
+    let aborted = false;
+    let rejectedEarly = false;
+    const early: Buffer[] = head.length ? [head] : [];
+    let earlyBytes = head.length;
     // With an error: a connect still under way settles (tcp waits for `connect` or `error` alone).
-    const hungUp = () => opening?.destroy(new Error('the browser hung up before the connection upstream was made'));
+    const hungUp = () => {
+      aborted = true;
+      opening?.destroy(new Error('the browser hung up before the connection upstream was made'));
+    };
     const waited = () => {
       socket.off('data', keep);
       socket.off('end', hungUp);
       socket.off('close', hungUp);
       socket.pause();
     };
+    const keep = (chunk: Buffer) => {
+      if (aborted) return;
+      earlyBytes += chunk.length;
+      if (earlyBytes > MAX_EARLY_BYTES) {
+        aborted = true;
+        rejectedEarly = true;
+        waited();
+        early.length = 0;
+        opening?.destroy(new Error(earlyOverflow));
+        record(policy.stats.failed, { url: origin, method: 'CONNECT', reason: earlyOverflow });
+        socket.end('HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n');
+        socket.resume();
+        return;
+      }
+      early.push(chunk);
+    };
     socket.on('data', keep);
     socket.once('end', hungUp);
     socket.once('close', hungUp);
     openUpstream(host, port, (upstream) => {
+      if (aborted) return void upstream.destroy(new Error('CONNECT aborted before upstream was ready'));
       opening = upstream;
       this.track(upstream);
     })
       .then((upstream) => {
+        if (rejectedEarly) return void upstream.destroy();
         waited();
-        if (socket.destroyed || socket.readableEnded) return void upstream.destroy();
+        if (aborted || socket.destroyed || socket.readableEnded) return void upstream.destroy();
         socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         for (const chunk of early) if (chunk.length) upstream.write(chunk);
+        early.length = 0;
         upstream.pipe(socket);
         socket.pipe(upstream);
         const close = () => {
@@ -124,10 +156,12 @@ export class EgressProxy {
         socket.on('error', close);
       })
       .catch((err: Error) => {
+        if (rejectedEarly) return;
         waited();
-        if (socket.destroyed || socket.readableEnded) return void socket.destroy(); // the browser's own hang-up, not a failure
+        if (aborted || socket.destroyed || socket.readableEnded) return void socket.destroy(); // the browser's own hang-up, not a failure
         record(policy.stats.failed, { url: origin, method: 'CONNECT', reason: err.message });
         socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+        socket.resume();
       });
   }
 
@@ -138,6 +172,10 @@ export class EgressProxy {
   }
 }
 
+/** Bound on client data buffered before an upstream CONNECT completes (pauses socket beyond this). */
+const MAX_EARLY_BYTES = 256 * 1024;
+/** Bound on an upstream proxy's CONNECT response header block. */
+const MAX_CONNECT_HEADER = 16 * 1024;
 /** The longest CONNECT target taken: a DNS name (253) or a bracketed IPv6 literal, a colon and a port. */
 const MAX_TARGET = 261;
 /** A DNS name: dot-separated labels of letters, digits, '-' and '_' (1-63 characters each). */
@@ -192,7 +230,7 @@ function openUpstream(host: string, port: number, track: (s: Socket) => void): P
     return Promise.reject(new Error("HTTPS_PROXY's user name or password is not percent-encoded"));
   }
   const authority = host.includes(':') ? `[${host}]` : host;
-  return tcp(p.hostname, Number(p.port || 80), track).then(
+  return dialProxy(p, track).then(
     (sock) =>
       new Promise<Socket>((resolve, reject) => {
         // The proxy closes without answering, or never answers: the tunnel fails, and is recorded.
@@ -209,7 +247,14 @@ function openUpstream(host: string, port: number, track: (s: Socket) => void): P
         const onData = (chunk: Buffer) => {
           buf += chunk.toString('latin1');
           const end = buf.indexOf('\r\n\r\n');
-          if (end === -1) return;
+          if (end === -1) {
+            if (buf.length > MAX_CONNECT_HEADER) fail(new Error(`upstream proxy CONNECT response headers exceeded ${MAX_CONNECT_HEADER} bytes`));
+            return;
+          }
+          if (end + 4 > MAX_CONNECT_HEADER) {
+            fail(new Error(`upstream proxy CONNECT response headers exceeded ${MAX_CONNECT_HEADER} bytes`));
+            return;
+          }
           clearTimeout(timer);
           sock.off('data', onData);
           sock.off('error', fail);
@@ -235,6 +280,22 @@ function openUpstream(host: string, port: number, track: (s: Socket) => void): P
   );
 }
 
+function dialProxy(p: URL, track: (s: Socket) => void): Promise<Socket> {
+  if (p.protocol !== 'http:' && p.protocol !== 'https:') return Promise.reject(new Error(`unsupported HTTPS_PROXY scheme: ${p.protocol}`));
+  const proxyHost = p.hostname.replace(/^\[(.*)\]$/, '$1');
+  const proxyPort = Number(p.port || (p.protocol === 'https:' ? 443 : 80));
+  if (p.protocol === 'http:') return tcp(proxyHost, proxyPort, track);
+  return new Promise((resolve, reject) => {
+    const sock = tlsConnect({ host: proxyHost, port: proxyPort, servername: isIP(proxyHost) ? undefined : proxyHost }, () => {
+      sock.setTimeout(0);
+      resolve(sock);
+    });
+    track(sock);
+    sock.setTimeout(UPSTREAM_CONNECT_MS, () => sock.destroy(new Error(`connect to ${proxyHost}:${proxyPort} timed out`)));
+    sock.once('error', reject);
+  });
+}
+
 function tcp(host: string, port: number, track: (s: Socket) => void): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const sock = connect(port, host, () => {
@@ -250,9 +311,10 @@ function tcp(host: string, port: number, track: (s: Socket) => void): Promise<So
 
 function noProxy(host: string): boolean {
   const list = (process.env.NO_PROXY ?? process.env.no_proxy ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-  const h = host.toLowerCase();
+  const h = host.toLowerCase().replace(/^\[(.*)\]$/, '$1');
   return list.some((entry) => {
-    const e = entry.replace(/^\*?\./, '');
+    if (entry === '*') return true;
+    const e = entry.replace(/^\[(.*)\]$/, '$1').replace(/^\*?\./, '');
     return h === e || h.endsWith(`.${e}`);
   });
 }
