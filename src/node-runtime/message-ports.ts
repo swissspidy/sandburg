@@ -44,7 +44,14 @@ const decoder = new TextDecoder();
 
 function inbox(sab: SharedArrayBuffer, side: 0 | 1) {
   const base = side * INBOX;
-  return { h: new Int32Array(sab, base, HEADER), data: new Uint8Array(sab, base + HEADER * 4, INBOX - HEADER * 4), view: new DataView(sab, base + HEADER * 4, INBOX - HEADER * 4) };
+  const bodyOffset = base + HEADER * 4;
+  const bodyLength = INBOX - HEADER * 4;
+  return {
+    h: new Int32Array(sab, base, HEADER),
+    data: new Uint8Array(sab, bodyOffset, bodyLength),
+    words: new Int32Array(sab, bodyOffset, bodyLength >> 2),
+    view: new DataView(sab, bodyOffset, bodyLength),
+  };
 }
 
 /** Whether JSON keeps a value as a structured clone would (bounded against exponential DAGs). */
@@ -61,7 +68,7 @@ function jsonSafe(v: unknown, depth = 0, budget = { left: 10_000 }): boolean {
 
 /** Writes a message into the other side's inbox; returns its sequence number and a rollback hook if postMessage throws. */
 function send(mb: Mailbox, message: unknown, hasTransfer: boolean): { seq: number; abort: () => void } {
-  const { h, data, view } = inbox(mb.sab, mb.side === 0 ? 1 : 0);
+  const { h, data, words, view } = inbox(mb.sab, mb.side === 0 ? 1 : 0);
   const seq = Atomics.add(h, H_SEQ, 1) + 1;
   const body = hasTransfer ? null : message === undefined ? null : jsonSafe(message) ? encoder.encode(JSON.stringify(message)) : null;
   const size = 8 + (body ? (body.length + 3) & ~3 : 0);
@@ -78,7 +85,7 @@ function send(mb: Mailbox, message: unknown, hasTransfer: boolean): { seq: numbe
     Atomics.store(h, H_FULL, 1);
     return { seq, abort: () => {} };
   }
-  view.setInt32(at, seq, true);
+  Atomics.store(words, at >> 2, seq);
   view.setInt32(at + 4, hasTransfer ? GAP : body ? body.length : message === undefined ? UNDEFINED : GAP, true);
   if (body) data.set(body, at + 8);
   Atomics.store(h, H_WRITE, at + size);
@@ -86,18 +93,18 @@ function send(mb: Mailbox, message: unknown, hasTransfer: boolean): { seq: numbe
   return {
     seq,
     abort: () => {
-      // Mark seq as SKIP while keeping length intact so peek() advances past the exact entry size.
-      view.setInt32(at, SKIP, true);
+      // Mark seq as SKIP only if this slot still holds our sequence number (guards against inbox wrap/reuse).
+      Atomics.compareExchange(words, at >> 2, seq, SKIP);
     },
   };
 }
 
 /** The next unread entry of a port's inbox. */
 function peek(mb: Mailbox): { seq: number; length: number; at: number; size: number } | null {
-  const { h, view } = inbox(mb.sab, mb.side);
+  const { h, words, view } = inbox(mb.sab, mb.side);
   while (Atomics.load(h, H_READ) < Atomics.load(h, H_WRITTEN)) {
     const at = Atomics.load(h, H_READ_AT);
-    const seq = view.getInt32(at, true);
+    const seq = Atomics.load(words, at >> 2);
     const length = view.getInt32(at + 4, true);
     const entry = { seq, length, at, size: 8 + (length > 0 ? (length + 3) & ~3 : 0) };
     if (seq === SKIP) {
@@ -280,7 +287,6 @@ export function installNodeMessagePorts(): void {
     let onAbort: (() => void) | undefined;
     const cleanupOnClose = () => {
       entry.cleanup();
-      removeEventListener.call(port, type, entry.wrapper, capture);
     };
     const entry: ListenerEntry = {
       once: isOnce,
@@ -425,7 +431,13 @@ export function installNodeMessagePorts(): void {
     const cleanups = portCleanups.get(port);
     if (cleanups) {
       portCleanups.delete(port);
-      for (const fn of [...cleanups]) fn();
+      for (const fn of [...cleanups]) {
+        try {
+          fn();
+        } catch {
+          // Best-effort abort subscription release; never block native close.
+        }
+      }
     }
     close.call(port);
     queueMicrotask(() => emitters.get(port)?.emit('close'));

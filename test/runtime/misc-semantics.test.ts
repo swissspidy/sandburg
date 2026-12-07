@@ -386,10 +386,24 @@ test('node-runtime core: Request/Response Content-Type, AsyncLocalStorage bind/d
           const ac6 = new AbortController();
           let abortRemoved = 0;
           const origRemove = ac6.signal.removeEventListener.bind(ac6.signal);
-          ac6.signal.removeEventListener = (...a) => { if (a[0] === 'abort') abortRemoved++; return origRemove(...a); };
-          p6.port2.addEventListener('message', () => {}, { signal: ac6.signal });
-          p6.port2.close();
+          ac6.signal.removeEventListener = (...a) => {
+            if (a[0] === 'abort') abortRemoved++;
+            origRemove(...a);
+            throw new Error('cleanup throw');
+          };
+          const dispatchHits = [];
+          p6.port2.addEventListener('message', () => {
+            dispatchHits.push('first');
+            p6.port2.close();
+          });
+          p6.port2.addEventListener('message', (e) => { dispatchHits.push('second:' + e.data); }, { signal: ac6.signal });
+          let closeFired = false;
+          p6.port2.once('close', () => { closeFired = true; });
+          p6.port1.postMessage('during-close');
+          await new Promise((r) => setTimeout(r, 30));
+          assert.deepEqual(dispatchHits, ['first', 'second:during-close']);
           assert.equal(abortRemoved, 1);
+          assert.equal(closeFired, true);
           port1.close(); port2.close(); extra.port2.close(); p3.port1.close(); p3.port2.close(); p4.port1.close(); p4.port2.close(); p5.port1.close(); p5.port2.close(); p6.port1.close();
 
           // 5. util, url, crypto, zlib, events, stream
