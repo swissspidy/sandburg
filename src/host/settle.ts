@@ -50,15 +50,17 @@ export function inputSafe(w: (Window & { _$HY?: unknown }) | null): boolean | un
       const completed = (w._$HY as { completed?: WeakSet<Element> | null }).completed;
       if (!completed) return undefined;
       // All of them: a lazy route's elements come after the page's (WeakSet lookups are cheap).
-      for (const e of doc.body?.querySelectorAll('[data-hk]') ?? []) if (!completed.has(e)) return false;
+      const nodes = doc.body?.querySelectorAll('[data-hk]');
+      if (!nodes || nodes.length === 0) return undefined;
+      for (const e of nodes) if (!completed.has(e)) return false;
       return true;
     }
     const reactRoot = (node: Node | null) => !!node && Object.keys(node).some((k) => k.startsWith('__reactContainer$'));
     if ([doc, doc.body, doc.getElementById('root'), doc.getElementById('app'), doc.getElementById('__next')].some(reactRoot)) return true;
     if ('__sveltekit_dev' in w) {
       const svelteOwn = (e: Element) => Object.hasOwn(e, '__svelte_meta') || Object.getOwnPropertySymbols(e).some((s) => s.description === 'events' || s.description === 'form reset');
-      // The whole page: stops at the first element Svelte has hydrated.
-      for (const e of doc.body?.querySelectorAll('*') ?? []) if (svelteOwn(e)) return true;
+      // The whole page: stops at the first element Svelte has hydrated (live collection avoids copying every node on each poll).
+      for (const e of doc.body?.getElementsByTagName('*') ?? []) if (svelteOwn(e)) return true;
       // Svelte delegates a handler on any element: a custom control (role="button", tabindex) counts as one.
       const controls = 'button, input, select, textarea, [contenteditable], [tabindex], [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [role="radio"], [role="slider"]';
       return doc.body?.querySelector(controls) ? false : undefined;

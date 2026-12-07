@@ -31,6 +31,10 @@ test('text or elements in the document, as before', async () => {
   assert.equal(await rendered('<div id="__nuxt">__NUXT_LOADING__</div>'), false);
   assert.equal(await rendered('<p>Hello</p>', '', '#missing'), false);
   assert.equal(await rendered('<p id="here"></p>', '', '#here'), true);
+  assert.equal(
+    await page.evaluate<boolean>(`(${appRendered.toString()})({ documentElement: null, location: { protocol: 'http:' } }, null)`),
+    false,
+  );
 });
 
 test('an app that renders only into its custom element\'s shadow root (Lit) has rendered', async () => {

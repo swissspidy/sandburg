@@ -26,11 +26,11 @@ exports.wasiOptions = () => {
 function readCustomSection(module, memory) {
   const decoder = new TextDecoder();
   return (namePtr, nameLength, targetPtr, targetLength) => {
-    const name = decoder.decode(new Uint8Array(memory.buffer, namePtr, nameLength).slice());
+    const name = decoder.decode(new Uint8Array(memory.buffer, namePtr >>> 0, nameLength >>> 0).slice());
     const sections = WebAssembly.Module.customSections(module, name);
     if (sections.length === 0) return 0;
     const section = new Uint8Array(sections[0]);
-    if (targetLength >= section.byteLength) new Uint8Array(memory.buffer, targetPtr, section.byteLength).set(section);
+    if (targetLength >>> 0 >= section.byteLength) new Uint8Array(memory.buffer, targetPtr >>> 0, section.byteLength).set(section);
     return section.byteLength;
   };
 }
@@ -44,7 +44,7 @@ function setExecutable(memory) {
   const decoder = new TextDecoder();
   return (pathPtr, pathLength) => {
     const fs = require('node:fs');
-    const file = decoder.decode(new Uint8Array(memory.buffer, pathPtr, pathLength).slice());
+    const file = decoder.decode(new Uint8Array(memory.buffer, pathPtr >>> 0, pathLength >>> 0).slice());
     try {
       fs.chmodSync(file, fs.statSync(file).mode | 0o111);
       return 0;

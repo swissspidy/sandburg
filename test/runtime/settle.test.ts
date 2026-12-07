@@ -44,6 +44,9 @@ test('Solid: not until it has claimed every server-rendered element (its replay 
   // Solid dropped its claims (done, after replaying an event): it says nothing, and the servers decide.
   await load('<script>window._$HY = { events: null, completed: null, r: {}, done: true }</script><main data-hk="0"></main>');
   assert.equal(await safe(), undefined);
+  // _$HY.completed exists before any [data-hk] elements are present: defer to quiet() instead of claiming hydrated.
+  await load('<script>window._$HY = { events: [], completed: new WeakSet(), r: {} }</script><main></main>');
+  assert.equal(await safe(), undefined);
 });
 
 test("Solid: `done` alone is not hydrated (an event on a claimed element sets it while a lazy route's are not claimed); every element is looked at", async () => {

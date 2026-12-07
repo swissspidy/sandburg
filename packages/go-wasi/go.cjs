@@ -17,12 +17,10 @@ const { WASI } = require('node:wasi');
 const ROOT = __dirname;
 const GOROOT = path.join(ROOT, 'goroot');
 const STD = path.join(GOROOT, 'pkg', 'wasip1_wasm');
-const VERSION = fs.readFileSync(path.join(GOROOT, 'VERSION'), 'utf8').split('\n')[0];
-
-process.removeAllListeners('warning');
-process.on('warning', (warning) => {
-  if (warning.name !== 'ExperimentalWarning') process.stderr.write(`${warning.stack ?? warning}\n`);
-});
+let cachedVersion = null;
+function readVersion() {
+  return (cachedVersion ??= fs.readFileSync(path.join(GOROOT, 'VERSION'), 'utf8').split('\n')[0]);
+}
 
 /** The environment Go's tools see: the caller's, with this toolchain's GOROOT and a GOCACHE. */
 function toolEnv(extra = {}) {
@@ -52,23 +50,44 @@ function run(name, args, { env = toolEnv(), capture = null } = {}) {
   let out = 1;
   let err = 2;
   let file;
-  if (capture) {
-    file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'go-wasi-')), 'output');
-    out = fs.openSync(file, 'w+');
-    if (capture === 'all') err = out;
+  let dir;
+  let opened = false;
+  try {
+    if (capture) {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'go-wasi-'));
+      file = path.join(dir, 'output');
+      out = fs.openSync(file, 'w+');
+      opened = true;
+      if (capture === 'all') err = out;
+    }
+    const wasi = new WASI({ version: 'preview1', args: [name, ...args], env, preopens: { '/': '/' }, returnOnExit: true, stdout: out, stderr: err });
+    const imports = wasi.getImportObject();
+    // Each import in a function of its own: Node.js 24's WASI crashes in the linker without (its calls
+    // straight from WebAssembly).
+    const preview1 = imports.wasi_snapshot_preview1;
+    for (const [key, f] of Object.entries(preview1)) preview1[key] = (...a) => f(...a);
+    const code = wasi.start(new WebAssembly.Instance(tool(name), imports)) ?? 0;
+    if (!capture) return { code, output: '' };
+    fs.closeSync(out);
+    opened = false;
+    const output = fs.readFileSync(file, 'utf8');
+    return { code, output };
+  } finally {
+    if (opened) {
+      try {
+        fs.closeSync(out);
+      } catch {
+        // Already closed.
+      }
+    }
+    if (dir) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
   }
-  const wasi = new WASI({ version: 'preview1', args: [name, ...args], env, preopens: { '/': '/' }, returnOnExit: true, stdout: out, stderr: err });
-  const imports = wasi.getImportObject();
-  // Each import in a function of its own: Node.js 24's WASI crashes in the linker without (its calls
-  // straight from WebAssembly).
-  const preview1 = imports.wasi_snapshot_preview1;
-  for (const [key, f] of Object.entries(preview1)) preview1[key] = (...a) => f(...a);
-  const code = wasi.start(new WebAssembly.Instance(tool(name), imports)) ?? 0;
-  if (!capture) return { code, output: '' };
-  fs.closeSync(out);
-  const output = fs.readFileSync(file, 'utf8');
-  fs.rmSync(path.dirname(file), { recursive: true, force: true });
-  return { code, output };
 }
 
 /**
@@ -200,14 +219,38 @@ function globToRegExp(pattern) {
     if (c === '*') re += '[^/]*';
     else if (c === '?') re += '[^/]';
     else if (c === '[') {
-      const end = pattern.indexOf(']', i + 1);
-      if (end < 0) return null;
-      re += `[${pattern.slice(i + 1, end).replace(/^\^/, '^').replace(/\\/g, '\\\\')}]`;
-      i = end;
-    } else if (c === '\\') re += `\\${pattern[++i] ?? ''}`;
-    else re += c.replace(/[.+^${}()|]/g, '\\$&');
+      let j = i + 1;
+      const negated = pattern[j] === '^';
+      if (negated) j++;
+      let body = '';
+      let closed = false;
+      for (; j < pattern.length; j++) {
+        const ch = pattern[j];
+        if (ch === ']') {
+          closed = true;
+          break;
+        }
+        if (ch === '\\') {
+          if (j + 1 >= pattern.length) return null;
+          const esc = pattern[++j];
+          body += /[\\\]\-^[]/.test(esc) ? `\\${esc}` : esc;
+        } else {
+          body += ch === '[' ? '\\[' : ch;
+        }
+      }
+      if (!closed || !body) return null;
+      re += `(?!\\/)[${negated ? '^' : ''}${body}]`;
+      i = j;
+    } else if (c === '\\') {
+      if (i + 1 >= pattern.length) return null;
+      re += pattern[++i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    } else re += c.replace(/[.+^${}()|]/g, '\\$&');
   }
-  return new RegExp(`^${re}$`);
+  try {
+    return new RegExp(`^${re}$`);
+  } catch {
+    return null;
+  }
 }
 
 /** compile's -embedcfg for a package: each pattern's files (what go list resolved) and where they are. */
@@ -291,7 +334,7 @@ function build(args) {
     for (const [from, to] of Object.entries(JSON.parse(fs.readFileSync(flags.get('overlay').at(-1), 'utf8')).Replace ?? {})) overlay.set(path.resolve(from), to ? path.resolve(to) : '');
   }
   const replace = (file) => overlay.get(file) || file;
-  const cache = path.join(env.GOCACHE, 'go-wasi', VERSION, 'wasip1_wasm');
+  const cache = path.join(env.GOCACHE, 'go-wasi', readVersion(), 'wasip1_wasm');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'go-wasi-build-'));
   try {
     // The standard library's packages with an archive (not unsafe, which the compiler provides).
@@ -355,4 +398,12 @@ function main(argv) {
   return run('go', argv).code;
 }
 
-process.exitCode = main(process.argv.slice(2));
+if (require.main === module) {
+  process.removeAllListeners('warning');
+  process.on('warning', (warning) => {
+    if (warning.name !== 'ExperimentalWarning') process.stderr.write(`${warning.stack ?? warning}\n`);
+  });
+  process.exitCode = main(process.argv.slice(2));
+} else {
+  module.exports = { parseBuild, globToRegExp, embedConfig, run };
+}

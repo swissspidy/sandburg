@@ -125,16 +125,19 @@ exports.wakeful = (wasi) => {
   const wasiImport = {
     ...wasi.wasiImport,
     poll_oneoff(subscriptions, events, count, eventCount) {
+      const subs = subscriptions >>> 0;
+      const n = count >>> 0;
+      const outCount = eventCount >>> 0;
       const view = new DataView(memory.buffer);
-      if (count === 0) {
+      if (n === 0) {
         Atomics.wait(sleeper, 0, 0, DRIVER_SLEEP_MS);
-        view.setUint32(eventCount, 0, true);
+        view.setUint32(outCount, 0, true);
         return 0;
       }
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < n; i++) {
         // A subscription: userdata (u64), tag (u8; 0 a clock), then the clock: id (u32) at 16,
         // timeout (u64) at 24, precision (u64) at 32, flags (u16; 1 an absolute time) at 40.
-        const at = subscriptions + 48 * i;
+        const at = subs + 48 * i;
         const clock = view.getUint8(at + 8) === 0 && (view.getUint16(at + 40, true) & 1) === 0;
         if (clock && view.getBigUint64(at, true) === MIO_TIMEOUT && view.getBigUint64(at + 24, true) > BigInt(DRIVER_SLEEP_MS * 1e6)) {
           view.setBigUint64(at + 24, BigInt(DRIVER_SLEEP_MS * 1e6), true);

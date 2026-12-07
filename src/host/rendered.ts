@@ -12,7 +12,7 @@
  * the document and its shadow roots together.
  */
 export function appRendered(doc: Document, selector: string | null): boolean {
-  if (doc.location.protocol === 'chrome-error:' || doc.documentElement.outerHTML.includes('__NUXT_LOADING__')) return false;
+  if (!doc.documentElement || doc.location.protocol === 'chrome-error:' || doc.documentElement.outerHTML.includes('__NUXT_LOADING__')) return false;
   if (selector) return !!doc.querySelector(selector);
   const root = doc.querySelector('#root, #app, #__next');
   // Rendered: elements, or text (an app may set only textContent).

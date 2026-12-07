@@ -74,3 +74,141 @@ test('threads that share a slot (more threads than slots) take turns', async () 
   for (const r of results) assert.equal(r.right, 100);
   assert.equal(served, 40 * 100);
 });
+
+test('host-exec skips spawning when cancel arrives before exec', async () => {
+  const hostExecPath = fileURLToPath(new URL('../../packages/next-turbopack-wasi/host-exec.cjs', import.meta.url));
+  const { exec, cancel } = createRequire(import.meta.url)(hostExecPath) as {
+    exec: (req: { id: number; program: string; args: string[]; env: Record<string, string> }) => Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }>;
+    cancel: (id: number) => void;
+  };
+  cancel(987654);
+  const res = await exec({ id: 987654, program: process.execPath, args: ['-e', 'console.log("should-not-run")'], env: {} });
+  assert.equal(res.code, null);
+  assert.equal(res.stdout.length, 0);
+});
+
+test('wakeful poll_oneoff and shared.cjs imports handle high-address negative i32 pointers', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { tempDir } = await import('./temp-dir.ts');
+  const req = createRequire(import.meta.url);
+  const { wakeful } = req(PATH) as {
+    wakeful: (wasi: { wasiImport: Record<string, (...args: number[]) => number>; initialize: (i: unknown) => void; start: (i: unknown) => void }) => {
+      wasiImport: Record<string, (...args: number[]) => number>;
+      initialize: (i: unknown) => void;
+    };
+  };
+  const sharedPath = fileURLToPath(new URL('../../packages/next-turbopack-wasi/shared.cjs', import.meta.url));
+  const { overwriteImports } = req(sharedPath) as {
+    overwriteImports: (module: WebAssembly.Module, memory: { buffer: ArrayBuffer }) => (imp: Record<string, unknown>) => {
+      env: {
+        read_custom_section: (namePtr: number, nameLen: number, targetPtr: number, targetLen: number) => number;
+        sandburg_set_executable: (pathPtr: number, pathLen: number) => number;
+      };
+    };
+  };
+
+  // >2 GiB ArrayBuffer (with 4 KiB headroom for long platform temp paths) so high addresses appear as negative signed i32.
+  const buffer = new ArrayBuffer(0x80001000);
+  const memory = { buffer };
+  const view = new DataView(buffer);
+  const base = 0x80000000;
+  const highPtr = base | 0; // -2147483648 as signed i32
+
+  // 1. wakeful poll_oneoff: count=0 writes 0 to negative i32 eventCount, and count=1 clamps MIO_TIMEOUT at negative i32 subscriptions.
+  let forwarded = 0;
+  const w = wakeful({
+    wasiImport: { poll_oneoff: () => (++forwarded, 0) },
+    initialize: () => {},
+    start: () => {},
+  });
+  w.initialize({ exports: { memory } });
+  const countPtr = (base + 64) | 0;
+  view.setUint32(base + 64, 99, true);
+  assert.equal(w.wasiImport.poll_oneoff(0, 0, 0, countPtr), 0);
+  assert.equal(view.getUint32(base + 64, true), 0);
+
+  // Clock subscription with MIO_TIMEOUT (0xffffffffffffffffn) and 10s relative timeout at negative i32 pointer.
+  view.setBigUint64(base, 0xffffffffffffffffn, true);
+  view.setUint8(base + 8, 0);
+  view.setBigUint64(base + 24, 10_000_000_000n, true);
+  view.setUint16(base + 40, 0, true);
+  assert.equal(w.wasiImport.poll_oneoff(highPtr, 0, 1, countPtr), 0);
+  assert.equal(forwarded, 1);
+  assert.equal(view.getBigUint64(base + 24, true), 2_000_000n);
+
+  // 2. shared.cjs: read_custom_section and sandburg_set_executable at negative i32 pointers.
+  // Minimal valid Wasm module with a custom section named "sec" containing [1, 2, 3, 4].
+  const wasmBytes = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x08, 0x03, 0x73, 0x65, 0x63, 0x01, 0x02, 0x03, 0x04,
+  ]);
+  const mod = new WebAssembly.Module(wasmBytes);
+  const { env } = overwriteImports(mod, memory)({ env: {}, napi: {}, emnapi: {} });
+  const nameBytes = Buffer.from('sec');
+  new Uint8Array(buffer, base + 128, nameBytes.length).set(nameBytes);
+  const len = env.read_custom_section((base + 128) | 0, nameBytes.length, (base + 144) | 0, 16);
+  assert.equal(len, 4);
+  assert.deepEqual([...new Uint8Array(buffer, base + 144, 4)], [1, 2, 3, 4]);
+
+  const tmpDir = tempDir('turbopack-exec-');
+  const file = path.join(tmpDir, 'bin');
+  fs.writeFileSync(file, 'x', { mode: 0o644 });
+  const pathBytes = Buffer.from(file);
+  new Uint8Array(buffer, base + 160, pathBytes.length).set(pathBytes);
+  assert.equal(env.sandburg_set_executable((base + 160) | 0, pathBytes.length), 0);
+  if (process.platform !== 'win32') assert.notEqual(fs.statSync(file).mode & 0o111, 0);
+});
+
+test('go-wasi parseBuild, globToRegExp, embedConfig, and capture cleanup on failure', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { tempDir } = await import('./temp-dir.ts');
+  const goPath = fileURLToPath(new URL('../../packages/go-wasi/go.cjs', import.meta.url));
+  const { parseBuild, globToRegExp, embedConfig, run: runTool } = createRequire(import.meta.url)(goPath) as {
+    parseBuild: (args: string[]) => { flags?: Map<string, string[]>; targets?: string[]; error?: string };
+    globToRegExp: (pattern: string) => RegExp | null;
+    embedConfig: (pkg: { Dir: string; EmbedPatterns?: string[]; EmbedFiles?: string[] }, replace: (f: string) => string) => { Patterns: Record<string, string[]>; Files: Record<string, string> };
+    run: (name: string, args: string[], opts?: { capture?: 'stdout' | 'all' | null }) => { code: number; output: string };
+  };
+
+  // Bare -buildvcs does not consume the following target or fail at the end of argv.
+  const bareWithTarget = parseBuild(['-buildvcs', '.']);
+  assert.equal(bareWithTarget.error, undefined);
+  assert.deepEqual(bareWithTarget.flags?.get('buildvcs'), ['true']);
+  assert.deepEqual(bareWithTarget.targets, ['.']);
+  const bareAtEnd = parseBuild(['-buildvcs']);
+  assert.equal(bareAtEnd.error, undefined);
+  assert.deepEqual(bareAtEnd.flags?.get('buildvcs'), ['true']);
+  const explicitVcs = parseBuild(['-buildvcs=false', '-buildvcs=auto', './cmd']);
+  assert.deepEqual(explicitVcs.flags?.get('buildvcs'), ['false', 'auto']);
+  assert.deepEqual(explicitVcs.targets, ['./cmd']);
+
+  // globToRegExp / embedConfig: escaped hyphens in character classes, unescaped ranges, and invalid patterns.
+  const escClass = globToRegExp('assets/[a\\-z].txt');
+  assert.ok(escClass);
+  assert.equal(escClass.test('assets/-.txt'), true);
+  assert.equal(escClass.test('assets/a.txt'), true);
+  assert.equal(escClass.test('assets/b.txt'), false);
+  const rangeClass = globToRegExp('assets/[a-z].txt');
+  assert.ok(rangeClass);
+  assert.equal(rangeClass.test('assets/b.txt'), true);
+  assert.equal(rangeClass.test('assets/-.txt'), false);
+  assert.equal(globToRegExp('assets/trailing\\'), null);
+  assert.equal(globToRegExp('assets/[].txt'), null);
+  assert.equal(globToRegExp('assets/[^].txt'), null);
+  assert.equal(globToRegExp('assets/[z-a].txt'), null);
+  const cfg = embedConfig(
+    { Dir: '/proj', EmbedPatterns: ['assets/[a\\-z].txt', 'assets/[z-a].txt'], EmbedFiles: ['assets/-.txt', 'assets/b.txt'] },
+    (f) => f,
+  );
+  assert.deepEqual(cfg.Patterns['assets/[a\\-z].txt'], ['assets/-.txt']);
+  assert.deepEqual(cfg.Patterns['assets/[z-a].txt'], []);
+
+  // run() cleans up its capture temp directory and fd when loading the missing wasm tool throws.
+  const tmpRoot = path.dirname(tempDir('go-wasi-check-'));
+  const before = new Set(fs.readdirSync(tmpRoot).filter((n) => n.startsWith('go-wasi-')));
+  assert.throws(() => runTool('nonexistent-tool', [], { capture: 'stdout' }));
+  const after = fs.readdirSync(tmpRoot).filter((n) => n.startsWith('go-wasi-') && !before.has(n));
+  assert.deepEqual(after, []);
+});

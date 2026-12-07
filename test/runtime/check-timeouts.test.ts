@@ -267,6 +267,63 @@ test('in the page: a checks phase stopped at its deadline keeps what finished', 
   );
 });
 
+test('in the page: missing elements fail .not and empty checks, toHaveAttribute takes options, disabled inputs are not editable, invalid selectors fail fast, and middle click works', async () => {
+  const code = `export default {
+    'semantics': async ({ app, expect }) => {
+      await app.evaluate(() => {
+        const main = document.querySelector('main');
+        const btn = document.createElement('button');
+        btn.id = 'mid';
+        btn.setAttribute('data-flag', '');
+        btn.textContent = 'Mid';
+        btn.addEventListener('auxclick', (e) => { btn.dataset.btn = String(e.button); });
+        main.append(btn);
+        const dis = document.createElement('input');
+        dis.id = 'dis';
+        dis.disabled = true;
+        main.append(dis);
+      });
+
+      // Missing elements must not match empty strings or pass element-requiring .not assertions.
+      const missing = app.locator('#does-not-exist');
+      const mustFail = async (fn, label) => {
+        let threw = false;
+        try { await fn(); } catch { threw = true; }
+        if (!threw) throw new Error('expected failure: ' + label);
+      };
+      await mustFail(() => expect(missing).toHaveClass('', { timeout: 100 }), 'toHaveClass empty on missing');
+      await mustFail(() => expect(missing).toHaveId('', { timeout: 100 }), 'toHaveId empty on missing');
+      await mustFail(() => expect(missing).toHaveAccessibleName('', { timeout: 100 }), 'toHaveAccessibleName empty on missing');
+      await mustFail(() => expect(missing).not.toHaveText('x', { timeout: 100 }), 'not.toHaveText on missing');
+      await mustFail(() => expect(missing).not.toBeChecked({ timeout: 100 }), 'not.toBeChecked on missing');
+      await expect(missing).not.toBeVisible({ timeout: 100 });
+      await expect(missing).toBeHidden({ timeout: 100 });
+
+      // toHaveAttribute(name, { timeout }) treats the 2nd arg as options, supports ignoreCase, and matches cross-realm RegExp.
+      await expect(app.locator('#mid')).toHaveAttribute('data-flag', { timeout: 200 });
+      await expect(app.locator('#mid')).toHaveAttribute('id', 'MID', { ignoreCase: true });
+      await mustFail(() => expect(app.locator('#mid')).toHaveAttribute('id', 'MID', { timeout: 100 }), 'toHaveAttribute case-sensitive');
+      await expect(app.locator('#mid')).toHaveAttribute('id', await app.evaluate(() => /^mid$/));
+      await mustFail(async () => expect(app.locator('#mid')).toHaveAttribute('id', await app.evaluate(() => /^other$/), { timeout: 100 }), 'toHaveAttribute cross-realm regex mismatch');
+
+      // Disabled input is not editable.
+      await expect(app.locator('#dis')).not.toBeEditable({ timeout: 200 });
+
+      // Invalid selector fails fast instead of waiting out the full timeout.
+      const t0 = performance.now();
+      await mustFail(() => app.locator('div[broken').click({ timeout: 5000 }), 'invalid selector');
+      if (performance.now() - t0 > 1500) throw new Error('invalid selector did not fail fast');
+
+      // Middle click dispatches button 1.
+      await app.locator('#mid').click({ button: 'middle' });
+      await expect(app.locator('#mid')).toHaveAttribute('data-btn', '1');
+    },
+  };`;
+  const { checks: results } = await runChecks(input(pageChecks(code), { checkTimeoutMs: 10_000, expectTimeoutMs: 2_000 }));
+  const r = byName(results);
+  assert.equal(r.semantics.status, 'passed', r.semantics.message);
+});
+
 test('in the page: a checks file stopped before it loaded is reported as timed out', async () => {
   const progress = new ChecksProgress();
   const phase = new AbortController();

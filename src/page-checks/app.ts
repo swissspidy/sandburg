@@ -10,23 +10,22 @@ async function navigate(go: () => void, timeout: number, waitUntil?: string): Pr
   const { signal } = running;
   signal.throwIfAborted();
   await new Promise<void>((resolve, reject) => {
+    const onLoad = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+      resolve();
+    };
     const stop = () => {
       clearTimeout(timer);
+      frame.removeEventListener('load', onLoad);
       reject(signal.reason);
     };
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', stop);
+      frame.removeEventListener('load', onLoad);
       reject(named('TimeoutError', `navigation: Timeout ${timeout}ms exceeded`));
     }, timeout);
-    frame.addEventListener(
-      'load',
-      () => {
-        clearTimeout(timer);
-        signal.removeEventListener('abort', stop);
-        resolve();
-      },
-      { once: true },
-    );
+    frame.addEventListener('load', onLoad, { once: true });
     signal.addEventListener('abort', stop, { once: true });
     go();
   });

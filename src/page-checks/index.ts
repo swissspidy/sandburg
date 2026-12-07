@@ -58,6 +58,7 @@ export function runtimeBundle(): Promise<string> {
 }
 
 const MAX_MESSAGE = 8_000;
+const MAX_RESULTS = 1_000;
 
 /**
  * Loads the page's runtime into the sandbox tab: imported from `url` on the tab's origin, where the
@@ -86,16 +87,18 @@ export async function stopPageChecks(page: Page, reason: string): Promise<CheckR
 }
 
 /** The page's answer, checked as data. */
-function fromPage(out: unknown): CheckResult[] {
+export function fromPage(out: unknown): CheckResult[] {
   if (!out || typeof out !== 'object') throw new Error('page checks: no result from the page');
   if ('error' in out) {
     return [{ id: 'functional:checks-file', kind: 'functional', name: 'checks file', blocking: true, durationMs: 0, status: 'error', message: String(out.error).slice(0, MAX_MESSAGE) }];
   }
   const results = (out as PageChecksOutput & { results: unknown }).results;
   if (!Array.isArray(results)) throw new Error('page checks: malformed result from the page');
-  const names = results.map((r: Record<string, unknown>, i) => (typeof r.name === 'string' ? r.name.slice(0, 500) : `check ${i + 1}`));
-  const ids = functionalCheckIds(names);
-  return results.map((r: Record<string, unknown>, i) => {
+  const overflow = results.length > MAX_RESULTS;
+  const bounded = results.slice(0, overflow ? MAX_RESULTS - 1 : MAX_RESULTS).map((r) => (r && typeof r === 'object' ? (r as Record<string, unknown>) : {}));
+  const names = bounded.map((r, i) => (typeof r.name === 'string' ? r.name.slice(0, 500) : `check ${i + 1}`));
+  const ids = functionalCheckIds(overflow ? [...names, 'checks file'] : names);
+  const outResults: CheckResult[] = bounded.map((r, i) => {
     const name = names[i];
     const status = r.status === 'passed' || r.status === 'failed' || r.status === 'skipped' ? r.status : 'error';
     return {
@@ -108,4 +111,16 @@ function fromPage(out: unknown): CheckResult[] {
       message: typeof r.message === 'string' ? r.message.slice(0, MAX_MESSAGE) : undefined,
     };
   });
+  if (overflow) {
+    outResults.push({
+      id: ids[bounded.length],
+      kind: 'functional',
+      name: 'checks file',
+      blocking: true,
+      durationMs: 0,
+      status: 'error',
+      message: `checks file returned ${results.length} results (limit: ${MAX_RESULTS})`,
+    });
+  }
+  return outResults;
 }
