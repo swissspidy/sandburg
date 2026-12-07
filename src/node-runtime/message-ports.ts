@@ -260,7 +260,7 @@ export function installNodeMessagePorts(): void {
   const removeEventListener = MessagePort.prototype.removeEventListener as Listen;
   P.addEventListener = function (this: MessagePort, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) {
     if (type !== 'message' || !listener) return addEventListener.call(this, type, listener, options);
-    const optsObj = typeof options === 'object' && options !== null ? (options as AddEventListenerOptions) : null;
+    const optsObj = (typeof options === 'object' || typeof options === 'function') && options !== null ? (options as AddEventListenerOptions) : null;
     const capture = typeof options === 'boolean' ? options : Boolean(optsObj?.capture);
     const isOnce = Boolean(optsObj?.once);
     const passive = optsObj?.passive;

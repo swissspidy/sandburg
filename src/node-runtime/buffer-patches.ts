@@ -104,10 +104,10 @@ export function patchUtf8(): void {
         enc = c;
       }
     }
-    if (offset < 0 || offset > this.length) {
+    if (!Number.isInteger(offset) || offset < 0 || offset > this.length) {
       throw Object.assign(new RangeError(`The value of "offset" is out of range. It must be >= 0 and <= ${this.length}. Received ${offset}`), { code: 'ERR_OUT_OF_RANGE' });
     }
-    if (length < 0) {
+    if (!Number.isInteger(length) || length < 0) {
       throw Object.assign(new RangeError(`The value of "length" is out of range. It must be >= 0 and <= ${this.length}. Received ${length}`), { code: 'ERR_OUT_OF_RANGE' });
     }
     // As Node's: an odd hex digit at the end is no byte (the polyfill writes it as one).
