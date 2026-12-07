@@ -335,8 +335,14 @@ test('SQLite RETURNING writes persist, readOnly rejects writes, REAL stays numbe
           assert.equal(ro.prepare('SELECT count(*) FROM t').pluck().get(), 1);
           ro.exec('SELECT 1; -- trailing comment');
           ro.exec("ATTACH ':memory:' AS aux; SELECT * FROM aux.sqlite_schema; DETACH aux");
-          // Read-only exec must not clear a writable sibling handle's PRAGMA query_only = ON.
+          // Read-only exec and prepare must not clear a writable sibling handle's PRAGMA query_only = ON
+          // even with quoted pragma names, comments, or schema qualifiers.
+          assert.throws(() => ro.exec('PRAGMA "query_only" = OFF; INSERT INTO t (name, score) VALUES (\\'b\\', 2.0)'), { code: 'SQLITE_READONLY' });
+          assert.throws(() => ro.exec('PRAGMA query_only /*comment*/ = OFF; INSERT INTO t (name, score) VALUES (\\'b\\', 2.0)'), { code: 'SQLITE_READONLY' });
+          assert.throws(() => ro.exec('PRAGMA main.[query_only](0); INSERT INTO t (name, score) VALUES (\\'b\\', 2.0)'), { code: 'SQLITE_READONLY' });
+          assert.throws(() => ro.prepare('PRAGMA "query_only" = OFF'), { code: 'SQLITE_READONLY' });
           assert.equal(rw.pragma('query_only', { simple: true }), 1);
+          assert.equal(ro.prepare('SELECT count(*) FROM t').pluck().get(), 1);
           rw.exec('PRAGMA query_only = OFF');
           assert.throws(() => ro.prepare("INSERT INTO t (name, score) VALUES ('b', 2.0)").run(), { code: 'SQLITE_READONLY' });
           assert.throws(() => ro.exec("INSERT INTO t (name, score) VALUES ('b', 2.0)"), { code: 'SQLITE_READONLY' });

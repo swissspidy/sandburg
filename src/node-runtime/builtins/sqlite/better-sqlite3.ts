@@ -251,7 +251,7 @@ export function createBetterSqlite3(files: FileAccess) {
     prepare(sql: string): Statement {
       let stmt: OoStmt;
       try {
-        stmt = this._handle.db.prepare(sql);
+        stmt = this._handle.prepare(sql);
       } catch (e) {
         throw wrapError(this._handle, e);
       }

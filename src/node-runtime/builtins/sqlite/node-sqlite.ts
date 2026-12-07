@@ -174,7 +174,7 @@ export function createNodeSqlite(files: FileAccess) {
 
     prepare(sql: string) {
       try {
-        return new StatementSync(this.h, sql, this.h.db.prepare(sql));
+        return new StatementSync(this.h, sql, this.h.prepare(sql));
       } catch (e) {
         throw sqliteError(this.h, e);
       }

@@ -54,7 +54,7 @@ export function createSqlite3(files: FileAccess) {
       const { params, cb } = args(rest);
       this.db._queue(() => {
         try {
-          this.stmt = db._handle!.db.prepare(sql);
+          this.stmt = db._handle!.prepare(sql);
           this.names = columnNames(this.stmt);
           this.readonlyStmt = isReadonly(this.stmt, sql);
           finalizeWith(this, this.stmt);

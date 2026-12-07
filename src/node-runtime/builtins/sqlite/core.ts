@@ -109,6 +109,83 @@ export function isReadonly(stmt: OoStmt, source?: string): boolean {
   return !!source && /^\s*(select|with|pragma|explain|values)\b/i.test(source) && !/\b(insert|update|delete|replace)\b/i.test(source.replace(/'[^']*'/g, ''));
 }
 
+/**
+ * Whether `sql` is a PRAGMA statement that sets `query_only` (e.g. `PRAGMA "query_only" = OFF`,
+ * `PRAGMA query_only /*comment*\/ = OFF`, `PRAGMA main.[query_only](0)`). SQLite applies this
+ * during `sqlite3_prepare_v2()` and reports the prepared statement as read-only, so read-only
+ * handles must reject it before calling `db.prepare()`.
+ */
+function isQueryOnlyMutation(sql: string): boolean {
+  const tokens: { word?: string; ident?: string; raw: string }[] = [];
+  let i = 0;
+  while (i < sql.length && tokens.length < 8) {
+    const ch = sql[i];
+    if (ch <= ' ') {
+      i++;
+      continue;
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      const nl = sql.indexOf('\n', i + 2);
+      if (nl < 0) break;
+      i = nl + 1;
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      if (end < 0) break;
+      i = end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === '`' || ch === "'") {
+      let out = '';
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === ch) {
+          if (sql[j + 1] === ch) {
+            out += ch;
+            j += 2;
+            continue;
+          }
+          j++;
+          break;
+        }
+        out += sql[j++];
+      }
+      tokens.push({ ident: out.toLowerCase(), raw: sql.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (ch === '[') {
+      const end = sql.indexOf(']', i + 1);
+      const inner = end < 0 ? sql.slice(i + 1) : sql.slice(i + 1, end);
+      const next = end < 0 ? sql.length : end + 1;
+      tokens.push({ ident: inner.toLowerCase(), raw: sql.slice(i, next) });
+      i = next;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < sql.length && /[A-Za-z0-9_$]/.test(sql[j])) j++;
+      const w = sql.slice(i, j).toLowerCase();
+      tokens.push({ word: w, ident: w, raw: w });
+      i = j;
+      continue;
+    }
+    tokens.push({ raw: ch });
+    i++;
+  }
+  let idx = 0;
+  if (tokens[idx]?.word === 'explain') {
+    idx++;
+    if (tokens[idx]?.word === 'query' && tokens[idx + 1]?.word === 'plan') idx += 2;
+  }
+  if (tokens[idx]?.word !== 'pragma') return false;
+  idx++;
+  if (!tokens[idx]?.ident) return false;
+  if (tokens[idx + 1]?.raw === '.') idx += 2;
+  return tokens[idx]?.ident === 'query_only' && (tokens[idx + 1]?.raw === '=' || tokens[idx + 1]?.raw === '(');
+}
+
 export interface FileAccess {
   exists(path: string): boolean;
   read(path: string): Uint8Array;
@@ -351,6 +428,12 @@ export class Handle {
     return sqlite().capi.sqlite3_get_autocommit(this.s.db.pointer) === 0;
   }
 
+  /** Prepares a statement, refusing mutating query_only PRAGMAs before SQLite prepares them on read-only handles. */
+  prepare(sql: string): OoStmt {
+    if (this.readOnly && isQueryOnlyMutation(sql)) throw readonlyError();
+    return this.db.prepare(sql);
+  }
+
   /** Rejects mutating statements on a read-only connection before they run. */
   assertWritable(stmt?: OoStmt, source?: string): void {
     if (this.readOnly && (!stmt || !isReadonly(stmt, source))) throw readonlyError();
@@ -377,8 +460,7 @@ export class Handle {
       for (const part of parts) {
         const stripped = part.replace(/^(?:--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$)|\s)+/g, '');
         if (!stripped) continue;
-        if (/^pragma\b/i.test(stripped) && /\bquery_only\s*(?:=|\()/i.test(stripped)) throw readonlyError();
-        const stmt = db.prepare(part);
+        const stmt = this.prepare(part);
         try {
           if (!isReadonly(stmt, part)) throw readonlyError();
         } finally {
