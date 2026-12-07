@@ -42,8 +42,12 @@ function encodeFrame(opcode: number, payload: Uint8Array, mask: Uint8Array = cry
   return out;
 }
 
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const latin1 = new TextDecoder('latin1');
+
 function closePayload(code: number, reason: string): Uint8Array {
-  const r = new TextEncoder().encode(reason);
+  const r = encoder.encode(reason);
   const out = new Uint8Array(2 + r.length);
   out[0] = code >> 8;
   out[1] = code & 0xff;
@@ -53,6 +57,8 @@ function closePayload(code: number, reason: string): Uint8Array {
 
 export class WsClientCodec {
   private buffer = new Uint8Array(0);
+  private start = 0;
+  private len = 0;
   private state: 'handshake' | 'open' | 'closed' = 'handshake';
   private fragments: Uint8Array[] = [];
   private fragmentOp = 0;
@@ -67,26 +73,56 @@ export class WsClientCodec {
     return this.state === 'open';
   }
 
+  private view(): Uint8Array {
+    return this.buffer.subarray(this.start, this.len);
+  }
+
+  private consume(n: number): void {
+    this.start += n;
+    if (this.start === this.len) {
+      this.start = 0;
+      this.len = 0;
+    } else if (this.start >= this.buffer.length >>> 1 && this.start >= 4096) {
+      this.buffer.copyWithin(0, this.start, this.len);
+      this.len -= this.start;
+      this.start = 0;
+    }
+  }
+
   /** Bytes the server wrote to the socket. */
   receive(bytes: Uint8Array): void {
     if (this.state === 'closed') return;
-    const merged = new Uint8Array(this.buffer.length + bytes.length);
-    merged.set(this.buffer);
-    merged.set(bytes, this.buffer.length);
-    this.buffer = merged;
+    const unread = this.len - this.start;
+    const needed = unread + bytes.length;
+    if (this.len + bytes.length > this.buffer.length) {
+      if (needed <= this.buffer.length) {
+        this.buffer.copyWithin(0, this.start, this.len);
+        this.len = unread;
+        this.start = 0;
+      } else {
+        const grown = new Uint8Array(Math.max(needed, this.buffer.length * 2, 1024));
+        if (unread) grown.set(this.buffer.subarray(this.start, this.len));
+        this.buffer = grown;
+        this.len = unread;
+        this.start = 0;
+      }
+    }
+    this.buffer.set(bytes, this.len);
+    this.len += bytes.length;
     if (this.state === 'handshake' && !this.handshake()) return;
     while (this.state === 'open' && this.frame());
   }
 
   /** The server ended or destroyed the socket. */
   end(): void {
-    if (this.state === 'handshake') this.events.reject(502, 'the server closed the connection during the WebSocket handshake');
-    else if (this.state === 'open') this.events.closed(1006, '', false);
+    const prev = this.state;
     this.state = 'closed';
+    if (prev === 'handshake') this.events.reject(502, 'the server closed the connection during the WebSocket handshake');
+    else if (prev === 'open') this.events.closed(1006, '', false);
   }
 
   send(data: string | Uint8Array): Uint8Array {
-    return typeof data === 'string' ? encodeFrame(OP.text, new TextEncoder().encode(data)) : encodeFrame(OP.binary, data);
+    return typeof data === 'string' ? encodeFrame(OP.text, encoder.encode(data)) : encodeFrame(OP.binary, data);
   }
 
   /** A close frame from the client (the app called close()). */
@@ -96,7 +132,8 @@ export class WsClientCodec {
   }
 
   private handshake(): boolean {
-    const text = new TextDecoder('latin1').decode(this.buffer);
+    const buf = this.view();
+    const text = latin1.decode(buf);
     const end = text.indexOf('\r\n\r\n');
     if (end === -1) return false;
     const [statusLine, ...lines] = text.slice(0, end).split('\r\n');
@@ -106,13 +143,13 @@ export class WsClientCodec {
       const i = line.indexOf(':');
       if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
     }
-    const rest = this.buffer.subarray(end + 4);
+    const rest = buf.subarray(end + 4);
     if (status !== 101) {
       this.state = 'closed';
-      this.events.reject(status || 502, new TextDecoder().decode(rest));
+      this.events.reject(status || 502, decoder.decode(rest));
       return false;
     }
-    this.buffer = rest.slice();
+    this.consume(end + 4);
     this.state = 'open';
     this.events.accept(headers['sec-websocket-protocol'] ?? '', headers['sec-websocket-extensions'] ?? '');
     return true;
@@ -120,7 +157,7 @@ export class WsClientCodec {
 
   /** Parses one frame from the buffer; false if it is incomplete. */
   private frame(): boolean {
-    const b = this.buffer;
+    const b = this.view();
     if (b.length < 2) return false;
     const fin = (b[0] & 0x80) !== 0;
     const opcode = b[0] & 0x0f;
@@ -141,16 +178,16 @@ export class WsClientCodec {
     if (b.length < o + len) return false;
     const payload = b.slice(o, o + len);
     if (maskKey) for (let i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
-    this.buffer = b.slice(o + len);
+    this.consume(o + len);
 
     if (opcode === OP.ping) this.events.reply(encodeFrame(OP.pong, payload));
     else if (opcode === OP.pong) {
       // nothing to do
     } else if (opcode === OP.close) {
       const code = payload.length >= 2 ? (payload[0] << 8) | payload[1] : 1005;
-      const reason = new TextDecoder().decode(payload.subarray(2));
-      if (!this.closeSent) this.events.reply(this.close(code === 1005 ? 1000 : code, ''));
+      const reason = decoder.decode(payload.subarray(2));
       this.state = 'closed';
+      if (!this.closeSent) this.events.reply(this.close(code === 1005 ? 1000 : code, ''));
       this.events.closed(code, reason, true);
       return false;
     } else if (opcode === OP.continuation || opcode === OP.text || opcode === OP.binary) {
@@ -165,7 +202,7 @@ export class WsClientCodec {
           p += f.length;
         }
         this.fragments = [];
-        this.events.message(this.fragmentOp === OP.text ? new TextDecoder().decode(data) : data);
+        this.events.message(this.fragmentOp === OP.text ? decoder.decode(data) : data);
       }
     }
     return true;

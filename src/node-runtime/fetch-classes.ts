@@ -32,7 +32,10 @@ export function installNodeFetchClasses(scope: Record<string, unknown>): void {
     static sandburg = true;
     constructor(input: RequestInfo | URL, init?: RequestInit) {
       super(input, init);
-      pin(this, own(init?.headers, input instanceof BaseRequest ? input.headers : undefined));
+      const baseType = this.headers.get('content-type');
+      const headers = own(init?.headers, input instanceof BaseRequest ? input.headers : undefined);
+      if (baseType && !headers.has('content-type')) headers.set('content-type', baseType);
+      pin(this, headers);
     }
     clone(): Request {
       const copy = super.clone();
@@ -46,7 +49,10 @@ export function installNodeFetchClasses(scope: Record<string, unknown>): void {
     static sandburg = true;
     constructor(body?: BodyInit | null, init?: ResponseInit) {
       super(body, init);
-      pin(this, own(init?.headers));
+      const baseType = this.headers.get('content-type');
+      const headers = own(init?.headers);
+      if (baseType && !headers.has('content-type')) headers.set('content-type', baseType);
+      pin(this, headers);
     }
     clone(): Response {
       const copy = super.clone();

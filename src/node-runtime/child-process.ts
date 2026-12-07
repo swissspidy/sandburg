@@ -100,8 +100,13 @@ function parseNodeArgs(argv: string[]): NodeCommand {
     }
     if (!a.startsWith('-') || a === '-') break;
     if (a === '-e' || a === '--eval' || a === '-p' || a === '--print') {
-      evalCode = a === '-p' || a === '--print' ? `console.log(${argv[i + 1]})` : argv[i + 1];
-      execArgv.push(a, argv[++i]);
+      if (i + 1 >= argv.length) {
+        execArgv.push(a);
+        break;
+      }
+      const code = argv[++i];
+      evalCode = a === '-p' || a === '--print' ? `console.log(eval(${JSON.stringify(code)}))` : code;
+      execArgv.push(a, code);
       i++;
       // Options still follow the code until the first argument (`node -e code -v`).
       for (let j = i; j < argv.length && argv[j].startsWith('-') && argv[j] !== '--'; j++) if (isVersion(argv[j])) version = true;
@@ -326,7 +331,15 @@ export function createChildProcess(host: ChildProcessHost) {
         });
       }
       this.connected = ipc;
-      options.signal?.addEventListener('abort', () => this.kill('SIGTERM'), { once: true });
+      if (options.signal?.aborted) {
+        timers.setTimeout(() => this.finish(null, 'SIGTERM'), 0);
+        return;
+      }
+      if (options.signal) {
+        const onAbort = () => this.kill('SIGTERM');
+        options.signal.addEventListener('abort', onAbort, { once: true });
+        this.once('exit', () => options.signal!.removeEventListener('abort', onAbort));
+      }
 
       try {
         this.worker = startRuntime(
@@ -370,7 +383,15 @@ export function createChildProcess(host: ChildProcessHost) {
         else if (stdio[fd] === 'pipe') (fd === 1 ? this.stdout : this.stderr)!.push(Buffer.from(text));
       };
       const vfs = host.vfs();
-      options.signal?.addEventListener('abort', () => this.kill('SIGTERM'), { once: true });
+      if (options.signal?.aborted) {
+        timers.setTimeout(() => this.finish(null, 'SIGTERM'), 0);
+        return;
+      }
+      if (options.signal) {
+        const onAbort = () => this.kill('SIGTERM');
+        options.signal.addEventListener('abort', onAbort, { once: true });
+        this.once('exit', () => options.signal!.removeEventListener('abort', onAbort));
+      }
       if (options.sandburgDevScript) {
         devScriptRunning(1);
         this.once('exit', () => devScriptRunning(-1));

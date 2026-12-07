@@ -107,7 +107,15 @@ export function buildBuiltins() {
           peer.push(null);
         },
         destroy(err, cb) {
+          const resumeSelf = pending.get(this);
+          pending.delete(this);
+          resumeSelf?.();
           const peer = peers.get(this);
+          if (peer) {
+            const resumePeer = pending.get(peer);
+            pending.delete(peer);
+            resumePeer?.();
+          }
           if (peer && !peer.destroyed) {
             nextTick(() => {
               if (peer.destroyed) return;
@@ -138,12 +146,25 @@ export function buildBuiltins() {
   });
   // Node >= 17: Readable.fromWeb / toWeb and friends. readable-stream has them, but they call Node internals.
   const Readable = rs.Readable as unknown as Record<string, unknown>;
-  Readable.fromWeb = (web: ReadableStream, opts?: object) => {
+  Readable.fromWeb = (web: ReadableStream, opts?: { objectMode?: boolean }) => {
     const reader = web.getReader();
+    const objectMode = !!opts?.objectMode;
     return new rs.Readable({
       ...opts,
       read() {
-        reader.read().then(({ done, value }) => this.push(done ? null : Buffer.from(value)), (e) => this.destroy(e));
+        const pull = (): void => {
+          reader.read().then(
+            ({ done, value }) => {
+              if (done) return void this.push(null);
+              if (objectMode) return void this.push(value);
+              const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+              if (buf.length === 0) return pull();
+              this.push(buf);
+            },
+            (e) => this.destroy(e),
+          );
+        };
+        pull();
       },
       destroy(err, cb) {
         // A stream that errored rejects its cancel(): the error is already err (read() above).
@@ -151,33 +172,79 @@ export function buildBuiltins() {
       },
     });
   };
-  Readable.toWeb = (node: NodeJS.ReadableStream) =>
-    new ReadableStream({
+  Readable.toWeb = (node: NodeJS.ReadableStream) => {
+    let closed = false;
+    return new ReadableStream({
       start(controller) {
-        node.on('data', (c: Buffer | string) => controller.enqueue(typeof c === 'string' ? new TextEncoder().encode(c) : new Uint8Array(c)));
-        node.on('end', () => controller.close());
-        node.on('error', (e: Error) => controller.error(e));
+        node.on('data', (c: Buffer | string) => {
+          if (closed) return;
+          controller.enqueue(typeof c === 'string' ? new TextEncoder().encode(c) : new Uint8Array(c));
+        });
+        node.on('end', () => {
+          if (closed) return;
+          closed = true;
+          controller.close();
+        });
+        node.on('error', (e: Error) => {
+          if (closed) return;
+          closed = true;
+          controller.error(e);
+        });
       },
       cancel() {
+        closed = true;
         (node as unknown as { destroy(): void }).destroy?.();
       },
     });
+  };
   const Writable = rs.Writable as unknown as Record<string, unknown>;
-  Writable.fromWeb = (web: WritableStream) => {
+  Writable.fromWeb = (web: WritableStream, opts?: object) => {
     const writer = web.getWriter();
     return new rs.Writable({
+      ...opts,
       write(chunk, _e, cb) {
         writer.write(chunk).then(() => cb(), cb);
       },
       final(cb) {
         writer.close().then(() => cb(), cb);
       },
+      destroy(err, cb) {
+        writer.abort(err).then(() => cb(err), () => cb(err));
+      },
     });
   };
   Writable.toWeb = (node: NodeJS.WritableStream) =>
     new WritableStream({
-      write: (chunk) => new Promise<void>((res) => (node.write(chunk) ? res() : node.once('drain', () => res()))),
-      close: () => new Promise<void>((res) => node.end(res)),
+      write: (chunk) =>
+        new Promise<void>((resolve, reject) => {
+          const onError = (err: Error) => {
+            node.removeListener('drain', onDrain);
+            reject(err);
+          };
+          const onDrain = () => {
+            node.removeListener('error', onError);
+            resolve();
+          };
+          node.once('error', onError);
+          if (node.write(chunk)) {
+            node.removeListener('error', onError);
+            resolve();
+          } else {
+            node.once('drain', onDrain);
+          }
+        }),
+      close: () =>
+        new Promise<void>((resolve, reject) => {
+          const onError = (err: Error) => reject(err);
+          node.once('error', onError);
+          node.end(() => {
+            node.removeListener('error', onError);
+            resolve();
+          });
+        }),
+      abort(reason) {
+        (node as unknown as { destroy?: (err?: unknown) => void }).destroy?.(reason);
+      },
     });
 
   // inspect and format are Node's (builtins/inspect.ts), and so console's output: the polyfill's
@@ -190,7 +257,7 @@ export function buildBuiltins() {
     inspect,
     format,
     formatWithOptions,
-    types: { ...(util as unknown as { types?: object }).types, isPromise: (v: unknown) => v instanceof Promise, isUint8Array: (v: unknown) => v instanceof Uint8Array, isAnyArrayBuffer: (v: unknown) => v instanceof ArrayBuffer, isArrayBufferView: ArrayBuffer.isView, isNativeError: (v: unknown) => v instanceof Error, isProxy: () => false, isExternal: () => false, isBoxedPrimitive: () => false, isModuleNamespaceObject: () => false,
+    types: { ...(util as unknown as { types?: object }).types, isPromise: (v: unknown) => v instanceof Promise, isUint8Array: (v: unknown) => v instanceof Uint8Array, isAnyArrayBuffer: (v: unknown) => v instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && v instanceof SharedArrayBuffer), isArrayBufferView: ArrayBuffer.isView, isNativeError: (v: unknown) => v instanceof Error, isProxy: () => false, isExternal: () => false, isBoxedPrimitive: () => false, isModuleNamespaceObject: () => false,
       // A KeyObject is node:crypto's (looked up only for what says it is one: crypto's library loads with it).
       isKeyObject: (v: unknown) => {
         if (Object.prototype.toString.call(v) !== '[object KeyObject]') return false;
@@ -215,7 +282,7 @@ export function buildBuiltins() {
     toUSVString: (s: string) => s.toWellFormed?.() ?? s,
     getSystemErrorName: (n: number) => `E${-n}`,
     getSystemErrorMap: () => new Map(),
-    aborted: (signal: AbortSignal) => new Promise((r) => signal.addEventListener('abort', r, { once: true })),
+    aborted: (signal: AbortSignal) => (signal.aborted ? Promise.resolve() : new Promise<void>((r) => signal.addEventListener('abort', () => r(), { once: true }))),
     transferableAbortSignal: (s: AbortSignal) => s,
     parseEnv: (content: string) => {
       if (typeof content !== 'string') throw Object.assign(new TypeError(`The "content" argument must be of type string. Received ${received(content)}`), { code: 'ERR_INVALID_ARG_TYPE' });
@@ -252,9 +319,24 @@ export function buildBuiltins() {
       if (/%2f/i.test(pathname)) throw Object.assign(new TypeError('File URL path must not include encoded / characters'), { code: 'ERR_INVALID_FILE_URL_PATH' });
       return decodeURIComponent(pathname);
     },
-    pathToFileURL: (p: string) => new URL(`file://${encodeURI(p.startsWith('/') ? p : `${(proc.cwd as () => string)()}/${p}`).replace(/[?#]/g, encodeURIComponent)}`),
-    domainToASCII: (d: string) => new URL(`http://${d}`).hostname,
-    domainToUnicode: (d: string) => d,
+    pathToFileURL: (p: string) => {
+      const cwd = (proc.cwd as () => string)();
+      const abs = p.startsWith('/') ? p : `${cwd === '/' ? '' : cwd}/${p}`;
+      return new URL(`file://${abs.split('/').map(encodeURIComponent).join('/')}`);
+    },
+    domainToASCII: (d: string) => {
+      if (!d || /[\0-\x20#%/:<>?@[\\\]^|]/.test(d)) return '';
+      try {
+        const host = new URL(`http://${d}`).hostname;
+        return host.includes('%') ? '' : host;
+      } catch {
+        return '';
+      }
+    },
+    domainToUnicode: (d: string) => {
+      const ascii = url.domainToASCII(d);
+      return ascii ? punycode.toUnicode(ascii) : '';
+    },
     urlToHttpOptions: (u: URL) => ({ protocol: u.protocol, hostname: u.hostname, hash: u.hash, search: u.search, pathname: u.pathname, path: u.pathname + u.search, href: u.href, port: u.port ? Number(u.port) : undefined }),
   };
 
@@ -270,24 +352,24 @@ export function buildBuiltins() {
       h.digest = (enc?: string) => (enc === 'base64url' ? (digest() as Buffer).toString('base64url') : digest(enc));
       return h;
     };
-    const createHash = (alg: string, options?: unknown) => {
+    function createHash(alg: string, options?: object) {
       const name = hashAlgorithm(alg);
-      if (name) return new Hash(name);
+      if (name) return new Hash(name, undefined, options);
       try {
         return withBase64Url(lib().createHash as (a: string, o?: unknown) => { digest(enc?: string): Buffer | string })(ripemdName(alg), options);
       } catch {
         throw new Error('Digest method not supported');
       }
-    };
-    const createHmac = (alg: string, key: unknown, options?: unknown) => {
+    }
+    function createHmac(alg: string, key: unknown, options?: object) {
       const name = hashAlgorithm(alg);
-      if (name) return new Hmac(name, key);
+      if (name) return new Hmac(name, key, options);
       try {
         return withBase64Url(lib().createHmac as (a: string, k: unknown, o?: unknown) => { digest(enc?: string): Buffer | string })(ripemdName(alg), key, options);
       } catch {
         throw Object.assign(new TypeError(`Invalid digest: ${alg}`), { code: 'ERR_CRYPTO_INVALID_DIGEST' });
       }
-    };
+    }
     const randomFillSync = <T extends ArrayBufferView>(buf: T, offset = 0, size?: number): T => {
       const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
       const end = size === undefined ? bytes.length : offset + size;
@@ -439,14 +521,24 @@ export function buildBuiltins() {
       brotliDecompressSync: zlibUnsupported('brotliDecompressSync'),
       brotliCompress: zlibUnsupported('brotliCompress'),
       brotliDecompress: zlibUnsupported('brotliDecompress'),
-      crc32: (data: Uint8Array | string, value = 0) => {
-        let c = ~value;
-        for (const b of typeof data === 'string' ? new TextEncoder().encode(data) : data) {
-          c ^= b;
-          for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-        }
-        return ~c >>> 0;
-      },
+      crc32: (() => {
+        let table: Uint32Array | null = null;
+        const encoder = new TextEncoder();
+        return (data: ArrayBufferView | string, value = 0) => {
+          if (!table) {
+            table = new Uint32Array(256);
+            for (let n = 0; n < 256; n++) {
+              let c = n;
+              for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+              table[n] = c >>> 0;
+            }
+          }
+          const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+          let c = ~value;
+          for (let i = 0; i < bytes.length; i++) c = (c >>> 8) ^ table[(c ^ bytes[i]) & 0xff];
+          return ~c >>> 0;
+        };
+      })(),
     });
     zlib.constants = { ...ZLIB_CONSTANTS, BROTLI_PARAM_QUALITY: 1, BROTLI_PARAM_MODE: 0, BROTLI_MODE_TEXT: 1, BROTLI_OPERATION_FLUSH: 1, BROTLI_OPERATION_PROCESS: 0 };
     return zlib;

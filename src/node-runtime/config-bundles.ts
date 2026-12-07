@@ -11,7 +11,7 @@
  * Vite's `bundleConfigFile` asks here (SOURCE_PATCHES in adapters/node/install-rules.ts).
  */
 import type { TransformCache } from './transform-cache.ts';
-import type { Vfs } from './vfs.ts';
+import { norm, type Vfs } from './vfs.ts';
 
 /** Where Vite's patched bundleConfigFile finds the hook (a registered symbol: no app name collides with it). */
 export const CONFIG_BUNDLES = Symbol.for('sandburg.configBundles');
@@ -71,7 +71,7 @@ export function createConfigBundles(vfs: Vfs, cache: TransformCache, cwd: () => 
   const inputsOf = (bundle: Bundle, dir: string): Record<string, string | null> => {
     const inputs: Record<string, string | null> = {};
     for (const dep of bundle.dependencies) {
-      const path = dep.startsWith('/') ? dep : `${dir}/${dep}`;
+      const path = norm(dep.startsWith('/') ? dep : `${dir}/${dep}`);
       inputs[path] = text(path);
       for (let d = path.slice(0, path.lastIndexOf('/')); ; d = d.slice(0, d.lastIndexOf('/'))) {
         for (const name of SETTINGS) inputs[`${d}/${name}`] ??= text(`${d}/${name}`);
@@ -82,7 +82,7 @@ export function createConfigBundles(vfs: Vfs, cache: TransformCache, cwd: () => 
   };
   return async (fileName: string, isESM: boolean, bundle: () => Promise<Bundle>): Promise<Bundle> => {
     const name = `${fnv(fileName)}-${isESM ? 'esm' : 'cjs'}.json`;
-    const dir = cwd();
+    const dir = norm(cwd());
     try {
       const entry = JSON.parse(cache.getFile('vite-config', name) ?? 'null') as Entry | null;
       if (entry && entry.fileName === fileName && entry.isESM === isESM && entry.cwd === dir && Object.entries(entry.inputs).every(([path, was]) => text(path) === was)) {
@@ -105,7 +105,7 @@ export function createConfigBundles(vfs: Vfs, cache: TransformCache, cwd: () => 
     // it was begun, is kept.
     if (keepable(result) && result.dependencies.length) {
       const inputs = inputsOf(result, dir);
-      if (result.dependencies.every((d) => inputs[d.startsWith('/') ? d : `${dir}/${d}`] !== null) && !Object.keys(inputs).some((path) => written.has(path))) {
+      if (result.dependencies.every((d) => inputs[norm(d.startsWith('/') ? d : `${dir}/${d}`)] !== null) && !Object.keys(inputs).some((path) => written.has(path))) {
         cache.setFile('vite-config', name, JSON.stringify({ fileName, isESM, cwd: dir, inputs, bundle: result } satisfies Entry));
       }
     }

@@ -322,6 +322,7 @@ export class Vfs {
 
   rmdir(path: string, recursive = false): void {
     path = norm(path);
+    if (path === '/') throw new FsError('EBUSY', 'rmdir', path);
     const d = this.dirs.get(path);
     if (!d) throw new FsError(this.files.has(path) ? 'ENOTDIR' : 'ENOENT', 'rmdir', path);
     if (d.size && !recursive) throw new FsError('ENOTEMPTY', 'rmdir', path);

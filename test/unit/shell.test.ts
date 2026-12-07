@@ -641,3 +641,25 @@ test("a pre script's background command does not hold the script: it starts when
   assert.equal(await b.exit, 1);
   assert.deepEqual(b.argv(), ['w.js', 'fail.js']);
 });
+
+test('npm run run passes args after script name, exit defaults to $? and rejects non-numeric args, sleep inf is killable, and cross-env/env do not leak scope', async () => {
+  const files = { '/app/package.json': JSON.stringify({ scripts: { run: 'node runner.js' } }) };
+  const s = run('npm run run -- --flag', { files });
+  assert.equal(await s.exit, 0);
+  assert.deepEqual(s.argv(), ['runner.js --flag']);
+
+  assert.equal(await run('false; exit').exit, 1);
+  assert.equal(await run('true; exit').exit, 0);
+  const badExit = run('exit nope');
+  assert.equal(await badExit.exit, 2);
+  assert.match(badExit.err.join(''), /numeric argument required/);
+
+  const inf = run('sleep inf && node never.js');
+  inf.kill();
+  assert.equal(await inf.exit, 143);
+  assert.deepEqual(inf.argv(), []);
+
+  const scoped = run('cross-env FOO=1; env BAR=2 export BAZ=3; node a.js "${FOO-unset}" "${BAR-unset}" "${BAZ-unset}"');
+  assert.equal(await scoped.exit, 0);
+  assert.deepEqual(scoped.ran[0].argv, ['node', 'a.js', 'unset', 'unset', 'unset']);
+});

@@ -187,3 +187,11 @@ test('a file is installed until it is written, renamed or read into memory; a la
   assert.equal(vfs.isInstalled('/app/node_modules/a/c.wasm'), false);
   assert.equal(vfs.isInstalled('/app/node_modules/a'), false);
 });
+
+test('rmdir refuses to remove the root directory even recursively', () => {
+  const vfs = new Vfs(() => new Uint8Array());
+  vfs.mkdir('/app');
+  assert.throws(() => vfs.rmdir('/', true), { code: 'EBUSY' });
+  assert.equal(vfs.kind('/'), 'dir');
+  assert.deepEqual(vfs.readdir('/'), ['app']);
+});

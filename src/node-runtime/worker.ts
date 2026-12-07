@@ -806,6 +806,7 @@ const requestBodies = new Map<number, Dispatched>();
 function settle(id: number) {
   inflight.delete(id);
   requestAborts.delete(id);
+  requestBodies.delete(id);
 }
 
 /** The client of a request from the parent went away: its server learns it (or the nested runtime it went on to). */
@@ -963,8 +964,10 @@ function request(msg: Extract<ToWorker, { type: 'request' }>) {
       info: (status, statusText, headers) => answer({ type: 'response-info', id, status, statusText, headers }),
       idle: msg.idle,
     });
-    if (inflight.has(id)) requestAborts.set(id, dispatched.abort);
-    if (streamed) requestBodies.set(id, dispatched);
+    if (inflight.has(id)) {
+      requestAborts.set(id, dispatched.abort);
+      if (streamed) requestBodies.set(id, dispatched);
+    }
   } catch (e) {
     // process.exit() in the handler ('request' is emitted as the request is dispatched) ends the process.
     if (e instanceof ExitError) return exited(e.code);

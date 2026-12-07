@@ -163,6 +163,8 @@ function send(only?: string): void {
   }
 }
 
+const decoder = new TextDecoder();
+
 function sendOne(path: string): void {
   let data: Uint8Array;
   try {
@@ -173,14 +175,15 @@ function sendOne(path: string): void {
   // As the loader decides (loader.ts): a byte order mark is stripped before compiling, and code
   // without these is not compiled at all.
   if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) return;
-  if (!NEEDS_LOWERING.test(new TextDecoder().decode(data))) return;
+  if (!NEEDS_LOWERING.test(decoder.decode(data))) return;
   const worker = startHelper();
   if (!worker || Atomics.load(alive, 0) === 2) return;
   const shared = new SharedArrayBuffer(8, { maxByteLength: 8 + outMax(data.length) });
   const origin = new URL(base, workerHref).href;
   const compile = `${origin}/compile?kind=cjs&path=${encodeURIComponent(path)}${compileCache ? `&cache=${compileCache.key}` : ''}`;
-  // A copy (the helper hashes and sends it; the file's own bytes stay the program's).
-  worker.postMessage({ path, bytes: data.slice(), shared, compiled: `${origin}/compiled/`, compile, token: compileCache?.token ?? null });
+  // A copy transferred to the helper (the file's own bytes stay the program's without a second clone).
+  const copy = data.slice();
+  worker.postMessage({ path, bytes: copy, shared, compiled: `${origin}/compiled/`, compile, token: compileCache?.token ?? null }, [copy.buffer]);
   pending.delete(path);
   pending.set(path, { data, shared });
   if (pending.size > MAX_PENDING) pending.delete(pending.keys().next().value!);
@@ -213,5 +216,5 @@ export function compiledAhead(path: string): string | null {
   if (Atomics.load(state, 0) !== 1) return null;
   traceTransfer({ hop: 'runtime waits for compile ahead', what: path, bytes: Atomics.load(state, 1), encoding: 'shared', ms: performance.now() - t0 });
   // Decoders do not read shared memory.
-  return new TextDecoder().decode(new Uint8Array(entry.shared, 8, Atomics.load(state, 1)).slice());
+  return decoder.decode(new Uint8Array(entry.shared, 8, Atomics.load(state, 1)).slice());
 }

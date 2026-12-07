@@ -93,7 +93,9 @@ const markDead = ${MARK_DEAD};
 const channelOf = (data) => (data.sync instanceof SharedArrayBuffer && data.sync.byteLength >= ${HEADER} ? data.sync : null);
 const end = (key) => {
   for (const [k, node] of nodes) if (node.parent === key) end(k);
-  nodes.get(key)?.worker?.terminate();
+  const node = nodes.get(key);
+  node?.worker?.terminate();
+  node?.port?.close?.();
   nodes.delete(key);
 };
 const spawnerMessage = (data, from) => {
@@ -120,7 +122,7 @@ const spawnerMessage = (data, from) => {
       nodes.get(key).duplicate = true;
       data.spawnerPort.onmessage = refuse;
     } else {
-      nodes.set(key, { parent: from, worker: null, duplicate: false });
+      nodes.set(key, { parent: from, worker: null, port: data.spawnerPort, duplicate: false });
       data.spawnerPort.onmessage = (e) => spawnerMessage(e.data, key);
     }
     return true;

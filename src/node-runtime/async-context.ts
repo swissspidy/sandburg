@@ -173,9 +173,17 @@ export function installAsyncContext(): void {
 
 let asyncIds = 1;
 
+function bindExplicit<F extends (...args: never[]) => unknown>(fn: F): F {
+  if (typeof fn !== 'function') return fn;
+  const captured = current;
+  return function (this: unknown, ...args: never[]) {
+    return runInContext(captured, () => fn.apply(this, args));
+  } as unknown as F;
+}
+
 class AsyncLocalStorage<T> {
   static bind<F extends (...args: never[]) => unknown>(fn: F): F {
-    return bindContext(fn);
+    return bindExplicit(fn);
   }
 
   static snapshot(): <R>(fn: (...args: unknown[]) => R, ...args: unknown[]) => R {
@@ -190,6 +198,7 @@ class AsyncLocalStorage<T> {
   }
 
   run<R>(store: T, fn: (...args: unknown[]) => R, ...args: unknown[]): R {
+    this.enabled = true;
     const next = new Map(current);
     next.set(this, store);
     return runInContext(next, () => fn(...args));
@@ -203,6 +212,7 @@ class AsyncLocalStorage<T> {
 
   /** Sets the store for the rest of the current synchronous execution and what it schedules. */
   enterWith(store: T): void {
+    this.enabled = true;
     const next = new Map(current);
     next.set(this, store);
     current = next;
@@ -210,6 +220,11 @@ class AsyncLocalStorage<T> {
 
   disable(): void {
     this.enabled = false;
+    if (current.has(this)) {
+      const next = new Map(current);
+      next.delete(this);
+      current = next;
+    }
   }
 }
 
@@ -224,7 +239,7 @@ export class AsyncResource {
   }
 
   static bind<F extends (...args: never[]) => unknown>(fn: F): F {
-    return bindContext(fn);
+    return bindExplicit(fn);
   }
 
   bind<F extends (...args: never[]) => unknown>(fn: F): F {

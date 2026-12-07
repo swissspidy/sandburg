@@ -60,6 +60,8 @@ interface PackageJson {
   imports?: unknown;
 }
 
+const decoder = new TextDecoder();
+
 export function createModuleSystem(host: LoaderHost) {
   const { vfs } = host;
   if (host.conditions?.length) {
@@ -68,6 +70,9 @@ export function createModuleSystem(host: LoaderHost) {
     conditions = REQUIRE_CONDITIONS;
   }
   const pkgCache = new Map<string, PackageJson | null>();
+  vfs.watch((_event, path) => {
+    if (path.endsWith('/package.json')) pkgCache.delete(path);
+  });
 
   const isFile = (p: string) => vfs.kind(p) === 'file';
   const isDir = (p: string) => vfs.kind(p) === 'dir';
@@ -77,7 +82,7 @@ export function createModuleSystem(host: LoaderHost) {
     let pkg: PackageJson | null = null;
     if (isFile(file)) {
       try {
-        pkg = JSON.parse(new TextDecoder().decode(vfs.read(file)));
+        pkg = JSON.parse(decoder.decode(vfs.read(file)));
       } catch (e) {
         throw Object.assign(new Error(`Invalid package config ${file}: ${(e as Error).message}`), { code: 'ERR_INVALID_PACKAGE_CONFIG' });
       }
@@ -431,12 +436,12 @@ export function createModuleSystem(host: LoaderHost) {
    * module's URL whether or not it exists; a package's, as this ES module imports it (import conditions).
    */
   Module.prototype.metaResolve = function (this: Mod, specifier: string) {
-    const parentUrl = `file://${this.filename ?? `${host.cwd()}/`}`;
+    const parentUrl = toFileUrl(this.filename ?? `${host.cwd()}/`);
     if (/^(\.{1,2}(\/|$)|\/)/.test(specifier)) return new URL(specifier, parentUrl).href;
     // A URL (file:, data:, node:): as it is.
     if (/^[a-z][a-z\d+.-]*:/i.test(specifier) && !isBuiltin(specifier)) return new URL(specifier).href;
     const filename = Module._resolveFilename(specifier, this);
-    return isBuiltin(filename) ? `node:${filename.replace(/^node:/, '')}` : `file://${filename}`;
+    return isBuiltin(filename) ? `node:${filename.replace(/^node:/, '')}` : toFileUrl(filename);
   };
 
   Module.prototype.load = function (this: Mod, filename: string) {
@@ -470,15 +475,16 @@ export function createModuleSystem(host: LoaderHost) {
     // would read <anonymous>): it is escaped as in a URL.
     const source = `(function (${params.join(', ')}) {${stripShebang(content)}\n})\n//# sourceURL=${filename.replace(/\s/g, encodeURIComponent)}`;
     const fn = (0, eval)(source) as (...args: unknown[]) => unknown;
-    if (!this.esm) return fn.call(this.exports, this.exports, require, this, filename, dir, `file://${filename}`);
+    const url = toFileUrl(filename);
+    if (!this.esm) return fn.call(this.exports, this.exports, require, this, filename, dir, url);
     try {
-      return fn.call(this.exports, this.exports, require, this, filename, dir, `file://${filename}`);
+      return fn.call(this.exports, this.exports, require, this, filename, dir, url);
     } finally {
       if (this.exports && typeof this.exports === 'object') esmExports.add(this.exports);
     }
   };
 
-  const readText = (filename: string) => stripBOM(new TextDecoder().decode(vfs.read(filename)));
+  const readText = (filename: string) => stripBOM(decoder.decode(vfs.read(filename)));
   const inNodeModules = (f: string) => f.includes('/node_modules/');
   /**
    * Node's syntax detection for a .js file outside a "type" package: it is an ES module only if it does
@@ -617,19 +623,21 @@ function resolveImports(pkgDir: string, imports: unknown, request: string): stri
 
 function matchSubpath(map: Record<string, unknown>, subpath: string): string | null {
   if (Object.prototype.hasOwnProperty.call(map, subpath) && !subpath.includes('*')) return resolveTarget(map[subpath], '');
-  // Patterns: longest matching prefix wins.
-  let best: { key: string; match: string } | null = null;
+  // Patterns: longest matching prefix wins, breaking ties by longest pattern key (PATTERN_KEY_COMPARE).
+  let best: { key: string; prefixLen: number; match: string } | null = null;
+  const better = (key: string, prefixLen: number) =>
+    !best || prefixLen > best.prefixLen || (prefixLen === best.prefixLen && key.length > best.key.length);
   for (const key of Object.keys(map)) {
     const star = key.indexOf('*');
     if (star === -1) {
       // legacy folder mapping "./dir/": "./lib/"
-      if (key.endsWith('/') && subpath.startsWith(key) && (!best || key.length > best.key.length)) best = { key, match: subpath.slice(key.length) };
+      if (key.endsWith('/') && subpath.startsWith(key) && better(key, key.length)) best = { key, prefixLen: key.length, match: subpath.slice(key.length) };
       continue;
     }
     const prefix = key.slice(0, star);
     const suffix = key.slice(star + 1);
     if (subpath.startsWith(prefix) && subpath.endsWith(suffix) && subpath.length >= key.length - 1) {
-      if (!best || prefix.length > best.key.indexOf('*')) best = { key, match: subpath.slice(prefix.length, subpath.length - suffix.length) };
+      if (better(key, prefix.length)) best = { key, prefixLen: prefix.length, match: subpath.slice(prefix.length, subpath.length - suffix.length) };
     }
   }
   if (!best) return null;
@@ -661,8 +669,11 @@ function resolveTarget(target: unknown, match: string, folder = false): string |
 function splitPackage(request: string): [string, string] {
   const parts = request.split('/');
   const n = request.startsWith('@') ? 2 : 1;
-  const rest = parts.slice(n).join('/');
-  return [parts.slice(0, n).join('/'), rest ? `/${rest}` : ''];
+  return [parts.slice(0, n).join('/'), parts.length > n ? `/${parts.slice(n).join('/')}` : ''];
+}
+
+function toFileUrl(p: string): string {
+  return `file://${p.split('/').map(encodeURIComponent).join('/')}`;
 }
 
 function dirname(p: string): string {
