@@ -142,8 +142,20 @@ export async function installInBrowser(parts: BrowserInstallPart[], registry: Re
       for (const [rawBin, rawFile] of Object.entries(entries)) {
         if (typeof rawFile !== 'string') continue;
         const bin = rawBin.replace(/^\/+/, '');
-        const segments = rawFile.replace(/\\/g, '/').split('/').filter((s) => s && s !== '.');
-        if (!bin || bin.includes('/') || bin.includes('..') || !segments.length || segments.includes('..')) continue;
+        if (!bin || bin === '.' || bin === '..' || bin.includes('/')) continue;
+        const segments: string[] = [];
+        let escaped = false;
+        for (const seg of rawFile.replace(/\\/g, '/').split('/')) {
+          if (!seg || seg === '.') continue;
+          if (seg === '..') {
+            if (!segments.length) {
+              escaped = true;
+              break;
+            }
+            segments.pop();
+          } else segments.push(seg);
+        }
+        if (escaped || !segments.length) continue;
         const target = `${p.path}/${segments.join('/')}`;
         if (!files.has(`${prefix}${target}`)) continue;
         if (!Object.hasOwn(bins, bin)) bins[bin] = target;
