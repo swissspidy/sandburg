@@ -181,8 +181,8 @@ function sendOne(path: string): void {
   const shared = new SharedArrayBuffer(8, { maxByteLength: 8 + outMax(data.length) });
   const origin = new URL(base, workerHref).href;
   const compile = `${origin}/compile?kind=cjs&path=${encodeURIComponent(path)}${compileCache ? `&cache=${compileCache.key}` : ''}`;
-  // A copy transferred to the helper (the file's own bytes stay the program's without a second clone).
-  const copy = data.slice();
+  // A copy transferred to the helper (new Uint8Array copies even when data is a Buffer whose .slice() is a view).
+  const copy = new Uint8Array(data);
   worker.postMessage({ path, bytes: copy, shared, compiled: `${origin}/compiled/`, compile, token: compileCache?.token ?? null }, [copy.buffer]);
   pending.delete(path);
   pending.set(path, { data, shared });
