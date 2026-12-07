@@ -312,13 +312,13 @@ function injectShim() {
  * (a server's localhost URL, served by its port): the browser treats its answer as cross-origin.
  */
 async function forward(request, url, path, fromProgram = false) {
+  const body = request.method === 'GET' || request.method === 'HEAD' ? null : await request.arrayBuffer();
   let p;
   try {
     p = await getPort();
   } catch (e) {
     return new Response(String(e.message), { status: 503 });
   }
-  const body = request.method === 'GET' || request.method === 'HEAD' ? null : await request.arrayBuffer();
   const id = nextRequestId++;
   const headers = [];
   request.headers.forEach((value, name) => headers.push([name, value]));
