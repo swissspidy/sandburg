@@ -588,4 +588,27 @@ test('checkSources passes .yarnrc.yml and bunfig.toml to its worker, strips root
     'src/boot.ts': "import { ok } from '@lib/util';\nconsole.log(ok);\n",
   });
   assert.deepEqual(viaAlias, ['imports undeclared package "ghost-pkg" (src/lib/util.ts:1)']);
+
+  // A later extended parent overriding baseUrl re-bases earlier paths, and an explicit empty paths: {} clears them.
+  const rebased = await check({
+    'package.json': pkg({ vite: '^6' }),
+    'index.html': page('/src/boot.ts'),
+    'tsconfig.a.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "local/*": ["./lib/*"] } } }',
+    'tsconfig.b.json': '{ "compilerOptions": { "baseUrl": "./src" } }',
+    'tsconfig.json': '{ "extends": ["./tsconfig.a.json", "./tsconfig.b.json"] }',
+    'src/lib/util.ts': "import ghost from 'rebased-ghost';\nexport const ok = ghost;\n",
+    'src/boot.ts': "import { ok } from 'local/util';\nconsole.log(ok);\n",
+  });
+  assert.deepEqual(rebased, ['imports undeclared package "rebased-ghost" (src/lib/util.ts:1)']);
+
+  const cleared = await check({
+    'package.json': pkg({ vite: '^6' }),
+    'index.html': page('/src/boot.ts'),
+    'tsconfig.a.json': '{ "compilerOptions": { "paths": { "local/*": ["./src/lib/*"] } } }',
+    'tsconfig.b.json': '{ "compilerOptions": { "paths": {} } }',
+    'tsconfig.json': '{ "extends": ["./tsconfig.a.json", "./tsconfig.b.json"] }',
+    'src/lib/util.ts': 'export const ok = 1;\n',
+    'src/boot.ts': "import { ok } from 'local/util';\nconsole.log(ok);\n",
+  });
+  assert.deepEqual(cleared, ['imports undeclared package "local" (src/boot.ts:1)']);
 });

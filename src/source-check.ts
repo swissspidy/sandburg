@@ -492,10 +492,16 @@ function tsconfigs(files: FileTree): (file: string) => TsConfig {
   };
   /** A config a path names: the file, with `.json`, or a directory's tsconfig.json. */
   const named = (target: string | null) => (target === null ? null : ([target, `${target}.json`, `${target}/tsconfig.json`].find((p) => text(files, p) !== null) ?? null));
-  const read = (path: string, depth: number): TsConfig => {
+  type RawTsConfig = {
+    esbuild: Record<string, unknown>;
+    baseUrl: string | null;
+    paths: [string, string, string][] | null;
+    unresolved?: true;
+  };
+  const read = (path: string, depth: number): RawTsConfig => {
     const config = depth > 8 ? null : json(path);
-    if (!config) return { esbuild: {}, baseUrl: null, paths: [], unresolved: true };
-    let base: TsConfig = { esbuild: {}, baseUrl: null, paths: [] };
+    if (!config) return { esbuild: {}, baseUrl: null, paths: null, unresolved: true };
+    let base: RawTsConfig = { esbuild: {}, baseUrl: null, paths: null };
     for (const extended of [config.extends ?? []].flat()) {
       if (typeof extended !== 'string') continue;
       // A package's config (`@tsconfig/svelte`), or one not in the project: what it sets is not known.
@@ -508,7 +514,7 @@ function tsconfigs(files: FileTree): (file: string) => TsConfig {
       base = {
         esbuild: { ...base.esbuild, ...next.esbuild },
         baseUrl: next.baseUrl ?? base.baseUrl,
-        paths: next.paths.length ? next.paths : base.paths,
+        paths: next.paths !== null ? next.paths : base.paths,
         ...(base.unresolved || next.unresolved ? { unresolved: true } : {}),
       };
     }
@@ -519,18 +525,23 @@ function tsconfigs(files: FileTree): (file: string) => TsConfig {
     const baseUrl = typeof options.baseUrl === 'string' ? normalize(dir + options.baseUrl) : base.baseUrl;
     let paths = base.paths;
     if (options.paths && typeof options.paths === 'object') {
-      // Targets are relative to baseUrl, else to the config's directory.
-      const root = baseUrl ?? dir;
-      paths = Object.entries(options.paths as Record<string, unknown>).flatMap(([pattern, targets]) => {
-        const target = Array.isArray(targets) && typeof targets[0] === 'string' ? normalize(`${root}/${targets[0]}`) : null;
-        return target === null ? [] : [[pattern, target] as [string, string]];
-      });
+      paths = Object.entries(options.paths as Record<string, unknown>).flatMap(([pattern, targets]) =>
+        Array.isArray(targets) && typeof targets[0] === 'string' ? [[pattern, targets[0], dir] as [string, string, string]] : [],
+      );
     }
     return { esbuild: esbuildOptions, baseUrl, paths, ...(base.unresolved ? { unresolved: true } : {}) };
   };
   const cached = (path: string) => {
     let config = cache.get(path);
-    if (!config) cache.set(path, (config = read(path, 0)));
+    if (!config) {
+      const raw = read(path, 0);
+      // Targets are relative to the effective baseUrl, else to the config directory that declared them.
+      const paths = (raw.paths ?? []).flatMap(([pattern, target, originDir]) => {
+        const resolved = normalize(`${raw.baseUrl ?? originDir}/${target}`);
+        return resolved === null ? [] : [[pattern, resolved] as [string, string]];
+      });
+      cache.set(path, (config = { esbuild: raw.esbuild, baseUrl: raw.baseUrl, paths, ...(raw.unresolved ? { unresolved: true } : {}) }));
+    }
     return config;
   };
   /** Whether a config's `files` or `include` (default: everything under it) covers a file, as tsc reads them. */

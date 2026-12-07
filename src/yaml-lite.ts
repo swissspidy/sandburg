@@ -42,7 +42,13 @@ function block(lines: Line[], at: { i: number }, indent: number, depth: number):
       const item = lines[at.i].text.slice(1).trim();
       at.i++;
       if (item) list.push(scalarOrFlow(item));
-      else if (at.i < lines.length && lines[at.i].indent > indent && depth < MAX_DEPTH) list.push(block(lines, at, lines[at.i].indent, depth + 1));
+      else if (at.i < lines.length && lines[at.i].indent > indent && depth < MAX_DEPTH) {
+        const next = lines[at.i];
+        if (next.text.startsWith('{') || next.text.startsWith('[') || (!next.text.startsWith('- ') && next.text !== '-' && !splitKey(next.text))) {
+          at.i++;
+          list.push(scalarOrFlow(next.text));
+        } else list.push(block(lines, at, next.indent, depth + 1));
+      }
       skipDeeper(lines, at, indent);
     }
     return list;
@@ -148,7 +154,7 @@ function flowScalar(text: string, at: { i: number }, stop: string): string {
     }
   }
   const start = at.i;
-  while (at.i < text.length && !',]}'.includes(text[at.i]) && !(stop && text[at.i] === stop && (at.i + 1 >= text.length || /[\s,\]}]/.test(text[at.i + 1])))) at.i++;
+  while (at.i < text.length && !',]}'.includes(text[at.i]) && !(stop && text[at.i] === stop && (at.i + 1 >= text.length || /[\s,[\]{}]/.test(text[at.i + 1])))) at.i++;
   return text.slice(start, at.i).trim();
 }
 
