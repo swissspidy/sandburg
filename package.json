@@ -59,7 +59,7 @@
     "esbuild": "0.28.2",
     "esbuild-wasm": "0.28.2",
     "events": "^3.3.0",
-    "isomorphic-git": "1.44.19",
+    "isomorphic-git": "1.45.0",
     "ivya": "^1.8.2",
     "minimatch": "10.2.6",
     "path-browserify": "^1.0.1",
