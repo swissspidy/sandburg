@@ -8,7 +8,7 @@ runtime ([Embedding the browser runtime](browser-runtime.md)) does not. Without 
 (exit code `2`) and prints the command that installs the version it drives:
 
 ```text
-error: Sandburg's CLI needs Playwright, which is not installed (playwright-core). Run: npm install --save-dev @playwright/test@1.65.1 playwright-core@1.65.1
+error: Sandburg's CLI needs Playwright, which is not installed (playwright-core). Run: npm install --save-dev @playwright/test@1.65.2 playwright-core@1.65.2
 ```
 
 - **Sandburg installed in the project**: the command installs Playwright in the same group as Sandburg
@@ -31,7 +31,7 @@ Sandburg drives Chromium with the Playwright it installs. If that Playwright's C
 the run stops (exit code `2`) and prints the command that installs it:
 
 ```text
-error: Chromium for Playwright 1.65.1 is not installed. Run: npx playwright@1.65.1 install chromium (on Linux, add --with-deps for its system libraries), or set SANDBURG_CHROMIUM to a Chromium binary.
+error: Chromium for Playwright 1.65.2 is not installed. Run: npx playwright@1.65.2 install chromium (on Linux, add --with-deps for its system libraries), or set SANDBURG_CHROMIUM to a Chromium binary.
 ```
 
 - `npx playwright@<version> install chromium` installs it; on Linux, add `--with-deps` for its system
