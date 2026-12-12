@@ -11,7 +11,7 @@ Install Sandburg with the Playwright it drives, an optional peer dependency
 and let it read the result:
 
 ```sh
-npm install --save-dev sandburg @playwright/test@1.65.1 playwright-core@1.65.1
+npm install --save-dev sandburg @playwright/test@1.65.2 playwright-core@1.65.2
 npx sandburg run . --checks checks.spec.ts --checks-in page --json
 ```
 
@@ -177,7 +177,7 @@ The same steps, in a workflow of your own:
 - uses: actions/setup-node@v7
   with:
     node-version: 24
-- run: npm install --save-dev sandburg @playwright/test@1.65.1 playwright-core@1.65.1
+- run: npm install --save-dev sandburg @playwright/test@1.65.2 playwright-core@1.65.2
 - run: npx playwright install --with-deps chromium
 - run: npx sandburg run ./my-app --checks ./my-app/checks.spec.ts --json > sandburg.json
 - uses: actions/upload-artifact@v7
