@@ -30,10 +30,14 @@ prove it ([ADR 0001](../adr/0001-runtime-adapters-serving-results.md),
 - **`--offline`** answers every request from the cache and fails on a miss.
 - **Installs.** The host runs npm with `--ignore-scripts`, and npm gets registry dependencies only.
   Workspaces and `file:`, `link:` and `workspace:` packages inside the project never reach npm: they
-  are the project's own files, linked. A git or URL dependency, a local tarball or a path outside the
-  project fails the run before anything is installed, as unsupported, also when a registry package
-  pulls one in ([ADR 0064](../adr/0064-monorepos-and-local-packages.md)). A lockfile's tarball URLs
-  must be on npm's configured registry (`npm_config_registry`) or the public registry.
+  are the project's own files, linked. Git dependencies on public GitHub, GitLab and Bitbucket
+  repositories (and other hosts allowed via `SANDBURG_GIT_HOSTS`) are fetched by the host as commit
+  archives and linked as local packages without reaching npm or running `prepare` scripts
+  ([ADR 0073](../adr/0073-git-dependencies.md)). Other non-registry dependencies—URL tarballs, local
+  tarballs, gists, private repositories, git hosts not allowed, or paths outside the project—fail the
+  run before anything is installed, as unsupported, also when a registry package pulls one in
+  ([ADR 0064](../adr/0064-monorepos-and-local-packages.md)). A lockfile's tarball URLs must be on
+  npm's configured registry (`npm_config_registry`) or the public registry.
 - **Caches shared across runs** take writes only with the run's capability token, from its own
   sandbox ([ADR 0040](../adr/0040-security-fixes.md)).
 
