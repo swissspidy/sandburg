@@ -128,8 +128,18 @@ jobs:
       # tag; a scoped package is private unless published with --access public.
       - name: Stage
         run: |
-          npm stage publish ./release/*.tgz --access public --tag latest > stage.log
+          spec="$(tar -xOzf ./release/*.tgz package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0)); p.name + "@" + p.version')"
+          # This job cannot list staged versions (that needs a maintainer's login), so the build job
+          # does not count them: a push while an earlier build waits for approval picks its version.
+          if ! npm stage publish ./release/*.tgz --access public --tag latest > stage.log 2> stage.err; then
+            cat stage.log; cat stage.err >&2
+            if grep -q 'Cannot stage previously published version' stage.err; then
+              msg="$spec is already staged by an earlier run (or was published). Approve or reject that build under Staged Packages on npmjs.com, then re-run all jobs of this run: the build job picks the version, so re-running this job alone stages the same one again."
+              echo "::error::$msg"
+              echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
+          fi
           cat stage.log
           stage_id="$(sed -n 's/.*(staged with id \(.*\))$/\1/p' stage.log)"
-          spec="$(tar -xOzf ./release/*.tgz package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0)); p.name + "@" + p.version')"
           echo "Staged $spec with dist-tag latest: approve it under Staged Packages on npmjs.com, or with \`npm stage approve ${stage_id:-<stage-id>}\`." >> "$GITHUB_STEP_SUMMARY"
