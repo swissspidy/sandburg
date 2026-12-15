@@ -9,7 +9,7 @@ const path = require('node:path');
 const { WASI } = require('node:wasi');
 const { Worker } = require('node:worker_threads');
 const { getDefaultContext, instantiateNapiModuleSync, createOnMessage } = require('@napi-rs/wasm-runtime');
-const { INITIAL_PAGES, MAXIMUM_PAGES, debug, overwriteImports, wasiOptions } = require('./shared.cjs');
+const { INITIAL_PAGES, MAXIMUM_PAGES, debug, defaultParallelism, overwriteImports, wasiOptions } = require('./shared.cjs');
 const { createChannel, serveAsync, sharedWasi, wakeful } = require('./wasi-fs.cjs');
 const loaderWorker = require('./loader-worker.cjs');
 
@@ -20,8 +20,8 @@ if (loaderWorker.isLoaderWorker()) {
 }
 
 // WASI cannot tell Turbopack how many cores there are (std::thread::available_parallelism), so it
-// would run on one thread: tell it, through the environment its threads read.
-process.env.TURBO_TASKS_AVAILABLE_PARALLELISM ||= String(Math.max(2, Math.min(require('node:os').availableParallelism(), 8)));
+// would run on one thread: tell it, through the environment its threads read, capped at 2.
+process.env.TURBO_TASKS_AVAILABLE_PARALLELISM ||= String(defaultParallelism());
 
 const started = performance.now();
 const wasmPath = process.env.NEXT_TURBOPACK_WASI_PATH || path.join(__dirname, 'next-napi-bindings.wasm');

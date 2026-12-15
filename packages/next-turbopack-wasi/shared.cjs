@@ -11,6 +11,14 @@ exports.debug = (...args) => {
   if (process.env.NEXT_TURBOPACK_WASI_DEBUG) require('node:fs').writeSync(2, `[next-turbopack-wasi ${require('node:worker_threads').threadId}] ${args.join(' ')}\n`);
 };
 
+/**
+ * Default TURBO_TASKS_AVAILABLE_PARALLELISM, capped at 2. WASI cannot report the number of cores,
+ * and on wasm32-wasip1-threads more task threads add worker instantiation cost and contend on the
+ * single allocator lock and shared file server, making builds slower.
+ */
+exports.defaultParallelism = (cores = require('node:os').availableParallelism()) =>
+  Math.max(1, Math.min(Math.trunc(cores) || 1, 2));
+
 /** The whole file system, as the native bindings see it. */
 exports.wasiOptions = () => {
   const root = path.parse(process.cwd()).root;
