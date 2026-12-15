@@ -35,7 +35,10 @@ place of the version above: `npm install /path/to/swissspidy-next-turbopack-wasi
 `next.config` needs no changes. The build changes two defaults:
 
 - **Webpack loaders run in worker threads.** `childProcesses`, Next.js's default plugin runtime, means
-  worker threads here, because a WebAssembly build cannot start processes.
+  worker threads here, because a WebAssembly build cannot start processes. Loader workers load this
+  package too, so the loader detects them and proxies their task-channel calls back to the host
+  instance over a `BroadcastChannel` ([`loader-worker.cjs`](loader-worker.cjs)) instead of
+  instantiating a second module.
 - **File changes are polled every 300 ms.** WASI has no file system events, and notify's default
   polling interval is 30 s. A `watchOptions.pollIntervalMs` in `next.config` overrides this.
 - **Installed packages are not watched.** A poll reads every watched directory and each of its

@@ -98,7 +98,11 @@ try {
   await until('/', (b) => b.includes('Habit tracker (edited)'));
   console.log(`restarted, page: ${elapsed()}`);
   await stop();
-  writeFileSync(join(app, 'next.config.ts'), "export default { experimental: { goRoutes: true } }\n");
+  writeFileSync(join(app, 'banner-loader.cjs'), 'module.exports = function (source) { return `body { --smoke-loader-applied: 1; }\\n${source}`; };\n');
+  writeFileSync(
+    join(app, 'next.config.ts'),
+    "export default { experimental: { goRoutes: true }, turbopack: { rules: { '*.css': { loaders: ['./banner-loader.cjs'], as: '*.css' } } } }\n",
+  );
   writeFileSync(join(app, 'go.mod'), 'module example.com/smoke\n\ngo 1.24\n');
   mkdirSync(join(app, 'app/api/go'), { recursive: true });
   writeFileSync(
@@ -108,6 +112,11 @@ try {
   start();
   await until('/api/go?name=smoke', (b) => b === 'hello from Go: smoke');
   console.log(`Go route: ${elapsed()}`);
+  const loadedPage = await until('/', (b) => b.includes('Habit tracker (edited)'));
+  const cssMatch = loadedPage.match(/href="(\/_next\/static\/chunks\/[^"]+\.css)"/);
+  if (!cssMatch) throw new Error('no stylesheet link found on page with Turbopack loader rule');
+  await until(cssMatch[1], (b) => b.includes('--smoke-loader-applied'));
+  console.log(`Turbopack loader rule: ${elapsed()}`);
   console.log('ok');
 } catch (e) {
   console.error(`${e.message}\n--- next dev\n${log}`);

@@ -87,6 +87,109 @@ test('host-exec skips spawning when cancel arrives before exec', async () => {
   assert.equal(res.stdout.length, 0);
 });
 
+test('loader-worker bridges workerCreated, recvTaskMessageInWorker, and sendTaskMessage across worker threads', async () => {
+  const loaderWorkerPath = fileURLToPath(new URL('../../packages/next-turbopack-wasi/loader-worker.cjs', import.meta.url));
+  const { CHANNEL_ENV, isLoaderWorker, serveLoaderWorkers } = createRequire(import.meta.url)(loaderWorkerPath) as {
+    CHANNEL_ENV: string;
+    isLoaderWorker: (env?: Record<string, string | undefined>, data?: unknown, main?: boolean) => boolean;
+    serveLoaderWorkers: (
+      bindings: {
+        workerCreated: (workerId: number) => void;
+        recvTaskMessageInWorker: (workerId: number) => Promise<{ taskId: number; data: Buffer }>;
+        sendTaskMessage: (msg: { taskId: number; data: Buffer }) => void;
+      },
+      debug?: (...args: unknown[]) => void,
+      env?: Record<string, string | undefined>,
+    ) => { name: string; close: () => void } | null;
+  };
+
+  // Detection: only true in a non-main thread with workerData.bindingPath and the channel env var.
+  assert.equal(isLoaderWorker({ [CHANNEL_ENV]: 'ch' }, { bindingPath: '/x' }, true), false);
+  assert.equal(isLoaderWorker({ [CHANNEL_ENV]: 'ch' }, null, false), false);
+  assert.equal(isLoaderWorker({ [CHANNEL_ENV]: 'ch' }, { cwd: '/app' }, false), false);
+  assert.equal(isLoaderWorker({}, { bindingPath: '/x' }, false), false);
+  assert.equal(isLoaderWorker({ [CHANNEL_ENV]: 'ch' }, { bindingPath: '/x' }, false), true);
+
+  const created: number[] = [];
+  const sent: Array<{ taskId: number; text: string; isBuffer: boolean }> = [];
+  const recvCount = new Map<number, number>();
+  const env: Record<string, string | undefined> = {};
+
+  const host = serveLoaderWorkers(
+    {
+      workerCreated(workerId) {
+        created.push(workerId);
+      },
+      async recvTaskMessageInWorker(workerId) {
+        const count = (recvCount.get(workerId) ?? 0) + 1;
+        recvCount.set(workerId, count);
+        if (count === 1) return { taskId: workerId * 10, data: Buffer.from(`hello-${workerId}`) };
+        throw new Error(`done-${workerId}`);
+      },
+      sendTaskMessage(msg) {
+        sent.push({ taskId: msg.taskId, text: msg.data.toString('utf8'), isBuffer: Buffer.isBuffer(msg.data) });
+      },
+    },
+    () => {},
+    env,
+  );
+  assert.ok(host);
+  assert.equal(env[CHANNEL_ENV], host.name);
+
+  const WORKER_SCRIPT = `
+    const { parentPort, threadId, workerData } = require('node:worker_threads');
+    const lw = require(workerData.loaderWorkerPath);
+    if (!lw.isLoaderWorker()) throw new Error('expected isLoaderWorker() === true');
+    const binding = lw.connectLoaderWorker();
+    (async () => {
+      binding.workerCreated(threadId);
+      const first = await binding.recvTaskMessageInWorker(threadId);
+      const text = new TextDecoder().decode(first.data);
+      binding.sendTaskMessage({ taskId: first.taskId, data: new TextEncoder().encode(text.toUpperCase()) });
+      let errMsg = '';
+      try {
+        await binding.recvTaskMessageInWorker(threadId);
+      } catch (e) {
+        errMsg = e.message;
+      }
+      binding.close();
+      parentPort.postMessage({ threadId, taskId: first.taskId, text, errMsg });
+    })();
+  `;
+
+  try {
+    // Two concurrent loader workers share one BroadcastChannel without crossing messages.
+    const workers = [0, 1].map(
+      () =>
+        new Worker(WORKER_SCRIPT, {
+          eval: true,
+          env: { ...process.env, [CHANNEL_ENV]: host.name },
+          workerData: { loaderWorkerPath, bindingPath: '/fake/index.cjs', cwd: '/app' },
+        }),
+    );
+    const results = await Promise.all(
+      workers.map((w) =>
+        new Promise<{ threadId: number; taskId: number; text: string; errMsg: string }>((resolve, reject) => {
+          w.once('message', resolve);
+          w.once('error', reject);
+        }).finally(() => void w.terminate()),
+      ),
+    );
+
+    assert.equal(created.length, 2);
+    for (const r of results) {
+      assert.ok(created.includes(r.threadId));
+      assert.equal(r.taskId, r.threadId * 10);
+      assert.equal(r.text, `hello-${r.threadId}`);
+      assert.equal(r.errMsg, `done-${r.threadId}`);
+      const reply = sent.find((s) => s.taskId === r.taskId);
+      assert.deepEqual(reply, { taskId: r.taskId, text: `HELLO-${r.threadId}`, isBuffer: true });
+    }
+  } finally {
+    host.close();
+  }
+});
+
 test('wakeful poll_oneoff and shared.cjs imports handle high-address negative i32 pointers', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');

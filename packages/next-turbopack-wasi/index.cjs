@@ -11,6 +11,13 @@ const { Worker } = require('node:worker_threads');
 const { getDefaultContext, instantiateNapiModuleSync, createOnMessage } = require('@napi-rs/wasm-runtime');
 const { INITIAL_PAGES, MAXIMUM_PAGES, debug, overwriteImports, wasiOptions } = require('./shared.cjs');
 const { createChannel, serveAsync, sharedWasi, wakeful } = require('./wasi-fs.cjs');
+const loaderWorker = require('./loader-worker.cjs');
+
+if (loaderWorker.isLoaderWorker()) {
+  debug('loader worker proxy');
+  module.exports = loaderWorker.connectLoaderWorker();
+  return;
+}
 
 // WASI cannot tell Turbopack how many cores there are (std::thread::available_parallelism), so it
 // would run on one thread: tell it, through the environment its threads read.
@@ -65,5 +72,6 @@ const { napiModule } = instantiateNapiModuleSync(module_, {
 // Go's commands run through the host (host-exec.cjs). Builds before the hook do not export it.
 const hostExec = require('./host-exec.cjs');
 napiModule.exports.wasiSetExec?.(hostExec.exec, hostExec.cancel);
+loaderWorker.serveLoaderWorkers(napiModule.exports, debug);
 debug(`ready in ${(performance.now() - started).toFixed(0)} ms`);
 module.exports = napiModule.exports;
