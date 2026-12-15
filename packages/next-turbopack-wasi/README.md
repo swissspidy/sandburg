@@ -63,8 +63,9 @@ and requests waited for it. The loader caps the driver's sleep at 2 ms. With no 
 polls with no subscriptions, which WASI refuses, and the driver retried at once, spinning a core; that
 sleeps 2 ms too.
 
-The loader sets `TURBO_TASKS_AVAILABLE_PARALLELISM` to the number of cores, between 2 and 8, unless
-it is already set. WASI cannot report the number of cores, so without it Turbopack would use one thread.
+The loader sets `TURBO_TASKS_AVAILABLE_PARALLELISM` to the number of cores, capped at 2, unless
+it is already set. WASI cannot report the number of cores, so without it Turbopack would use one
+thread; more than two WebAssembly threads slow builds down due to thread startup and lock contention.
 
 Go route handlers (Next.js 16.5's `route.go`, with `experimental.goRoutes`) work too. A WebAssembly
 module cannot start processes, but Turbopack runs Go (`go env`, `go list`, `go build`) and the

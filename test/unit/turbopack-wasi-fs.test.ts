@@ -190,6 +190,19 @@ test('loader-worker bridges workerCreated, recvTaskMessageInWorker, and sendTask
   }
 });
 
+test('defaultParallelism caps TURBO_TASKS_AVAILABLE_PARALLELISM at 2', () => {
+  const sharedPath = fileURLToPath(new URL('../../packages/next-turbopack-wasi/shared.cjs', import.meta.url));
+  const { defaultParallelism } = createRequire(import.meta.url)(sharedPath) as {
+    defaultParallelism: (cores?: number) => number;
+  };
+  assert.equal(defaultParallelism(0), 1);
+  assert.equal(defaultParallelism(1), 1);
+  assert.equal(defaultParallelism(2), 2);
+  assert.equal(defaultParallelism(4), 2);
+  assert.equal(defaultParallelism(8), 2);
+  assert.equal(defaultParallelism(12), 2);
+});
+
 test('wakeful poll_oneoff and shared.cjs imports handle high-address negative i32 pointers', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');
