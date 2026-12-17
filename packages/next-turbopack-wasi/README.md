@@ -20,17 +20,17 @@ build for the app's Next.js release, when the build cannot be installed (offline
 installs in the page (`installIn: 'browser'`). Elsewhere:
 
 ```sh
-npm install next@16.5.0 @swissspidy/next-turbopack-wasi@16.5.0-sandburg.2
+npm install next@16.5.1 @swissspidy/next-turbopack-wasi@16.5.1-sandburg.1
 __INTERNAL_CUSTOM_TURBOPACK_BINDINGS=@swissspidy/next-turbopack-wasi NEXT_TEST_WASM= npm exec -- next dev --turbopack
 ```
 
 To test a local or unreleased build instead of the published npm package, build and pack the output
 directory from the repository root
-(`packages/next-turbopack-wasi/build.sh 16.5.0 out && npm pack ./out`, see [How it is built](#how-it-is-built)). Or download the
+(`packages/next-turbopack-wasi/build.sh 16.5.1 out && npm pack ./out`, see [How it is built](#how-it-is-built)). Or download the
 `next-turbopack-wasi` artifact of a [workflow run](../../.github/workflows/next-turbopack-wasi.yml) on
 `main`, including one started by hand on `main`: a run on any other ref, such as a pull request's,
 builds code that may not be reviewed. Then, in your app's directory, install the tarball by its path in
-place of the version above: `npm install /path/to/swissspidy-next-turbopack-wasi-16.5.0-sandburg.2.tgz`.
+place of the version above: `npm install /path/to/swissspidy-next-turbopack-wasi-16.5.1-sandburg.1.tgz`.
 
 `next.config` needs no changes. The build changes two defaults:
 
