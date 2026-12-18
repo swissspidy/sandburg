@@ -71,6 +71,8 @@ Go route handlers (Next.js 16.5's `route.go`, with `experimental.goRoutes`) work
 module cannot start processes, but Turbopack runs Go (`go env`, `go list`, `go build`) and the
 programs it builds. The loader gives the module a function that runs a command with
 `child_process` ([`host-exec.cjs`](host-exec.cjs)), and Turbopack runs every command through it.
+A command that writes more than 256 MiB to stdout or to stderr is stopped and fails: its output is
+copied into the module's memory, which WebAssembly caps at 4 GiB.
 `go` is the first one on `PATH`, as natively. WASI also cannot set a file's mode, so the
 module asks the loader to make each executable it writes executable (`env.sandburg_set_executable`).
 A route built for WASI (`GOOS=wasip1`) cannot open a socket either, so it serves on the

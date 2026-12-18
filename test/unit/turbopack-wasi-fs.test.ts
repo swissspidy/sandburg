@@ -87,6 +87,35 @@ test('host-exec skips spawning when cancel arrives before exec', async () => {
   assert.equal(res.stdout.length, 0);
 });
 
+test("host-exec stops a command whose output passes its limit, and fails it", { timeout: 20_000 }, async () => {
+  const hostExec = createRequire(import.meta.url)(fileURLToPath(new URL('../../packages/next-turbopack-wasi/host-exec.cjs', import.meta.url))) as {
+    exec: (req: { id: number; program: string; args: string[]; env: Record<string, string> }) => Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }>;
+    maxOutput: number;
+  };
+  const limit = hostExec.maxOutput;
+  hostExec.maxOutput = 10_000;
+  try {
+    // Under the limit, on either stream: all of it, and the command's own exit code.
+    const under = await hostExec.exec({ id: 987655, program: process.execPath, args: ['-e', 'process.stdout.write("o".repeat(9000)); process.stderr.write("e".repeat(9000))'], env: {} });
+    assert.equal(under.code, 0);
+    assert.equal(under.stdout.toString(), 'o'.repeat(9000));
+    assert.equal(under.stderr.toString(), 'e'.repeat(9000));
+    // Past it: the command, which would write forever, is stopped and fails with what it wrote up to the limit.
+    for (const stream of ['stdout', 'stderr']) {
+      const over = await hostExec.exec({ id: 987656, program: process.execPath, args: ['-e', `for (;;) process.${stream}.write("x".repeat(4096))`], env: {} });
+      assert.notEqual(over.code, 0, stream);
+      assert.ok((stream === 'stdout' ? over.stdout : over.stderr).length <= 10_000, stream);
+      assert.match(over.stderr.toString(), new RegExp(`stopped, its ${stream} passed 10000 bytes`));
+    }
+    // One that writes past the limit and then exits 0 on its own still fails.
+    const exited = await hostExec.exec({ id: 987657, program: process.execPath, args: ['-e', 'process.stdout.write("x".repeat(20000))'], env: {} });
+    assert.notEqual(exited.code, 0);
+    assert.ok(exited.stdout.length <= 10_000);
+  } finally {
+    hostExec.maxOutput = limit;
+  }
+});
+
 test('loader-worker bridges workerCreated, recvTaskMessageInWorker, and sendTaskMessage across worker threads', async () => {
   const loaderWorkerPath = fileURLToPath(new URL('../../packages/next-turbopack-wasi/loader-worker.cjs', import.meta.url));
   const { CHANNEL_ENV, isLoaderWorker, serveLoaderWorkers } = createRequire(import.meta.url)(loaderWorkerPath) as {

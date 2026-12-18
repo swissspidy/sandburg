@@ -9,6 +9,14 @@
  */
 const { spawn } = require('node:child_process');
 
+/**
+ * The most a command may write to stdout, and to stderr, in bytes. The output is the app's (its Go
+ * code, the programs built from it) and is copied into the module's memory, which WebAssembly caps at
+ * 4 GiB: a command that writes more is stopped and fails, where native Turbopack would keep it all.
+ * `go list -deps -json`, the largest, writes a few MB for a large module.
+ */
+exports.maxOutput = 256 * 1024 * 1024;
+
 /** @type {Map<number, import('node:child_process').ChildProcess>} */
 const running = new Map();
 /** @type {Set<number>} */
@@ -26,6 +34,7 @@ exports.exec = function exec({ id, program, args, env, cwd, input }) {
     const stderr = [];
     let child;
     let inputFailed = false;
+    let overflowed = false;
     try {
       child = spawn(program, args, { cwd: cwd ?? undefined, env, detached, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     } catch (error) {
@@ -33,8 +42,22 @@ exports.exec = function exec({ id, program, args, env, cwd, input }) {
       return;
     }
     running.set(id, child);
-    child.stdout.on('data', (chunk) => stdout.push(chunk));
-    child.stderr.on('data', (chunk) => stderr.push(chunk));
+    const collect = (name, chunks) => {
+      let size = 0;
+      return (chunk) => {
+        if (overflowed) return;
+        size += chunk.length;
+        if (size <= exports.maxOutput) {
+          chunks.push(chunk);
+          return;
+        }
+        overflowed = true;
+        stderr.push(Buffer.from(`${program}: stopped, its ${name} passed ${exports.maxOutput} bytes\n`));
+        exports.cancel(id);
+      };
+    };
+    child.stdout.on('data', collect('stdout', stdout));
+    child.stderr.on('data', collect('stderr', stderr));
     // A command that cannot start (ENOENT) reports an error and then closes, without an exit code.
     child.on('error', (error) => stderr.push(Buffer.from(`${program}: ${error.message}\n`)));
     if (input) {
@@ -49,7 +72,8 @@ exports.exec = function exec({ id, program, args, env, cwd, input }) {
     child.on('close', (code, signal) => {
       running.delete(id);
       const status = code ?? (signal ? null : 127);
-      resolve({ code: inputFailed && status === 0 ? 1 : status, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
+      // A command stopped for its output, or that did not get its input, has failed whatever its exit code says.
+      resolve({ code: (inputFailed || overflowed) && status === 0 ? 1 : status, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
     });
   });
 };
