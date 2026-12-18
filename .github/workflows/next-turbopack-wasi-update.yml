@@ -15,9 +15,10 @@
 # request but do not satisfy required status checks: close and reopen the pull request to run its
 # pull_request workflows (the demos' build among them) under a maintainer's name.
 #
-# A branch with a pull request, open or closed, ends a step for that release, so a closed pull request
-# is not opened again; a newer release is. A branch without one (a run stopped after its push) gets its
-# pull request on the next run. Started by hand (workflow_dispatch), it runs the same steps.
+# A closed pull request ends a step for its release, so it is not opened again; a newer release is.
+# A run that stopped halfway is finished by the next: a branch without a pull request gets one, and an
+# open pull request gets the checks that never started on its branch. Started by hand
+# (workflow_dispatch), it runs the same steps.
 name: Next.js Turbopack WASI update
 
 on:
@@ -68,11 +69,20 @@ jobs:
           branch="next-turbopack-wasi/v$VERSION"
           # A branch with a pull request (open, closed or merged) is done. One without (the run stopped
           # after the push) gets its pull request now.
-          if gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --silent 2>/dev/null; then
-            if [ "$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state all --json number --jq length)" != 0 ]; then
-              echo "$branch has a pull request: nothing to do."; exit 0
+          # Starts a workflow on the branch unless it ran there from workflow_dispatch before.
+          dispatch() {
+            if [ "$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$1" --branch "$branch" --event workflow_dispatch --json databaseId --jq length)" = 0 ]; then
+              gh workflow run "$1" --repo "$GITHUB_REPOSITORY" --ref "$branch" "${@:2}"
             fi
-            echo "$branch has no pull request: opening it."
+          }
+          prs=
+          if gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --silent 2>/dev/null; then
+            prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state all --json state --jq 'map(.state) | join(" ")')"
+            case " $prs " in
+              *" OPEN "*) echo "$branch has an open pull request: starting the checks that did not run." ;;
+              "  ") echo "$branch has no pull request: opening it." ;;
+              *) echo "$branch has a closed pull request ($prs): nothing to do."; exit 0 ;;
+            esac
           else
             status=0
             packages/next-turbopack-wasi/port.sh "$VERSION" > "$RUNNER_TEMP/port.log" 2>&1 || status=$?
@@ -114,10 +124,10 @@ jobs:
             echo
             echo "Opened by the [Next.js Turbopack WASI update workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
           } > "$RUNNER_TEMP/pr.md"
-          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+          [ -n "$prs" ] || gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title "next-turbopack-wasi: build for Next.js $VERSION" --body-file "$RUNNER_TEMP/pr.md"
-          gh workflow run next-turbopack-wasi.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f next="$VERSION"
-          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+          dispatch next-turbopack-wasi.yml -f next="$VERSION"
+          dispatch ci.yml
 
   fixtures:
     name: Move the Next.js fixtures to the newest build's release
@@ -150,11 +160,20 @@ jobs:
         run: |
           [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release: $VERSION"; exit 1; }
           branch="next-fixtures/v$VERSION"
-          if gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --silent 2>/dev/null; then
-            if [ "$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state all --json number --jq length)" != 0 ]; then
-              echo "$branch has a pull request: nothing to do."; exit 0
+          # Starts a workflow on the branch unless it ran there from workflow_dispatch before.
+          dispatch() {
+            if [ "$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$1" --branch "$branch" --event workflow_dispatch --json databaseId --jq length)" = 0 ]; then
+              gh workflow run "$1" --repo "$GITHUB_REPOSITORY" --ref "$branch" "${@:2}"
             fi
-            echo "$branch has no pull request: opening it."
+          }
+          prs=
+          if gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --silent 2>/dev/null; then
+            prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state all --json state --jq 'map(.state) | join(" ")')"
+            case " $prs " in
+              *" OPEN "*) echo "$branch has an open pull request: starting the checks that did not run." ;;
+              "  ") echo "$branch has no pull request: opening it." ;;
+              *) echo "$branch has a closed pull request ($prs): nothing to do."; exit 0 ;;
+            esac
           else
             # The release is picked again from the registry: --write moves to what it prints.
             moved="$(node scripts/next-turbopack-wasi-update.ts fixtures --write)"
@@ -174,6 +193,6 @@ jobs:
             echo
             echo "Opened by the [Next.js Turbopack WASI update workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
           } > "$RUNNER_TEMP/pr.md"
-          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+          [ -n "$prs" ] || gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title "Move the Next.js fixtures to $VERSION" --body-file "$RUNNER_TEMP/pr.md"
-          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+          dispatch ci.yml

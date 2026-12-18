@@ -67,13 +67,18 @@ test("the package README's examples name the new release and its first build", (
   assert.throws(() => readmeFor('no examples here', '16.6.0'), /no example/);
 });
 
-test("the workflow's pick steps fail when the script does, rather than pick nothing", () => {
+test("the workflow fails when a release query does, and the next run finishes one that stopped halfway", () => {
   const workflow = readFileSync(fileURLToPath(new URL('../../.github/workflows/next-turbopack-wasi-update.yml', import.meta.url)), 'utf8');
   // echo's status is the step's: a substitution that fails inside it would go unnoticed.
   assert.doesNotMatch(workflow, /echo "[^"\n]*\$\([^\n]*>> "\$GITHUB_OUTPUT"/);
   assert.equal(workflow.match(/version="\$\(node scripts\/next-turbopack-wasi-update\.ts (port|fixtures)\)"\n\s*echo "version=\$version" >> "\$GITHUB_OUTPUT"/g)?.length, 2);
   // Only port.sh's "does not apply" status opens an issue.
   assert.match(workflow, /if \[ "\$status" = 3 \]; then\n\s*title="Port the Turbopack WASI patch/);
+  // A run that stopped halfway is finished by the next one: workflows start only through dispatch(),
+  // which skips a workflow that already ran on the branch, and an open pull request does not end a step.
+  assert.equal(workflow.match(/gh workflow run /g)?.length, 2);
+  assert.equal(workflow.match(/--event workflow_dispatch --json databaseId --jq length\)" = 0 \]; then\n\s*gh workflow run "\$1"/g)?.length, 2);
+  assert.equal(workflow.match(/\*" OPEN "\*\) echo "\$branch has an open pull request/g)?.length, 2);
 });
 
 const portSh = fileURLToPath(new URL('../../packages/next-turbopack-wasi/port.sh', import.meta.url));
