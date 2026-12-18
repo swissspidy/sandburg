@@ -54,7 +54,8 @@ if ! git apply --index "$patches/v$from.patch" 2> "$tmp/apply.err"; then
   cat "$tmp/apply.err" >&2
   exit 3
 fi
-git diff --cached --abbrev=8 > "$patch"
+# The form build.sh applies, whatever the checkout's configuration (diff.noprefix, diff.external, color).
+git diff --cached --no-ext-diff --no-textconv --no-color --no-relative --src-prefix=a/ --dst-prefix=b/ --abbrev=8 > "$patch"
 git rev-parse HEAD > "$commit"
 git reset --quiet --hard
 done=1

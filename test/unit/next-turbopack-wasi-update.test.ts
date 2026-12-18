@@ -67,8 +67,10 @@ test("the package README's examples name the new release and its first build", (
   assert.throws(() => readmeFor('no examples here', '16.6.0'), /no example/);
 });
 
+const posixOnly = { skip: process.platform === 'win32' && 'the workflow and port.sh are bash scripts' };
+const workflow = readFileSync(fileURLToPath(new URL('../../.github/workflows/next-turbopack-wasi-update.yml', import.meta.url)), 'utf8');
+
 test("the workflow fails when a release query does, and the next run finishes one that stopped halfway", () => {
-  const workflow = readFileSync(fileURLToPath(new URL('../../.github/workflows/next-turbopack-wasi-update.yml', import.meta.url)), 'utf8');
   // echo's status is the step's: a substitution that fails inside it would go unnoticed.
   assert.doesNotMatch(workflow, /echo "[^"\n]*\$\([^\n]*>> "\$GITHUB_OUTPUT"/);
   assert.equal(workflow.match(/version="\$\(node scripts\/next-turbopack-wasi-update\.ts (port|fixtures)\)"\n\s*echo "version=\$version" >> "\$GITHUB_OUTPUT"/g)?.length, 2);
@@ -77,12 +79,90 @@ test("the workflow fails when a release query does, and the next run finishes on
   // A run that stopped halfway is finished by the next one: workflows start only through dispatch(),
   // which skips a workflow that already ran on the branch, and an open pull request does not end a step.
   assert.equal(workflow.match(/gh workflow run /g)?.length, 2);
-  assert.equal(workflow.match(/--event workflow_dispatch --json databaseId --jq length\)" = 0 \]; then\n\s*gh workflow run "\$1"/g)?.length, 2);
-  assert.equal(workflow.match(/\*" OPEN "\*\) echo "\$branch has an open pull request/g)?.length, 2);
+});
+
+/** The run script of the workflow's step with this name, as bash gets it. */
+function stepScript(name: string) {
+  const lines = workflow.split('\n');
+  const at = lines.findIndex((line) => line === `      - name: ${name}`);
+  assert.ok(at >= 0, `no step ${name}`);
+  const run = lines.findIndex((line, i) => i > at && line === '        run: |');
+  const body: string[] = [];
+  for (const line of lines.slice(run + 1)) {
+    if (line !== '' && !line.startsWith('          ')) break;
+    body.push(line.slice(10));
+  }
+  return body.join('\n');
+}
+
+/**
+ * Runs a step's script as Actions does (bash -eo pipefail) in an empty directory, with a gh that logs
+ * its arguments and answers: pr list prints `prs`, api (the branch lookup) fails as for a missing
+ * branch, run list and issue list print 0 or fail (`queriesFail`), and the rest succeed. port.sh is a
+ * stand-in that exits with 3 ("does not apply").
+ */
+function runStep(name: string, { prs, queriesFail }: { prs: string; queriesFail: boolean }) {
+  const dir = tempDir('update-step-');
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'gh'), `#!/bin/bash
+echo "gh $*" >> "$STEP_LOG"
+case "$1 $2" in
+  "pr list") echo "$STEP_PRS" ;;
+  "api "*) exit 1 ;;
+  "run list" | "issue list") [ "$STEP_FAIL" = 1 ] && exit 1; echo 0 ;;
+esac
+`, { mode: 0o755 });
+  mkdirSync(join(dir, 'packages', 'next-turbopack-wasi'), { recursive: true });
+  writeFileSync(join(dir, 'packages', 'next-turbopack-wasi', 'port.sh'), '#!/bin/bash\necho "port.sh $*" >> "$STEP_LOG"\nexit 3\n', { mode: 0o755 });
+  const log = join(dir, 'log');
+  writeFileSync(log, '');
+  const out = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', stepScript(name)], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STEP_LOG: log, STEP_PRS: prs, STEP_FAIL: queriesFail ? '1' : '0', GH_TOKEN: 'x', VERSION: '1.2.3', GITHUB_REPOSITORY: 'o/r', RUNNER_TEMP: dir, GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '1' },
+  });
+  return { status: out.status, output: out.stdout + out.stderr, calls: readFileSync(log, 'utf8') };
+}
+
+const steps = ['Port the patch, then open a pull request (or an issue)', 'Move the fixtures, then open a pull request'];
+
+test('the workflow starts the checks on an open pull request, and fails when it cannot tell whether they ran', posixOnly, () => {
+  for (const step of steps) {
+    const ok = runStep(step, { prs: 'OPEN', queriesFail: false });
+    assert.equal(ok.status, 0, ok.output);
+    assert.match(ok.calls, /gh workflow run ci\.yml/);
+    assert.doesNotMatch(ok.calls, /pr create|port\.sh/);
+    // A failed run list is not "no run": the job fails, and starts nothing.
+    const failed = runStep(step, { prs: 'OPEN', queriesFail: true });
+    assert.notEqual(failed.status, 0, `${step}: ${failed.output}`);
+    assert.doesNotMatch(failed.calls, /workflow run/);
+  }
+});
+
+test('a closed pull request ends the step for its release, after its branch is deleted too', posixOnly, () => {
+  for (const step of steps) {
+    for (const prs of ['CLOSED', 'MERGED', 'CLOSED MERGED']) {
+      const out = runStep(step, { prs, queriesFail: false });
+      assert.equal(out.status, 0, out.output);
+      assert.match(out.output, /has a closed pull request/);
+      assert.doesNotMatch(out.calls, /port\.sh|pr create|workflow run|issue/);
+    }
+  }
+});
+
+test("the port job opens an issue when the patch does not apply, and fails when it cannot tell whether one exists", posixOnly, () => {
+  const ok = runStep(steps[0], { prs: '', queriesFail: false });
+  assert.equal(ok.status, 0, ok.output);
+  assert.match(ok.calls, /port\.sh 1\.2\.3[\s\S]*gh issue list[\s\S]*gh issue create/);
+  // A failed issue list is not "an issue exists".
+  const failed = runStep(steps[0], { prs: '', queriesFail: true });
+  assert.notEqual(failed.status, 0, failed.output);
+  assert.doesNotMatch(failed.output, /An issue for 1\.2\.3 exists/);
+  assert.doesNotMatch(failed.calls, /issue create/);
 });
 
 const portSh = fileURLToPath(new URL('../../packages/next-turbopack-wasi/port.sh', import.meta.url));
-const posixOnly = { skip: process.platform === 'win32' && 'port.sh is a bash script' };
 
 /** A git checkout of one file, a patches directory whose v1.0.0.patch changes it, and port.sh run on them. */
 function portSetup(patchText?: string) {
@@ -115,6 +195,20 @@ test('port.sh writes the newest patch as a diff of the release, and its commit, 
   assert.equal(git('status', '--porcelain'), '');
   // A release with a patch is not ported again.
   assert.equal(run().status, 2);
+});
+
+test("port.sh writes a patch build.sh applies, whatever the checkout's diff configuration", posixOnly, () => {
+  const { patches, git, run } = portSetup();
+  git('config', 'diff.noprefix', 'true');
+  git('config', 'diff.mnemonicPrefix', 'true');
+  git('config', 'color.diff', 'always');
+  git('config', 'diff.external', 'false');
+  const out = run();
+  assert.equal(out.status, 0, out.stderr);
+  const patch = readFileSync(join(patches, 'v1.0.1.patch'), 'utf8');
+  assert.match(patch, /^diff --git a\/lib\.rs b\/lib\.rs\n[\s\S]*^--- a\/lib\.rs\n\+\+\+ b\/lib\.rs$/m);
+  assert.doesNotMatch(patch, /\x1b/);
+  git('apply', '--check', join(patches, 'v1.0.1.patch'));
 });
 
 test('port.sh exits with 3 when the patch does not apply, and writes nothing', posixOnly, () => {
