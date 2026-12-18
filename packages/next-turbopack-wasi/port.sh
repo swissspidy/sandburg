@@ -28,7 +28,9 @@ tmp=$(mktemp -d)
 checkout=
 done=
 # On any failure once the checkout is known: put it back as it was and remove what was written.
+# Each step is tried whatever the one before did: a removal that fails does not keep the reset from running.
 cleanup() {
+  set +e
   if [[ -z $done ]]; then
     rm -f "$patch" "$commit"
     [[ -z $checkout ]] || git -C "$checkout" reset --quiet --hard

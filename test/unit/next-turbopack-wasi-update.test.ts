@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tempDir } from './temp-dir.ts';
@@ -132,6 +132,19 @@ test('port.sh puts the checkout back and removes what it wrote when writing fail
   symlinkSync(join(patches, 'missing', 'v1.0.1.patch'), join(patches, 'v1.0.1.patch'));
   const out = run();
   assert.ok(out.status !== 0 && out.status !== 3, `exit ${out.status}: a failed write is not "does not apply"`);
+  // Nothing is left at either path, the link included (existsSync follows it, lstatSync does not).
+  assert.throws(() => lstatSync(join(patches, 'v1.0.1.patch')), { code: 'ENOENT' });
   assert.ok(!existsSync(join(patches, 'v1.0.1.commit')));
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('port.sh puts the checkout back even when removing what it wrote fails', posixOnly, () => {
+  const { repo, patches, git } = portSetup();
+  symlinkSync(join(patches, 'missing', 'v1.0.1.patch'), join(patches, 'v1.0.1.patch'));
+  // An rm that always fails, ahead of the real one: the cleanup's removal fails, and its reset must run anyway.
+  const bin = tempDir('port-sh-bin-');
+  writeFileSync(join(bin, 'rm'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const out = spawnSync('bash', [portSh, '1.0.1', repo], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: tempDir('port-sh-tmp-'), NEXT_TURBOPACK_WASI_PATCHES: patches } });
+  assert.ok(out.status !== 0 && out.status !== 3, `exit ${out.status}`);
   assert.equal(git('status', '--porcelain'), '');
 });
