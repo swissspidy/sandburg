@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tempDir } from './temp-dir.ts';
 
 // packages/next-turbopack-wasi/wasi-fs.cjs: every WebAssembly thread's file descriptor calls run on one WASI instance.
 const PATH = fileURLToPath(new URL('../../packages/next-turbopack-wasi/wasi-fs.cjs', import.meta.url));
@@ -117,41 +119,83 @@ test("host-exec stops a command whose output passes its limit, and fails it", { 
   }
 });
 
-test("host-exec stops a command's descendants whose output passes the limit after the command exited", { skip: process.platform === 'win32' && 'a process group is POSIX', timeout: 20_000 }, async () => {
+test("host-exec kills a command's process group when its output passes the limit after the command exited", { skip: process.platform === 'win32' && 'a process group is POSIX', timeout: 20_000 }, async () => {
   const hostExec = createRequire(import.meta.url)(fileURLToPath(new URL('../../packages/next-turbopack-wasi/host-exec.cjs', import.meta.url))) as {
     exec: (req: { id: number; program: string; args: string[]; env: Record<string, string> }) => Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }>;
     maxOutput: number;
   };
   const limit = hostExec.maxOutput;
   hostExec.maxOutput = 10_000;
+  const pidFile = join(tempDir('host-exec-'), 'writer.pid');
+  // A writer that shares the command's stdout and outlives it. Its writes block on a full pipe
+  // (writeSync), and it outlives the pipe's closing too (it catches EPIPE and keeps a timer): only a
+  // kill of the group stops it.
+  const writer = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); setTimeout(() => { try { for (;;) require("node:fs").writeSync(1, "x".repeat(4096)); } catch {} }, 200)`;
+  const pid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0);
+  const alive = (p: number) => {
+    try {
+      process.kill(p, 0);
+    } catch {
+      return false;
+    }
+    // A zombie, not yet reaped, counts as gone.
+    try {
+      return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${p}/stat`, 'utf8'));
+    } catch {
+      return true;
+    }
+  };
   try {
-    // The command starts a writer that shares its stdout and outlives it, then exits 0 at once. The
-    // writes block (writeSync) on a full pipe: the writer stops only when it is killed.
-    const writer = 'process.stderr.write(process.pid + "\\n"); setTimeout(() => { for (;;) require("node:fs").writeSync(1, "x".repeat(4096)); }, 200)';
+    // The command starts the writer, then exits 0 at once.
     const command = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { stdio: "inherit" }); process.exit(0)`;
     const result = await hostExec.exec({ id: 987658, program: process.execPath, args: ['-e', command], env: {} });
     assert.notEqual(result.code, 0);
     assert.ok(result.stdout.length <= 10_000);
     assert.match(result.stderr.toString(), /stopped, its stdout passed 10000 bytes/);
-    // The writer was killed with the command's process group (a zombie, not yet reaped, counts as gone).
-    const pid = Number(result.stderr.toString().split('\n')[0]);
-    assert.ok(pid > 0);
-    const alive = () => {
-      try {
-        process.kill(pid, 0);
-      } catch {
-        return false;
-      }
-      try {
-        return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-      } catch {
-        return true;
-      }
-    };
-    for (let i = 0; i < 50 && alive(); i++) await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(alive(), false, `writer ${pid} still runs`);
+    assert.ok(pid() > 0);
+    for (let i = 0; i < 50 && alive(pid()); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(alive(pid()), false, `writer ${pid()} still runs`);
   } finally {
     hostExec.maxOutput = limit;
+    if (pid() > 0 && alive(pid())) process.kill(pid(), 'SIGKILL');
+  }
+});
+
+test("host-exec does not signal a command's process group once the group is empty, and still returns", { skip: process.platform === 'win32' && 'a process group is POSIX', timeout: 20_000 }, async () => {
+  const hostExec = createRequire(import.meta.url)(fileURLToPath(new URL('../../packages/next-turbopack-wasi/host-exec.cjs', import.meta.url))) as {
+    exec: (req: { id: number; program: string; args: string[]; env: Record<string, string> }) => Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }>;
+    maxOutput: number;
+  };
+  const limit = hostExec.maxOutput;
+  hostExec.maxOutput = 10_000;
+  const pidFile = join(tempDir('host-exec-'), 'writer.pid');
+  // The writer leaves the command's process group (detached: a session of its own) but keeps its
+  // stdout. Once the command exits, its group has no member: its id may name another group by now.
+  const writer = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); setTimeout(() => { try { for (;;) require("node:fs").writeSync(1, "x".repeat(4096)); } catch {} }, 200)`;
+  const command = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { stdio: "inherit", detached: true }).unref(); process.exit(0)`;
+  const kill = process.kill;
+  const groupSignals: Array<[number, string | number | undefined]> = [];
+  process.kill = (target: number, signal?: string | number) => {
+    if (target < 0 && signal !== 0) groupSignals.push([target, signal]);
+    return kill.call(process, target, signal);
+  };
+  try {
+    const result = await hostExec.exec({ id: 987659, program: process.execPath, args: ['-e', command], env: {} });
+    // The pipes' closing ends the command: exec returns, failed.
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr.toString(), /stopped, its stdout passed 10000 bytes/);
+    assert.deepEqual(groupSignals, []);
+  } finally {
+    process.kill = kill;
+    hostExec.maxOutput = limit;
+    const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0;
+    if (pid > 0) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Gone.
+      }
+    }
   }
 });
 

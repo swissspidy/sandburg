@@ -21,6 +21,12 @@ exports.maxOutput = 256 * 1024 * 1024;
 const running = new Map();
 /** @type {Set<number>} */
 const cancelled = new Set();
+/**
+ * Commands whose process group had no member left when they exited. A group's id is reserved only while
+ * a member lives: such a group's id can name another process's group by now, so it is never signalled.
+ * @type {WeakSet<import('node:child_process').ChildProcess>}
+ */
+const emptyGroups = new WeakSet();
 const MAX_CANCELLED = 1000;
 // Its own process group, which cancel kills as one (not on Windows, where detached opens a console).
 const detached = process.platform !== 'win32';
@@ -42,6 +48,14 @@ exports.exec = function exec({ id, program, args, env, cwd, input }) {
       return;
     }
     running.set(id, child);
+    child.on('exit', () => {
+      if (!detached || !child.pid) return;
+      try {
+        process.kill(-child.pid, 0);
+      } catch {
+        emptyGroups.add(child);
+      }
+    });
     const collect = (name, chunks) => {
       let size = 0;
       return (chunk) => {
@@ -90,10 +104,11 @@ exports.cancel = function cancel(id) {
     return;
   }
   // What the command started can outlive it, in its process group, and hold its pipes (so it has not
-  // closed): the group is killed after the command exits too. Its id stays reserved while a member
-  // lives; once none does, the pipes close and the command leaves `running`.
+  // closed): the group is killed after the command exits too, while it had members then (their group's
+  // id stays reserved while one lives). A process that left the group is not reached: an overflow
+  // closes its pipes.
   const exited = child.exitCode !== null || child.signalCode !== null;
-  if (exited && !detached) return;
+  if (exited && (!detached || emptyGroups.has(child))) return;
   try {
     if (detached && child.pid) {
       process.kill(-child.pid, 'SIGKILL');

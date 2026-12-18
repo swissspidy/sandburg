@@ -67,11 +67,13 @@ jobs:
           # The script prints x.y.z releases only; checked again before it names a branch.
           [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release: $VERSION"; exit 1; }
           branch="next-turbopack-wasi/v$VERSION"
-          # Starts a workflow on the branch unless it ran there from workflow_dispatch before.
-          # A failed query fails the job: its empty output is not "no run".
+          # Starts a workflow on the branch unless it ran on the branch's head commit from workflow_dispatch
+          # before: a run on an earlier commit does not test this one. A failed query fails the job: its
+          # empty output is not "no run".
           dispatch() {
-            local runs
-            runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$1" --branch "$branch" --event workflow_dispatch --json databaseId --jq length)" || return 1
+            local head runs
+            head="$(gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --jq .commit.sha)" || return 1
+            runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$1" --branch "$branch" --commit "$head" --event workflow_dispatch --json databaseId --jq length)" || return 1
             if [ "$runs" = 0 ]; then
               gh workflow run "$1" --repo "$GITHUB_REPOSITORY" --ref "$branch" "${@:2}"
             fi
@@ -165,11 +167,13 @@ jobs:
         run: |
           [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release: $VERSION"; exit 1; }
           branch="next-fixtures/v$VERSION"
-          # Starts a workflow on the branch unless it ran there from workflow_dispatch before.
-          # A failed query fails the job: its empty output is not "no run".
+          # Starts a workflow on the branch unless it ran on the branch's head commit from workflow_dispatch
+          # before: a run on an earlier commit does not test this one. A failed query fails the job: its
+          # empty output is not "no run".
           dispatch() {
-            local runs
-            runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$1" --branch "$branch" --event workflow_dispatch --json databaseId --jq length)" || return 1
+            local head runs
+            head="$(gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --jq .commit.sha)" || return 1
+            runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$1" --branch "$branch" --commit "$head" --event workflow_dispatch --json databaseId --jq length)" || return 1
             if [ "$runs" = 0 ]; then
               gh workflow run "$1" --repo "$GITHUB_REPOSITORY" --ref "$branch" "${@:2}"
             fi

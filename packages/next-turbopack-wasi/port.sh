@@ -6,7 +6,7 @@
 # Exit status: 0 when it wrote both files. 3 when the patch does not apply: it prints what git could not
 # apply, and writes nothing; port those changes by hand. 2 for a usage error. Any other status is
 # another failure (a clone, a write), after which it leaves nothing written either.
-# A checkout passed in is left as it was, whatever the outcome.
+# The patch is applied in a worktree of its own: a checkout passed in, and its index, are never changed.
 #
 # Usage: port.sh <next.js version> [<vercel/next.js checkout at that version, without changes>]
 # Without a checkout, it clones vercel/next.js at v<version>. Needs git.
@@ -25,16 +25,16 @@ from=$(ls "$patches" | sed -n 's/^v\(.*\)\.patch$/\1/p' | awk -v v="$version" '$
 [[ -n $from ]] || { echo "no patch in $patches to port" >&2; exit 2; }
 
 tmp=$(mktemp -d)
-checkout=
+repo=
+work=$tmp/work
 done=
-# On any failure once the checkout is known: put it back as it was and remove what was written.
-# Each step is tried whatever the one before did: a removal that fails does not keep the reset from running.
+# On any failure: remove what was written, then the worktree. Each step is tried whatever the one before
+# did: a removal that fails does not keep the worktree's removal from running.
 cleanup() {
   set +e
-  if [[ -z $done ]]; then
-    rm -f "$patch" "$commit"
-    [[ -z $checkout ]] || git -C "$checkout" reset --quiet --hard
-  fi
+  cd /  # out of the worktree it removes
+  [[ -n $done ]] || rm -f "$patch" "$commit"
+  [[ -z $repo ]] || git -C "$repo" worktree remove --force "$work" 2> /dev/null || git -C "$repo" worktree prune
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -46,17 +46,19 @@ else
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$version" https://github.com/vercel/next.js "$dir"
 fi
 [[ -z $(git -C "$dir" status --porcelain) ]] || { echo "$dir has changes: port.sh needs a clean checkout" >&2; exit 2; }
-checkout=$dir
-cd "$checkout"
+# The checkout's hooks do not run: the worktree is port.sh's own.
+repo=$dir
+git -C "$dir" -c core.hooksPath=/dev/null worktree add --quiet --detach "$work" HEAD
+cd "$work"
 
 if ! git apply --index "$patches/v$from.patch" 2> "$tmp/apply.err"; then
   echo "patches/v$from.patch does not apply to Next.js v$version ($(git rev-parse HEAD)):" >&2
   cat "$tmp/apply.err" >&2
   exit 3
 fi
-# The form build.sh applies, whatever the checkout's configuration (diff.noprefix, diff.external, color).
-git diff --cached --no-ext-diff --no-textconv --no-color --no-relative --src-prefix=a/ --dst-prefix=b/ --abbrev=8 > "$patch"
+# The form build.sh applies, whatever the checkout's configuration (diff.noprefix, diff.context,
+# diff.external, color).
+git diff --cached --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ --abbrev=8 > "$patch"
 git rev-parse HEAD > "$commit"
-git reset --quiet --hard
 done=1
 echo "wrote patches/v$version.patch (ported from v$from) and patches/v$version.commit"

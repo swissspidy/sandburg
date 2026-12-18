@@ -97,8 +97,9 @@ function stepScript(name: string) {
 
 /**
  * Runs a step's script as Actions does (bash -eo pipefail) in an empty directory, with a gh that logs
- * its arguments and answers: pr list prints `prs`, api (the branch lookup) fails as for a missing
- * branch, run list and issue list print 0 or fail (`queriesFail`), and the rest succeed. port.sh is a
+ * its arguments and answers: pr list prints `prs`; the branch lookup fails as for a missing branch,
+ * but its head commit is head0 when asked for; run list counts no run on head0 and one on any other
+ * commit; issue list prints 0; run list and issue list fail with `queriesFail`; the rest succeed. port.sh is a
  * stand-in that exits with 3 ("does not apply").
  */
 function runStep(name: string, { prs, queriesFail }: { prs: string; queriesFail: boolean }) {
@@ -109,8 +110,9 @@ function runStep(name: string, { prs, queriesFail }: { prs: string; queriesFail:
 echo "gh $*" >> "$STEP_LOG"
 case "$1 $2" in
   "pr list") echo "$STEP_PRS" ;;
-  "api "*) exit 1 ;;
-  "run list" | "issue list") [ "$STEP_FAIL" = 1 ] && exit 1; echo 0 ;;
+  "api "*) case "$*" in *"--jq .commit.sha"*) echo head0 ;; *) exit 1 ;; esac ;;
+  "run list") [ "$STEP_FAIL" = 1 ] && exit 1; case "$*" in *"--commit head0 "*) echo 0 ;; *) echo 1 ;; esac ;;
+  "issue list") [ "$STEP_FAIL" = 1 ] && exit 1; echo 0 ;;
 esac
 `, { mode: 0o755 });
   mkdirSync(join(dir, 'packages', 'next-turbopack-wasi'), { recursive: true });
@@ -131,6 +133,7 @@ test('the workflow starts the checks on an open pull request, and fails when it 
   for (const step of steps) {
     const ok = runStep(step, { prs: 'OPEN', queriesFail: false });
     assert.equal(ok.status, 0, ok.output);
+    // A run on another commit of the branch does not count: the head commit has none.
     assert.match(ok.calls, /gh workflow run ci\.yml/);
     assert.doesNotMatch(ok.calls, /pr create|port\.sh/);
     // A failed run list is not "no run": the job fails, and starts nothing.
@@ -182,17 +185,20 @@ function portSetup(patchText?: string) {
   writeFileSync(join(patches, 'v1.0.0.patch'), patchText ?? git('diff', '--cached'));
   writeFileSync(join(patches, 'v1.0.0.commit'), 'x\n');
   git('reset', '--quiet', '--hard');
-  const run = () => spawnSync('bash', [portSh, '1.0.1', repo], { encoding: 'utf8', env: { ...process.env, NEXT_TURBOPACK_WASI_PATCHES: patches } });
-  return { repo, patches, git, run };
+  const run = (env: Record<string, string> = {}) => spawnSync('bash', [portSh, '1.0.1', repo], { encoding: 'utf8', env: { ...process.env, NEXT_TURBOPACK_WASI_PATCHES: patches, ...env } });
+  // port.sh's worktree is gone once it exits: the checkout lists only itself.
+  const worktrees = () => git('worktree', 'list', '--porcelain').match(/^worktree /gm)?.length;
+  return { repo, patches, git, run, worktrees };
 }
 
 test('port.sh writes the newest patch as a diff of the release, and its commit, leaving the checkout as it was', posixOnly, () => {
-  const { patches, git, run } = portSetup();
+  const { patches, git, run, worktrees } = portSetup();
   const out = run();
   assert.equal(out.status, 0, out.stderr);
   assert.match(readFileSync(join(patches, 'v1.0.1.patch'), 'utf8'), /\+fn b\(\) \{ wasi\(\) \}[\s\S]*new file mode[\s\S]*\+fn wasi\(\) \{\}/);
   assert.equal(readFileSync(join(patches, 'v1.0.1.commit'), 'utf8').trim(), git('rev-parse', 'HEAD').trim());
   assert.equal(git('status', '--porcelain'), '');
+  assert.equal(worktrees(), 1);
   // A release with a patch is not ported again.
   assert.equal(run().status, 2);
 });
@@ -203,25 +209,29 @@ test("port.sh writes a patch build.sh applies, whatever the checkout's diff conf
   git('config', 'diff.mnemonicPrefix', 'true');
   git('config', 'color.diff', 'always');
   git('config', 'diff.external', 'false');
+  git('config', 'diff.context', '0');
   const out = run();
   assert.equal(out.status, 0, out.stderr);
   const patch = readFileSync(join(patches, 'v1.0.1.patch'), 'utf8');
   assert.match(patch, /^diff --git a\/lib\.rs b\/lib\.rs\n[\s\S]*^--- a\/lib\.rs\n\+\+\+ b\/lib\.rs$/m);
+  // Context lines, which a plain git apply needs: the unchanged first line.
+  assert.match(patch, /^@@ -1,2 \+1,2 @@\n fn a\(\) \{\}\n-fn b\(\) \{\}$/m);
   assert.doesNotMatch(patch, /\x1b/);
   git('apply', '--check', join(patches, 'v1.0.1.patch'));
 });
 
 test('port.sh exits with 3 when the patch does not apply, and writes nothing', posixOnly, () => {
-  const { patches, git, run } = portSetup('diff --git a/lib.rs b/lib.rs\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-fn c() {}\n+fn d() {}\n');
+  const { patches, git, run, worktrees } = portSetup('diff --git a/lib.rs b/lib.rs\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-fn c() {}\n+fn d() {}\n');
   const out = run();
   assert.equal(out.status, 3, out.stderr);
   assert.match(out.stderr, /v1\.0\.0\.patch does not apply to Next\.js v1\.0\.1[\s\S]*lib\.rs/);
   assert.ok(!existsSync(join(patches, 'v1.0.1.patch')) && !existsSync(join(patches, 'v1.0.1.commit')));
   assert.equal(git('status', '--porcelain'), '');
+  assert.equal(worktrees(), 1);
 });
 
-test('port.sh puts the checkout back and removes what it wrote when writing fails after the patch applied', posixOnly, () => {
-  const { patches, git, run } = portSetup();
+test('port.sh removes what it wrote, and its worktree, when writing fails after the patch applied', posixOnly, () => {
+  const { patches, git, run, worktrees } = portSetup();
   // The output's path leads nowhere: the write fails, for root too.
   symlinkSync(join(patches, 'missing', 'v1.0.1.patch'), join(patches, 'v1.0.1.patch'));
   const out = run();
@@ -230,15 +240,32 @@ test('port.sh puts the checkout back and removes what it wrote when writing fail
   assert.throws(() => lstatSync(join(patches, 'v1.0.1.patch')), { code: 'ENOENT' });
   assert.ok(!existsSync(join(patches, 'v1.0.1.commit')));
   assert.equal(git('status', '--porcelain'), '');
+  assert.equal(worktrees(), 1);
 });
 
-test('port.sh puts the checkout back even when removing what it wrote fails', posixOnly, () => {
-  const { repo, patches, git } = portSetup();
+test('port.sh removes its worktree even when removing what it wrote fails', posixOnly, () => {
+  const { patches, git, run, worktrees } = portSetup();
   symlinkSync(join(patches, 'missing', 'v1.0.1.patch'), join(patches, 'v1.0.1.patch'));
-  // An rm that always fails, ahead of the real one: the cleanup's removal fails, and its reset must run anyway.
+  // An rm that always fails, ahead of the real one: the cleanup's removal fails, and the worktree's must run anyway.
   const bin = tempDir('port-sh-bin-');
   writeFileSync(join(bin, 'rm'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  const out = spawnSync('bash', [portSh, '1.0.1', repo], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: tempDir('port-sh-tmp-'), NEXT_TURBOPACK_WASI_PATCHES: patches } });
+  const out = run({ PATH: `${bin}:${process.env.PATH}`, TMPDIR: tempDir('port-sh-tmp-') });
   assert.ok(out.status !== 0 && out.status !== 3, `exit ${out.status}`);
   assert.equal(git('status', '--porcelain'), '');
+  assert.equal(worktrees(), 1);
+});
+
+test('port.sh never changes the checkout it was given, even one edited while it runs', posixOnly, () => {
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  for (const failWrite of [false, true]) {
+    const { repo, patches, run, worktrees } = portSetup();
+    if (failWrite) symlinkSync(join(patches, 'missing', 'v1.0.1.patch'), join(patches, 'v1.0.1.patch'));
+    // Another process edits a tracked file of the checkout while port.sh applies the patch.
+    const bin = tempDir('port-sh-bin-');
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\nfor a in "$@"; do [ "$a" = apply ] && printf 'edited\\n' > "$PORT_EDIT"; done\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
+    const out = run({ PATH: `${bin}:${process.env.PATH}`, PORT_EDIT: join(repo, 'lib.rs') });
+    assert.equal(out.status === 0, !failWrite, out.stderr);
+    assert.equal(readFileSync(join(repo, 'lib.rs'), 'utf8'), 'edited\n');
+    assert.equal(worktrees(), 1);
+  }
 });
