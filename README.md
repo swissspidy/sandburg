@@ -62,7 +62,7 @@ session's second run of the project. Each ADR records its own before-and-after m
 Requires Node.js 24 (LTS) or later.
 
 ```sh
-npm install --save-dev sandburg @playwright/test@1.65.2 playwright-core@1.65.2
+npm install --save-dev sandburg @playwright/test@1.66.0 playwright-core@1.66.0
 npx sandburg run ./my-app --checks checks.spec.ts
 ```
 
