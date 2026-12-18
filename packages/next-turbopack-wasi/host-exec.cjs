@@ -54,6 +54,10 @@ exports.exec = function exec({ id, program, args, env, cwd, input }) {
         overflowed = true;
         stderr.push(Buffer.from(`${program}: stopped, its ${name} passed ${exports.maxOutput} bytes\n`));
         exports.cancel(id);
+        // A process it started can hold the pipes open after it exits: close them here, so that the
+        // command closes, and the writer's next write fails if the kill did not reach it.
+        child.stdout.destroy();
+        child.stderr.destroy();
       };
     };
     child.stdout.on('data', collect('stdout', stdout));
@@ -85,7 +89,11 @@ exports.cancel = function cancel(id) {
     cancelled.add(id);
     return;
   }
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  // What the command started can outlive it, in its process group, and hold its pipes (so it has not
+  // closed): the group is killed after the command exits too. Its id stays reserved while a member
+  // lives; once none does, the pipes close and the command leaves `running`.
+  const exited = child.exitCode !== null || child.signalCode !== null;
+  if (exited && !detached) return;
   try {
     if (detached && child.pid) {
       process.kill(-child.pid, 'SIGKILL');

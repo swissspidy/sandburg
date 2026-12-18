@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 
 // packages/next-turbopack-wasi/wasi-fs.cjs: every WebAssembly thread's file descriptor calls run on one WASI instance.
 const PATH = fileURLToPath(new URL('../../packages/next-turbopack-wasi/wasi-fs.cjs', import.meta.url));
@@ -100,9 +101,9 @@ test("host-exec stops a command whose output passes its limit, and fails it", { 
     assert.equal(under.code, 0);
     assert.equal(under.stdout.toString(), 'o'.repeat(9000));
     assert.equal(under.stderr.toString(), 'e'.repeat(9000));
-    // Past it: the command, which would write forever, is stopped and fails with what it wrote up to the limit.
+    // Past it: the command, which would write forever (blocking on a full pipe), is stopped and fails with what it wrote up to the limit.
     for (const stream of ['stdout', 'stderr']) {
-      const over = await hostExec.exec({ id: 987656, program: process.execPath, args: ['-e', `for (;;) process.${stream}.write("x".repeat(4096))`], env: {} });
+      const over = await hostExec.exec({ id: 987656, program: process.execPath, args: ['-e', `for (;;) require("node:fs").writeSync(${stream === 'stdout' ? 1 : 2}, "x".repeat(4096))`], env: {} });
       assert.notEqual(over.code, 0, stream);
       assert.ok((stream === 'stdout' ? over.stdout : over.stderr).length <= 10_000, stream);
       assert.match(over.stderr.toString(), new RegExp(`stopped, its ${stream} passed 10000 bytes`));
@@ -111,6 +112,44 @@ test("host-exec stops a command whose output passes its limit, and fails it", { 
     const exited = await hostExec.exec({ id: 987657, program: process.execPath, args: ['-e', 'process.stdout.write("x".repeat(20000))'], env: {} });
     assert.notEqual(exited.code, 0);
     assert.ok(exited.stdout.length <= 10_000);
+  } finally {
+    hostExec.maxOutput = limit;
+  }
+});
+
+test("host-exec stops a command's descendants whose output passes the limit after the command exited", { skip: process.platform === 'win32' && 'a process group is POSIX', timeout: 20_000 }, async () => {
+  const hostExec = createRequire(import.meta.url)(fileURLToPath(new URL('../../packages/next-turbopack-wasi/host-exec.cjs', import.meta.url))) as {
+    exec: (req: { id: number; program: string; args: string[]; env: Record<string, string> }) => Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }>;
+    maxOutput: number;
+  };
+  const limit = hostExec.maxOutput;
+  hostExec.maxOutput = 10_000;
+  try {
+    // The command starts a writer that shares its stdout and outlives it, then exits 0 at once. The
+    // writes block (writeSync) on a full pipe: the writer stops only when it is killed.
+    const writer = 'process.stderr.write(process.pid + "\\n"); setTimeout(() => { for (;;) require("node:fs").writeSync(1, "x".repeat(4096)); }, 200)';
+    const command = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { stdio: "inherit" }); process.exit(0)`;
+    const result = await hostExec.exec({ id: 987658, program: process.execPath, args: ['-e', command], env: {} });
+    assert.notEqual(result.code, 0);
+    assert.ok(result.stdout.length <= 10_000);
+    assert.match(result.stderr.toString(), /stopped, its stdout passed 10000 bytes/);
+    // The writer was killed with the command's process group (a zombie, not yet reaped, counts as gone).
+    const pid = Number(result.stderr.toString().split('\n')[0]);
+    assert.ok(pid > 0);
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+      try {
+        return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+      } catch {
+        return true;
+      }
+    };
+    for (let i = 0; i < 50 && alive(); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(alive(), false, `writer ${pid} still runs`);
   } finally {
     hostExec.maxOutput = limit;
   }
