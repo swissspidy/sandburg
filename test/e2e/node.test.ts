@@ -781,7 +781,6 @@ test("a Next.js 16.5 app runs next dev with Turbopack by default (the newest Web
   const dir = fixture('next-app-router');
   const plain = await loadProject(dir);
   const pkg = JSON.parse(String(plain.files['package.json'])) as { dependencies: Record<string, string> };
-  assert.equal(pkg.dependencies.next, '16.5.0', 'a build of Turbopack is published for this release');
   assert.ok(!('@swissspidy/next-turbopack-wasi' in pkg.dependencies));
   const newest = await newestTurbopackWasi(pkg.dependencies.next);
   const project = projectFromFiles(plain.files, { name: 'next-turbopack-default', path: 'next-turbopack-default' });

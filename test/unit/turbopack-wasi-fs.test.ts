@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tempDir } from './temp-dir.ts';
 
 // packages/next-turbopack-wasi/wasi-fs.cjs: every WebAssembly thread's file descriptor calls run on one WASI instance.
 const PATH = fileURLToPath(new URL('../../packages/next-turbopack-wasi/wasi-fs.cjs', import.meta.url));
@@ -85,6 +88,117 @@ test('host-exec skips spawning when cancel arrives before exec', async () => {
   const res = await exec({ id: 987654, program: process.execPath, args: ['-e', 'console.log("should-not-run")'], env: {} });
   assert.equal(res.code, null);
   assert.equal(res.stdout.length, 0);
+});
+
+test("host-exec stops a command whose output passes its limit, and fails it", { timeout: 20_000 }, async () => {
+  const hostExec = createRequire(import.meta.url)(fileURLToPath(new URL('../../packages/next-turbopack-wasi/host-exec.cjs', import.meta.url))) as {
+    exec: (req: { id: number; program: string; args: string[]; env: Record<string, string> }) => Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }>;
+    maxOutput: number;
+  };
+  const limit = hostExec.maxOutput;
+  hostExec.maxOutput = 10_000;
+  try {
+    // Under the limit, on either stream: all of it, and the command's own exit code.
+    const under = await hostExec.exec({ id: 987655, program: process.execPath, args: ['-e', 'process.stdout.write("o".repeat(9000)); process.stderr.write("e".repeat(9000))'], env: {} });
+    assert.equal(under.code, 0);
+    assert.equal(under.stdout.toString(), 'o'.repeat(9000));
+    assert.equal(under.stderr.toString(), 'e'.repeat(9000));
+    // Past it: the command, which would write forever (blocking on a full pipe), is stopped and fails with what it wrote up to the limit.
+    for (const stream of ['stdout', 'stderr']) {
+      const over = await hostExec.exec({ id: 987656, program: process.execPath, args: ['-e', `for (;;) require("node:fs").writeSync(${stream === 'stdout' ? 1 : 2}, "x".repeat(4096))`], env: {} });
+      assert.notEqual(over.code, 0, stream);
+      assert.ok((stream === 'stdout' ? over.stdout : over.stderr).length <= 10_000, stream);
+      assert.match(over.stderr.toString(), new RegExp(`stopped, its ${stream} passed 10000 bytes`));
+    }
+    // One that writes past the limit and then exits 0 on its own still fails.
+    const exited = await hostExec.exec({ id: 987657, program: process.execPath, args: ['-e', 'process.stdout.write("x".repeat(20000))'], env: {} });
+    assert.notEqual(exited.code, 0);
+    assert.ok(exited.stdout.length <= 10_000);
+  } finally {
+    hostExec.maxOutput = limit;
+  }
+});
+
+/**
+ * Runs a command through host-exec that starts a writer sharing its stdout, in the command's process
+ * group or out of it (`leaves`: a session of its own), and exits 0 at once. The writer survives its
+ * pipes' closing (it catches EPIPE and keeps a timer) and is killed afterwards whatever happens.
+ * The writer writes as fast as the pipe takes (`flood`, blocking on it with writeSync) or a byte now and
+ * then; `cancel` cancels the command once it has exited. Returns exec's result and the group signals
+ * sent meanwhile.
+ */
+async function descendantRun({ leaves, flood, cancel = false }: { leaves: boolean; flood: boolean; cancel?: boolean }) {
+  const hostExec = createRequire(import.meta.url)(fileURLToPath(new URL('../../packages/next-turbopack-wasi/host-exec.cjs', import.meta.url))) as {
+    exec: (req: { id: number; program: string; args: string[]; env: Record<string, string> }) => Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }>;
+    cancel: (id: number) => void;
+    maxOutput: number;
+  };
+  const id = 987700 + Math.floor(Math.random() * 1000);
+  const dir = tempDir('host-exec-');
+  const pidFile = join(dir, 'writer.pid');
+  const commandPidFile = join(dir, 'command.pid');
+  const write = flood ? 'for (;;) require("node:fs").writeSync(1, "x".repeat(4096));' : 'setInterval(() => { try { require("node:fs").writeSync(1, "x"); } catch {} }, 50);';
+  const writer = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); setTimeout(() => { try { ${write} } catch {} }, 200)`;
+  const command = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { stdio: "inherit", detached: ${leaves} }).unref(); require("node:fs").writeFileSync(${JSON.stringify(commandPidFile)}, String(process.pid)); process.exit(0)`;
+  const limit = hostExec.maxOutput;
+  hostExec.maxOutput = 10_000;
+  const kill = process.kill;
+  const groupSignals: Array<[number, string | number | undefined]> = [];
+  process.kill = (target: number, signal?: string | number) => {
+    if (target < 0 && signal !== 0) groupSignals.push([target, signal]);
+    return kill.call(process, target, signal);
+  };
+  try {
+    const running = hostExec.exec({ id, program: process.execPath, args: ['-e', command], env: {} });
+    if (cancel) {
+      // Once the writer runs, holding the pipes, and the command has exited (and been reaped: its pid
+      // is gone).
+      const gone = () => {
+        if (!existsSync(pidFile) || !existsSync(commandPidFile)) return false;
+        try {
+          process.kill(Number(readFileSync(commandPidFile, 'utf8')), 0);
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      for (let i = 0; i < 200 && !gone(); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.ok(gone(), 'the command did not exit');
+      hostExec.cancel(id);
+    }
+    return { result: await running, groupSignals };
+  } finally {
+    process.kill = kill;
+    hostExec.maxOutput = limit;
+    const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0;
+    if (pid > 0) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Gone.
+      }
+    }
+  }
+}
+
+const posixGroups = { skip: process.platform === 'win32' && 'a process group is POSIX', timeout: 20_000 };
+
+test("host-exec returns when what a command started writes past the limit after it exited, and signals no group then", posixGroups, async () => {
+  // In the command's process group or out of it: the group's id may name another group once the
+  // command has exited, so it is not signalled; the pipes' closing ends the command.
+  for (const leaves of [false, true]) {
+    const { result, groupSignals } = await descendantRun({ leaves, flood: true });
+    assert.notEqual(result.code, 0, `leaves: ${leaves}`);
+    assert.ok(result.stdout.length <= 10_000);
+    assert.match(result.stderr.toString(), /stopped, its stdout passed 10000 bytes/);
+    assert.deepEqual(groupSignals, [], `leaves: ${leaves}`);
+  }
+});
+
+test('host-exec cancel, once the command exited, closes its pipes without a signal, and exec returns', posixGroups, async () => {
+  const { result, groupSignals } = await descendantRun({ leaves: false, flood: false, cancel: true });
+  assert.equal(result.code, 0);
+  assert.deepEqual(groupSignals, []);
 });
 
 test('loader-worker bridges workerCreated, recvTaskMessageInWorker, and sendTaskMessage across worker threads', async () => {

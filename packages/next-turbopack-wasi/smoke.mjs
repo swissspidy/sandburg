@@ -1,7 +1,8 @@
-// Tests a built package under Node.js: `next dev --turbopack` on fixtures/next-app-router, as it is
-// (no next.config.ts settings), with the package's bindings serves its page and its route handler, and
-// recompiles the page after an edit. Then, with experimental.goRoutes, a Go route handler: Turbopack runs
-// Go (from PATH, 1.24 or newer) and the executable it builds through the loader (host-exec.cjs).
+// Tests a built package under Node.js: `next dev --turbopack` on fixtures/next-app-router, at the
+// Next.js release the package is for (no next.config.ts settings), with the package's bindings serves its
+// page and its route handler, and recompiles the page after an edit. Then, with experimental.goRoutes, a
+// Go route handler: Turbopack runs Go (from PATH, 1.24 or newer) and the executable it builds through the
+// loader (host-exec.cjs).
 // Usage: node smoke.mjs <package directory or tarball>
 import { spawn, execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -15,7 +16,15 @@ if (!process.argv[2]) throw new Error('usage: node smoke.mjs <package directory 
 const fixture = fileURLToPath(new URL('../../fixtures/next-app-router/', import.meta.url));
 const app = mkdtempSync(join(tmpdir(), 'next-turbopack-wasi-'));
 cpSync(fixture, app, { recursive: true, filter: (src) => !/[/\\](node_modules|\.next)$/.test(src) && !src.endsWith('.spec.ts') });
-execFileSync('npm', ['install', '--install-links', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', pkg], { cwd: app, stdio: 'inherit' });
+// The Next.js release the package was built for (its sandburg field), not the fixture's: a build for a
+// new release is tested before the fixtures move to it, and a build of an older one after.
+const manifest = statSync(pkg).isDirectory()
+  ? readFileSync(join(pkg, 'package.json'), 'utf8')
+  : execFileSync('tar', ['-xOzf', pkg, 'package/package.json'], { encoding: 'utf8' });
+const next = JSON.parse(manifest).sandburg?.next;
+if (!/^\d+\.\d+\.\d+$/.test(next ?? '')) throw new Error(`${pkg} names no Next.js release in its package.json's sandburg.next`);
+execFileSync('npm', ['install', '--install-links', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', pkg, `next@${next}`], { cwd: app, stdio: 'inherit' });
+console.log(`next ${next}`);
 
 const port = 3000 + Math.floor(Math.random() * 1000);
 let started = performance.now();

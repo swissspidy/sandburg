@@ -20,17 +20,17 @@ build for the app's Next.js release, when the build cannot be installed (offline
 installs in the page (`installIn: 'browser'`). Elsewhere:
 
 ```sh
-npm install next@16.5.0 @swissspidy/next-turbopack-wasi@16.5.0-sandburg.2
+npm install next@16.5.1 @swissspidy/next-turbopack-wasi@16.5.1-sandburg.1
 __INTERNAL_CUSTOM_TURBOPACK_BINDINGS=@swissspidy/next-turbopack-wasi NEXT_TEST_WASM= npm exec -- next dev --turbopack
 ```
 
 To test a local or unreleased build instead of the published npm package, build and pack the output
 directory from the repository root
-(`packages/next-turbopack-wasi/build.sh 16.5.0 out && npm pack ./out`, see [How it is built](#how-it-is-built)). Or download the
+(`packages/next-turbopack-wasi/build.sh 16.5.1 out && npm pack ./out`, see [How it is built](#how-it-is-built)). Or download the
 `next-turbopack-wasi` artifact of a [workflow run](../../.github/workflows/next-turbopack-wasi.yml) on
 `main`, including one started by hand on `main`: a run on any other ref, such as a pull request's,
 builds code that may not be reviewed. Then, in your app's directory, install the tarball by its path in
-place of the version above: `npm install /path/to/swissspidy-next-turbopack-wasi-16.5.0-sandburg.2.tgz`.
+place of the version above: `npm install /path/to/swissspidy-next-turbopack-wasi-16.5.1-sandburg.1.tgz`.
 
 `next.config` needs no changes. The build changes two defaults:
 
@@ -71,6 +71,8 @@ Go route handlers (Next.js 16.5's `route.go`, with `experimental.goRoutes`) work
 module cannot start processes, but Turbopack runs Go (`go env`, `go list`, `go build`) and the
 programs it builds. The loader gives the module a function that runs a command with
 `child_process` ([`host-exec.cjs`](host-exec.cjs)), and Turbopack runs every command through it.
+A command that writes more than 256 MiB to stdout or to stderr is stopped and fails: its output is
+copied into the module's memory, which WebAssembly caps at 4 GiB.
 `go` is the first one on `PATH`, as natively. WASI also cannot set a file's mode, so the
 module asks the loader to make each executable it writes executable (`env.sandburg_set_executable`).
 A route built for WASI (`GOOS=wasip1`) cannot open a socket either, so it serves on the
@@ -92,6 +94,13 @@ the newest patched release, and so does a run started by hand with `publish` set
 approves the stage (under Staged Packages on npmjs.com, or with `npm stage approve <id>`) before the
 version is public. Sandburg's E2E test runs the newest published build of its fixture's release, so
 a new build needs no change there.
+
+A new Next.js release gets its patch from `port.sh <next.js version>`, which applies the newest patch
+to that release and writes `patches/v<version>.patch` and `.commit`, or prints what does not apply.
+Each week, the [update workflow](../../.github/workflows/next-turbopack-wasi-update.yml) runs it for
+the newest release that is a week old or more, and opens a pull request with the result, or an issue
+when the patch has to be ported by hand. Once that release's first build is public, it opens another
+that moves Sandburg's Next.js fixtures to the release.
 
 The patch fixes three things the WebAssembly build needs, and sets the defaults above:
 
