@@ -51,7 +51,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   const deleted = git('diff', '--name-only', '--no-renames', '--diff-filter=D', mergeBase, 'HEAD').split('\n').filter(Boolean);
   const read = (rev: string, path: string) => {
     try {
-      return JSON.parse(git('show', `${rev}:${path}`)) as Record<string, unknown>;
+      // A package.json the pull request adds is not at the base: git's error is no failure.
+      return JSON.parse(execFileSync('git', ['show', `${rev}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })) as Record<string, unknown>;
     } catch {
       return {};
     }
