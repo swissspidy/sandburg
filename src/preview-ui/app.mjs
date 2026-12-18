@@ -1,22 +1,37 @@
 // Configurable client controller for the Sandburg browser preview shell (`sandburg/preview-ui`).
 
-import { createVisualInspectorController } from '../inspector/index.js';
+import { createVisualInspectorController, normalizeInspectorFindings } from '../inspector/index.js';
 import { createCodeExplorer } from '../code-explorer/index.js';
-import { resolvePreviewConfig } from './index.js';
+import {
+  normalizeBasePath,
+  PREVIEW_APP_PATH,
+  previewPassPrefixes,
+  resolvePreviewConfig,
+} from './index.js';
 
 const rawConfig = globalThis.__SANDBURG_PREVIEW_CONFIG__ ?? null;
-const config = resolvePreviewConfig(rawConfig);
+// An invalid config (a base under /app) is reported by init(); the defaults keep the page working.
+let configError = null;
+let config;
+try {
+  config = resolvePreviewConfig(rawConfig);
+} catch (err) {
+  configError = err instanceof Error ? err.message : String(err);
+  config = resolvePreviewConfig(null);
+}
 
-const APP_PREFIX = '/app';
-const SANDBURG_BASE = rawConfig?.vendorBase
+const APP_PREFIX = PREVIEW_APP_PATH;
+// The same test as the resolver's: a blank vendorBase is no override.
+const hasVendorOverride = !configError && normalizeBasePath(rawConfig?.vendorBase) !== null;
+const SANDBURG_BASE = hasVendorOverride
   ? `${config.vendorBase}/browser-runtime/`
   : new URL('../browser-runtime/', import.meta.url).pathname;
-const STANDALONE_PATH = rawConfig?.vendorBase
+const STANDALONE_PATH = hasVendorOverride
   ? `${config.vendorBase}/preview-ui/standalone.html`
   : new URL('./standalone.html', import.meta.url).pathname;
 
 function buildPassPrefixes() {
-  const prefixes = new Set([`${config.apiBase}/`, `${config.vendorBase}/`]);
+  const prefixes = new Set(previewPassPrefixes(config));
   const runtimeParent = new URL('../', import.meta.url).pathname;
   if (runtimeParent && runtimeParent !== '/') {
     prefixes.add(runtimeParent.endsWith('/') ? runtimeParent : `${runtimeParent}/`);
@@ -31,6 +46,8 @@ const SANDBURG_OPTIONS = {
   pass: buildPassPrefixes(),
 };
 const MAX_LOGS = 500;
+// App output is untrusted: each console entry keeps at most this many characters.
+const MAX_LOG_TEXT = 8000;
 const WARNING_LINE_RE = /^(?:▲\s*)?(?:\[WARNING\]|WARN(?:ING)?:)/i;
 const ERROR_LINE_RE =
   /\b(?:error|Error|ERR_[A-Z0-9_]+|failed|Failed|Cannot find|Could not|Uncaught|SyntaxError|TypeError|ReferenceError)\b/;
@@ -142,8 +159,13 @@ async function fetchTargetFindings(targetId, { refresh = false } = {}) {
     if (!resp.ok || controller.signal.aborted) return;
     const payload = await resp.json();
     if (controller.signal.aborted || activeTargetId !== targetId) return;
-    inspector.setBackendFindings(payload);
-    codeExplorer.setFindings(payload.findings ?? []);
+    // One validated list for both: a malformed record must not reach either of them.
+    const { findings, invalidCount } = normalizeInspectorFindings(payload?.findings);
+    if (invalidCount > 0) {
+      appendLog('info', `Visual inspector skipped ${invalidCount} malformed finding record(s).`);
+    }
+    inspector.setBackendFindings({ findings });
+    codeExplorer.setFindings(findings);
   } catch (err) {
     if (err?.name !== 'AbortError') {
       appendLog('info', `Visual inspector findings fetch skipped: ${err?.message || err}`);
@@ -167,10 +189,15 @@ const inspector = createVisualInspectorController({
     }
   },
   onOpenFile: (filePath, line) => {
+    // openFile() schedules its line jump for the next frame, so the pane shown here is laid out by then.
+    if (!codeExplorer.openFile(filePath, line)) {
+      liveStatus.textContent = `Source unavailable: ${filePath}`;
+      appendLog('info', `Source unavailable in the code explorer: ${filePath}`);
+      return;
+    }
     if (viewMode === 'preview') {
       setViewMode('split');
     }
-    codeExplorer.openFile(filePath, line);
   },
 });
 
@@ -189,13 +216,9 @@ function normalizeRoute(raw) {
     return '/';
   }
   if (parsed.origin !== window.location.origin) return '/';
-  let pathname = parsed.pathname;
-  if (pathname === appBasePath) {
-    pathname = '/';
-  } else if (pathname.startsWith(`${appBasePath}/`)) {
-    pathname = pathname.slice(appBasePath.length) || '/';
-  }
-  return `${pathname}${parsed.search}${parsed.hash}`;
+  // Routes are the app's own addresses (the frame guard and host.start() report them as the app
+  // sees itself), so a route under /app, such as /app/settings, is the app's and is kept.
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }
 
 function appUrlForRoute(route) {
@@ -282,10 +305,16 @@ function consumeStderrError(text) {
 }
 
 function appendLog(level, text) {
-  const clean = String(text ?? '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trimEnd();
+  // Bound before anything scans or keeps the text: every console path (runtime output, browser
+  // errors, rejections) comes through here.
+  let raw = String(text ?? '');
+  const truncated = raw.length > MAX_LOG_TEXT;
+  if (truncated) raw = raw.slice(0, MAX_LOG_TEXT);
+  let clean = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trimEnd();
   if (!clean) return;
+  if (truncated) clean += ' … [truncated]';
   const isError = level === 'stderr' ? consumeStderrError(clean) : level === 'error';
-  const entry = { level, text: clean, isError };
+  const entry = { level, text: clean, isError, truncated };
   logEntries.push(entry);
   let badgeChanged = false;
   if (isError) {
@@ -355,8 +384,9 @@ function reportCopy(button, ok) {
 }
 
 async function copyElementText(button, target) {
-  const text = target.textContent.trim();
-  if (!text) return;
+  // The exact value: a credential may start or end with a space.
+  const text = target.textContent ?? '';
+  if (!text.trim()) return;
   try {
     await navigator.clipboard.writeText(text);
     reportCopy(button, true);
@@ -460,9 +490,9 @@ function installRuntimeHooks() {
     const orig = console[level].bind(console);
     console[level] = (...args) => {
       if (typeof args[0] === 'string') {
-        const match = /^\[runtime:(stdout|stderr)\] ([\s\S]*)$/.exec(args[0]);
+        const match = /^\[runtime:(stdout|stderr)\] /.exec(args[0]);
         if (match) {
-          appendLog(match[1], match[2]);
+          appendLog(match[1], args[0].slice(match[0].length, match[0].length + MAX_LOG_TEXT + 1));
         }
       }
       orig(...args);
@@ -534,10 +564,16 @@ async function ensureSandburgLoaded() {
 
 async function disposeHost() {
   if (!sandburgHost?.dispose) return;
+  // A failed disposal does not stop the next boot, but the console says the old runtime may linger.
+  let detail = null;
   try {
-    await sandburgHost.dispose();
-  } catch {
-    // Ignore disposal errors so subsequent boots can proceed.
+    const res = await sandburgHost.dispose();
+    if (res && res.ok === false) detail = res.error?.message || 'unknown error';
+  } catch (err) {
+    detail = err instanceof Error ? err.message : String(err);
+  }
+  if (detail !== null) {
+    appendLog('error', `Sandburg could not stop the previous runtime cleanly: ${detail}`);
   }
 }
 
@@ -879,6 +915,13 @@ targetSelect.addEventListener('change', () => {
 
 async function init() {
   installRuntimeHooks();
+
+  if (configError) {
+    appendLog('error', configError);
+    showOverlay('Invalid preview configuration', configError, { spinning: false });
+    setStatus('error', 'Config error', { announce: true });
+    return;
+  }
 
   const params = new URLSearchParams(window.location.search);
   const query = new URLSearchParams();

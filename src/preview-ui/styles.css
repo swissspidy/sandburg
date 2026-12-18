@@ -141,6 +141,27 @@ body {
   flex-shrink: 0;
 }
 
+/* Narrow screens: the controls do not fit one row, and the body does not scroll. Give the
+   toolbar its own row and let it scroll sideways, so every control stays reachable. */
+@media (max-width: 720px) {
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .toolbar {
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow-x: auto;
+    padding-block: 2px;
+    scrollbar-width: thin;
+  }
+
+  .toolbar > * {
+    flex-shrink: 0;
+  }
+}
+
 .view-switcher {
   display: inline-flex;
   align-items: center;

@@ -26,19 +26,25 @@ export interface CodeExplorerFinding {
   title: string;
   /** Detailed message rendered in the inline callout. */
   message?: string;
-  /** Project-relative source file path. */
+  /**
+   * Source file path, project-relative or ending in a project-relative path (such as
+   * `/workspace/src/util.ts`). See `CodeExplorerController.openFile()` for how it is matched.
+   */
   file_path?: string | null;
-  /** Optional 1-based line number; omitted or non-positive values render as file-level diagnostics. */
+  /**
+   * Optional 1-based line number; omitted, non-positive, or past-the-end values render as
+   * file-level diagnostics.
+   */
   line?: number | null;
 }
 
 /** Aggregate source-finding counts emitted via `onCountsChange`. */
 export interface CodeExplorerCounts {
-  /** Number of project files that have at least one diagnostic finding. */
+  /** Number of loaded files that have at least one diagnostic finding. */
   flaggedFileCount: number;
-  /** Total number of file-associated diagnostic findings. */
+  /** Total number of diagnostic findings that match a loaded file. */
   sourceFindings: number;
-  /** Highest severity across all file-associated findings (`'info'` when none). */
+  /** Highest severity across the findings that match a loaded file (`'info'` when none). */
   highestSev: CodeExplorerSeverity;
 }
 
@@ -56,9 +62,19 @@ export interface CodeExplorerOptions {
 export interface CodeExplorerController {
   /** Replaces the displayed file map (`relPath -> sourceText`). */
   setFiles(rawFiles: Record<string, string> | null | undefined): void;
-  /** Replaces the diagnostic findings indexed by source file and line. */
+  /**
+   * Replaces the diagnostic findings. They are matched to the loaded files again whenever
+   * `setFiles()` is called, so the two can arrive in either order.
+   */
   setFindings(findingsList: readonly CodeExplorerFinding[] | null | undefined): void;
-  /** Selects `rawPath` (expanding the filter if needed) and scrolls to `line`. Returns true if found. */
+  /**
+   * Selects `rawPath` (expanding the filter if needed) and scrolls to `line`. Returns true if found.
+   *
+   * A path matches the loaded file with the same project-relative path. Failing that, it matches
+   * the longest loaded path it ends with (`/workspace/src/util.ts` opens `src/util.ts`), or else
+   * the one loaded path that ends with it (`util.ts` opens `src/util.ts` when no other file is
+   * named `util.ts`). A path that several files end with is ambiguous and matches none.
+   */
   openFile(rawPath: string, line?: number | null): boolean;
 }
 
@@ -146,6 +162,8 @@ export function createCodeExplorer({
   const categoryLabels = buildCategoryLabels(categories);
   const doc = containerEl.ownerDocument;
   let filesMap = new Map<string, string>();
+  // The findings as given, and the ones that match a loaded file, by that file's path.
+  let rawFindings: CodeExplorerFinding[] = [];
   let findingsByFile = new Map<string, CodeExplorerFinding[]>();
   let selectedPath: string | null = null;
   let flaggedOnly = true;
@@ -216,8 +234,14 @@ export function createCodeExplorer({
   codeScrollEl.className = 'ce-code-scroll';
   viewerEl.append(viewerHeader, codeScrollEl);
 
+  // The layout wrapper lets the stylesheet stack the sidebar above the viewer when the container
+  // (a narrow split pane, say) is too narrow for both side by side.
+  const layoutEl = doc.createElement('div');
+  layoutEl.className = 'ce-layout';
+  layoutEl.append(sidebarEl, viewerEl);
+  containerEl.classList.add('ce-root');
   containerEl.textContent = '';
-  containerEl.append(sidebarEl, viewerEl);
+  containerEl.append(layoutEl);
 
   let activeFlagLines: number[] = [];
   let activeFlagCursor = -1;
@@ -257,12 +281,23 @@ export function createCodeExplorer({
     const norm = normalizePath(rawPath);
     if (!norm) return null;
     if (filesMap.has(norm)) return norm;
+    // A longer path (an absolute one, say) ending in a loaded path: the longest such file is the
+    // most specific match, and only one loaded path of a given length can be a suffix of `norm`.
+    let longest: string | null = null;
     for (const candidate of filesMap.keys()) {
-      if (candidate.endsWith(`/${norm}`) || norm.endsWith(`/${candidate}`)) {
-        return candidate;
+      if (norm.endsWith(`/${candidate}`) && (!longest || candidate.length > longest.length)) {
+        longest = candidate;
       }
     }
-    return null;
+    if (longest) return longest;
+    // A shorter path that loaded paths end with: accepted only when exactly one file matches.
+    let match: string | null = null;
+    for (const candidate of filesMap.keys()) {
+      if (!candidate.endsWith(`/${norm}`)) continue;
+      if (match) return null;
+      match = candidate;
+    }
+    return match;
   }
 
   function renderTreeNode(node: FileTreeNode, depth: number): DocumentFragment {
@@ -402,10 +437,14 @@ export function createCodeExplorer({
       ? `${fileFindings.length} finding${fileFindings.length === 1 ? '' : 's'}`
       : 'No findings';
 
+    const lines = content.split('\n');
     const byLine = new Map<number, CodeExplorerFinding[]>();
     const unlined: CodeExplorerFinding[] = [];
     for (const f of fileFindings) {
-      const ln = typeof f.line === 'number' && Number.isInteger(f.line) && f.line > 0 ? f.line : null;
+      const ln =
+        typeof f.line === 'number' && Number.isInteger(f.line) && f.line > 0 && f.line <= lines.length
+          ? f.line
+          : null;
       if (ln) {
         let list = byLine.get(ln);
         if (!list) {
@@ -433,7 +472,6 @@ export function createCodeExplorer({
       frag.append(topGroup);
     }
 
-    const lines = content.split('\n');
     for (let i = 0; i < lines.length; i += 1) {
       const lineNum = i + 1;
       const lineFindings = byLine.get(lineNum) || [];
@@ -476,7 +514,10 @@ export function createCodeExplorer({
     if (line) {
       const win = doc.defaultView;
       if (win && typeof win.requestAnimationFrame === 'function') {
-        win.requestAnimationFrame(() => jumpToLine(line, { flash: true }));
+        win.requestAnimationFrame(() => {
+          // Another file may have been selected before this frame.
+          if (selectedPath === relPath) jumpToLine(line, { flash: true });
+        });
       } else {
         jumpToLine(line, { flash: true });
       }
@@ -510,8 +551,8 @@ export function createCodeExplorer({
     let flaggedFileCount = 0;
     let highestSev: CodeExplorerSeverity = 'info';
     let bestRank = 9;
-    for (const list of findingsByFile.values()) {
-      if (list.length) {
+    for (const [path, list] of findingsByFile) {
+      if (list.length && filesMap.has(path)) {
         flaggedFileCount += 1;
         sourceFindings += list.length;
         const sev = highestSeverity(list);
@@ -536,6 +577,7 @@ export function createCodeExplorer({
         filesMap.set(norm, v);
       }
     }
+    indexFindings();
     if (!userToggledFilter) {
       flaggedOnly = Array.from(filesMap.keys()).some(
         (p) => (findingsByFile.get(p)?.length || 0) > 0,
@@ -547,20 +589,20 @@ export function createCodeExplorer({
     emitCounts();
   }
 
-  function setFindings(findingsList: readonly CodeExplorerFinding[] | null | undefined): void {
+  // Matches every finding to a loaded file. Findings for files that are not loaded are kept in
+  // `rawFindings` and matched again by the next setFiles().
+  function indexFindings(): void {
     findingsByFile = new Map();
-    if (Array.isArray(findingsList)) {
-      for (const f of findingsList) {
-        if (!f?.file_path) continue;
-        const resolved = resolveFilePath(f.file_path) || normalizePath(f.file_path);
-        if (!resolved) continue;
-        let list = findingsByFile.get(resolved);
-        if (!list) {
-          list = [];
-          findingsByFile.set(resolved, list);
-        }
-        list.push(f);
+    for (const f of rawFindings) {
+      if (!f || typeof f !== 'object' || typeof f.file_path !== 'string') continue;
+      const resolved = resolveFilePath(f.file_path);
+      if (!resolved) continue;
+      let list = findingsByFile.get(resolved);
+      if (!list) {
+        list = [];
+        findingsByFile.set(resolved, list);
       }
+      list.push(f);
     }
     for (const list of findingsByFile.values()) {
       list.sort(
@@ -569,6 +611,11 @@ export function createCodeExplorer({
           (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9),
       );
     }
+  }
+
+  function setFindings(findingsList: readonly CodeExplorerFinding[] | null | undefined): void {
+    rawFindings = Array.isArray(findingsList) ? [...findingsList] : [];
+    indexFindings();
 
     const hasFlagged = Array.from(filesMap.keys()).some(
       (p) => (findingsByFile.get(p)?.length || 0) > 0,

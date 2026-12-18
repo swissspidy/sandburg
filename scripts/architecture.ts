@@ -16,7 +16,7 @@
  *   node scripts/architecture.ts            # print each module's layer and environments, and any violation
  *   node scripts/architecture.ts --update   # rewrite the layers' and environments' tables in docs/architecture.md
  */
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSync } from 'oxc-parser';
@@ -306,7 +306,8 @@ export function updatedDoc(doc = readFileSync(DOC, 'utf8')): string {
   return doc.slice(0, begin) + renderMap() + doc.slice(end + END.length);
 }
 
-if (import.meta.main) {
+// Not import.meta.main, which needs Node.js 24.2: the package supports every Node.js 24.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const graph = importGraph();
   if (process.argv.includes('--update')) {
     writeFileSync(DOC, updatedDoc());

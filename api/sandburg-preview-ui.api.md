@@ -8,6 +8,8 @@ package, then the declarations those refer to, by module.
 // preview-ui/index.ts
 const DEFAULT_PREVIEW_CONFIG: PreviewConfig;
 
+function normalizeBasePath(raw: unknown): string | null;
+
 interface PartialPreviewConfig {
     brand?: string;
     title?: string;
@@ -23,6 +25,8 @@ interface PartialPreviewConfig {
         gitProxy?: boolean;
     };
 }
+
+const PREVIEW_APP_PATH = "/app";
 
 interface PreviewConfig {
     brand: string;
@@ -43,6 +47,8 @@ interface PreviewInspectorConfig {
     label: string;
     categories: InspectorCategory[];
 }
+
+function previewPassPrefixes(config: Pick<PreviewConfig, 'apiBase' | 'vendorBase'>): string[];
 
 function resolvePreviewConfig(raw?: PartialPreviewConfig | null): PreviewConfig;
 

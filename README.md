@@ -106,7 +106,8 @@ error.
   `--install-in browser`, `--save-files`, exit codes.
 - [Library](docs/guide/library.md): `Session`, `RunOptions`, `result.json` and the failure classes.
 - [Embedding the browser runtime](docs/guide/browser-runtime.md): `sandburg/browser-runtime`, the
-  runtime as static files for a page of your own.
+  runtime as static files for a page of your own, and the [preview shell](docs/guide/browser-runtime.md#the-preview-shell)
+  (`sandburg/preview-ui`, with `sandburg/inspector` and `sandburg/code-explorer`) built on it.
 - [Agents and CI](docs/guide/agents-and-ci.md): calling Sandburg from a coding agent, the GitHub Action,
   reading results.
 - [Troubleshooting](docs/guide/troubleshooting.md): installing Chromium, the browser sandbox, what is

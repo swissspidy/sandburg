@@ -98,7 +98,8 @@
       }
     ],
     "sandburg/cache-key-digest": "error",
-    "sandburg/one-host-server": "error"
+    "sandburg/one-host-server": "error",
+    "sandburg/no-import-meta-main": "error"
   },
   "overrides": [
     {

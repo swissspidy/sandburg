@@ -66,9 +66,9 @@ export interface VisualInspectorState {
   loading: boolean;
   /** Total active findings (route-matched backend findings plus live runtime DOM findings). */
   totalCount: number;
-  /** Number of pins currently rendered on screen. */
+  /** Number of pins currently rendered on screen (`0` while pins are off). */
   mappedCount: number;
-  /** Total visible mapped pins available (up to the internal cap). */
+  /** Number of visible page elements that findings were mapped to, rendered on screen or not. */
   totalMappedCount: number;
   /** Number of findings that could not be mapped to a visible DOM element. */
   unmappedCount: number;
@@ -102,7 +102,7 @@ export interface VisualInspectorController {
   mount(): boolean;
   /** Tears down listeners, observers, and the Shadow-DOM host element. */
   unmount(): void;
-  /** Replaces backend findings and recomputes pins and counts. */
+  /** Replaces backend findings (keeping only the records `normalizeInspectorFindings()` accepts) and recomputes pins and counts. */
   setBackendFindings(payload: InspectorFindingsPayload | null | undefined): void;
   /** Updates the loading indicator shown in the dock and drawer. */
   setLoading(next: boolean): void;
@@ -163,12 +163,103 @@ export function normalizeInspectorCategories(
   return out;
 }
 
+/** Findings that `normalizeInspectorFindings()` kept, and how many records it dropped. */
+export interface NormalizedInspectorFindings {
+  /** The valid records, with their text bounded and optional fields coerced. */
+  findings: InspectorFinding[];
+  /** Number of records dropped: not an object, a missing required field, or past the record cap. */
+  invalidCount: number;
+}
+
+const MAX_FINDINGS = 5000;
+const MAX_FINDING_TEXT = 4000;
+const MAX_FINDING_SHORT_TEXT = 500;
+const MAX_FINDING_SELECTORS = 20;
+const SEVERITIES = new Set<string>(['error', 'warning', 'info']);
+
+function boundedText(raw: unknown, max: number): string | null {
+  if (typeof raw !== 'string') return null;
+  return raw.length > max ? `${raw.slice(0, max)}…` : raw;
+}
+
+function positiveInteger(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : null;
+}
+
+/**
+ * Validates finding records from a backend response before they reach the inspector or the code
+ * explorer. A record needs a string `id`, `category`, `rule_id` and `title` and a known `severity`;
+ * the others are dropped and counted. Text is bounded, `message` defaults to `''`, and optional
+ * fields of the wrong type become `null` (or are left out).
+ */
+export function normalizeInspectorFindings(raw: unknown): NormalizedInspectorFindings {
+  if (!Array.isArray(raw)) return { findings: [], invalidCount: 0 };
+  const findings: InspectorFinding[] = [];
+  let invalidCount = Math.max(0, raw.length - MAX_FINDINGS);
+  for (const item of raw.slice(0, MAX_FINDINGS)) {
+    const record = item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
+    const id = boundedText(record?.id, MAX_FINDING_SHORT_TEXT);
+    const category = boundedText(record?.category, MAX_FINDING_SHORT_TEXT)?.trim();
+    const ruleId = boundedText(record?.rule_id, MAX_FINDING_SHORT_TEXT);
+    const title = boundedText(record?.title, MAX_FINDING_SHORT_TEXT);
+    const severity = record?.severity;
+    if (!record || !id || !category || ruleId === null || title === null || typeof severity !== 'string' || !SEVERITIES.has(severity)) {
+      invalidCount += 1;
+      continue;
+    }
+    const finding: InspectorFinding = {
+      id,
+      category,
+      severity: severity as FindingSeverity,
+      rule_id: ruleId,
+      title,
+      message: boundedText(record.message, MAX_FINDING_TEXT) ?? '',
+      file_path: boundedText(record.file_path, MAX_FINDING_SHORT_TEXT),
+      line: positiveInteger(record.line),
+      column: positiveInteger(record.column),
+      snippet: boundedText(record.snippet, MAX_FINDING_TEXT),
+      html_hint: boundedText(record.html_hint, MAX_FINDING_TEXT),
+      route: boundedText(record.route, MAX_FINDING_SHORT_TEXT),
+    };
+    if (Array.isArray(record.selectors)) {
+      finding.selectors = record.selectors
+        .filter((sel): sel is string => typeof sel === 'string' && sel.length <= MAX_FINDING_SHORT_TEXT)
+        .slice(0, MAX_FINDING_SELECTORS);
+    }
+    const source = boundedText(record.source, MAX_FINDING_SHORT_TEXT);
+    if (source !== null) finding.source = source;
+    findings.push(finding);
+  }
+  return { findings, invalidCount };
+}
+
 const DEFAULT_PIN_LIMIT = 10;
 const MAX_VISIBLE_PINS = 40;
 const MAX_ELEMENTS_PER_FINDING = 6;
 const MAX_CLASS_MATCHES = 12;
 const MAX_DRAWER_UNMAPPED = 60;
 const MAX_RUNTIME_FINDINGS_PER_RULE = 12;
+// Attributes the live DOM checks and the element mapping read: a change to one recomputes findings.
+const LIVE_CHECK_ATTRIBUTES = [
+  'alt',
+  'aria-hidden',
+  'aria-label',
+  'aria-labelledby',
+  'class',
+  'data-testid',
+  'for',
+  'hidden',
+  'id',
+  'name',
+  'onclick',
+  'placeholder',
+  'role',
+  'src',
+  'style',
+  'tabindex',
+  'title',
+  'type',
+];
 const PIN_SIZE = 12;
 const DECLUSTER_STEP = 18;
 const DECLUSTER_THRESHOLD = 16;
@@ -980,10 +1071,11 @@ function isShadowRoot(node: unknown): node is ShadowRoot {
   return Boolean(node && typeof node === 'object' && (node as Node).nodeType === 11);
 }
 
-function isInspectorNode(node: EventTarget | Node | null, hostId: string): boolean {
+function isInspectorNode(node: EventTarget | Node | null, host: Element | null): boolean {
+  if (!host) return false;
   let cur: Node | null = node && typeof node === 'object' && 'nodeType' in node ? node : null;
   while (cur) {
-    if (isElement(cur) && cur.id === hostId) return true;
+    if (cur === host) return true;
     cur = cur.parentNode || (isShadowRoot(cur) ? cur.host : null);
   }
   return false;
@@ -998,8 +1090,8 @@ function isRectInViewport(rect: DOMRect | null | undefined, vw: number, vh: numb
   return rect.bottom > 0 && rect.right > 0 && rect.top < vh && rect.left < vw;
 }
 
-function isElementVisible(el: Element | null, win: Window | null, hostId: string): el is Element {
-  if (!isElement(el) || !el.isConnected || isInspectorNode(el, hostId) || !win) return false;
+function isElementVisible(el: Element | null, win: Window | null, host: Element | null): el is Element {
+  if (!isElement(el) || !el.isConnected || isInspectorNode(el, host) || !win) return false;
   let rect: DOMRect;
   let style: CSSStyleDeclaration;
   try {
@@ -1074,7 +1166,7 @@ function generalizeSelector(el: Element | null): string {
   return tag;
 }
 
-function querySelectorDeep(rootDoc: Document, selector: string, hostId: string): Element[] {
+function querySelectorDeep(rootDoc: Document, selector: string, host: Element | null): Element[] {
   if (!rootDoc || !selector || typeof selector !== 'string') return [];
   const parts = selector
     .split(/\s*>>>\s*/)
@@ -1094,7 +1186,7 @@ function querySelectorDeep(rootDoc: Document, selector: string, hostId: string):
         continue;
       }
       for (const el of matches) {
-        if (!isElement(el) || isInspectorNode(el, hostId)) continue;
+        if (!isElement(el) || isInspectorNode(el, host)) continue;
         if (i < parts.length - 1) {
           if (isShadowRoot(el.shadowRoot)) {
             next.push(el.shadowRoot);
@@ -1114,12 +1206,12 @@ function extractHeuristicElements(
   doc: Document,
   win: Window,
   finding: InspectorFinding,
-  hostId: string,
+  host: Element | null,
 ): Element[] {
   const candidates: Element[] = [];
   const seen = new Set<Element>();
   const add = (el: Element | null) => {
-    if (!isElementVisible(el, win, hostId) || seen.has(el)) return;
+    if (!isElementVisible(el, win, host) || seen.has(el)) return;
     if (candidates.length >= MAX_ELEMENTS_PER_FINDING) return;
     seen.add(el);
     candidates.push(el);
@@ -1128,7 +1220,7 @@ function extractHeuristicElements(
   // 1. Exact selectors (from axe or CSS parser)
   if (Array.isArray(finding.selectors)) {
     for (const sel of finding.selectors) {
-      for (const el of querySelectorDeep(doc, sel, hostId)) {
+      for (const el of querySelectorDeep(doc, sel, host)) {
         add(el);
       }
     }
@@ -1152,7 +1244,7 @@ function extractHeuristicElements(
     const m = re.exec(text);
     if (m) {
       const escaped = m[1].replace(/["\\]/g, '\\$&');
-      for (const el of querySelectorDeep(doc, `[${attr}="${escaped}"]`, hostId)) {
+      for (const el of querySelectorDeep(doc, `[${attr}="${escaped}"]`, host)) {
         add(el);
       }
       if (candidates.length) return candidates;
@@ -1176,12 +1268,12 @@ function extractHeuristicElements(
         .slice(0, 3)
         .map((t) => `.${t}`)
         .join('')}`;
-      let visibleMatches = querySelectorDeep(doc, selector, hostId).filter((el) =>
-        isElementVisible(el, win, hostId),
+      let visibleMatches = querySelectorDeep(doc, selector, host).filter((el) =>
+        isElementVisible(el, win, host),
       );
       if (!visibleMatches.length && tokens.length > 1) {
-        visibleMatches = querySelectorDeep(doc, `${prefix}.${tokens[0]}`, hostId).filter((el) =>
-          isElementVisible(el, win, hostId),
+        visibleMatches = querySelectorDeep(doc, `${prefix}.${tokens[0]}`, host).filter((el) =>
+          isElementVisible(el, win, host),
         );
       }
       if (visibleMatches.length > 0 && visibleMatches.length <= MAX_CLASS_MATCHES) {
@@ -1196,7 +1288,7 @@ function extractHeuristicElements(
   if (tagTextMatch) {
     const tag = tagTextMatch[1].toLowerCase();
     const expectedText = tagTextMatch[2].trim().toLowerCase();
-    for (const el of querySelectorDeep(doc, tag, hostId)) {
+    for (const el of querySelectorDeep(doc, tag, host)) {
       const actual = (el.textContent || '').trim().toLowerCase();
       if (actual && (actual === expectedText || actual.includes(expectedText))) {
         add(el);
@@ -1209,7 +1301,7 @@ function extractHeuristicElements(
   const imgSrc = /<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/i.exec(text);
   if (imgSrc) {
     const needle = imgSrc[1].split('/').pop() || imgSrc[1];
-    for (const el of querySelectorDeep(doc, 'img', hostId)) {
+    for (const el of querySelectorDeep(doc, 'img', host)) {
       const src = el.getAttribute('src') || '';
       if (src.includes(needle)) add(el);
     }
@@ -1250,9 +1342,14 @@ function hasAccessibleName(doc: Document, el: Element): boolean {
   return false;
 }
 
-function runLiveDomChecks(doc: Document, win: Window, hostId: string): CombinedEntry[] {
+function runLiveDomChecks(doc: Document, win: Window, host: Element | null): CombinedEntry[] {
   const results: CombinedEntry[] = [];
   if (!doc || !win || !doc.body) return results;
+
+  // Counts emitted findings per rule, so the cap skips a rule only after it has reported
+  // MAX_RUNTIME_FINDINGS_PER_RULE findings, not after that many candidates were checked.
+  const counts: Record<string, number> = {};
+  const canAdd = (rule: string): boolean => (counts[rule] || 0) < MAX_RUNTIME_FINDINGS_PER_RULE;
 
   const pushRuntime = (
     ruleId: string,
@@ -1261,6 +1358,7 @@ function runLiveDomChecks(doc: Document, win: Window, hostId: string): CombinedE
     message: string,
     el: Element | null,
   ) => {
+    counts[ruleId] = (counts[ruleId] || 0) + 1;
     const idx = results.length;
     results.push({
       finding: {
@@ -1281,12 +1379,6 @@ function runLiveDomChecks(doc: Document, win: Window, hostId: string): CombinedE
       },
       element: el || null,
     });
-  };
-
-  const counts: Record<string, number> = {};
-  const canAdd = (rule: string): boolean => {
-    counts[rule] = (counts[rule] || 0) + 1;
-    return counts[rule] <= MAX_RUNTIME_FINDINGS_PER_RULE;
   };
 
   const docEl = doc.documentElement;
@@ -1332,7 +1424,7 @@ function runLiveDomChecks(doc: Document, win: Window, hostId: string): CombinedE
   // Walk visible elements once
   const allElements = Array.from(doc.body.querySelectorAll('*'));
   for (const el of allElements) {
-    if (!isElement(el) || isInspectorNode(el, hostId)) continue;
+    if (!isElement(el) || isInspectorNode(el, host)) continue;
     const tag = String(el.tagName || '').toLowerCase();
     if (tag === 'script' || tag === 'style' || tag === 'link' || tag === 'meta') continue;
 
@@ -1504,8 +1596,11 @@ export function createVisualInspectorController({
   let activeCategory = 'all';
 
   let backendFindings: InspectorFinding[] = [];
+  // Every element findings map to; the drawer lists these.
   let allMappedPins: MappedPin[] = [];
+  // The pins the pin layer may draw (capped), and how many it drew on its last render.
   let mappedPins: MappedPin[] = [];
+  let renderedPinCount = 0;
   let unmappedFindings: InspectorFinding[] = [];
   let allActiveFindings: InspectorFinding[] = [];
   let categoryCounts: Record<string, number> = {};
@@ -1519,6 +1614,8 @@ export function createVisualInspectorController({
   let pinsLayerEl: HTMLDivElement | null = null;
   let hlBoxEl: HTMLDivElement | null = null;
   let hoverLabelEl: HTMLDivElement | null = null;
+  let drawerMetaEl: HTMLElement | null = null;
+  let savedCursor: { value: string; priority: string } | null = null;
 
   function buildState(): VisualInspectorState {
     let errorCount = 0;
@@ -1534,7 +1631,7 @@ export function createVisualInspectorController({
       activeCategory,
       loading,
       totalCount: allActiveFindings.length,
-      mappedCount: mappedPins.length,
+      mappedCount: renderedPinCount,
       totalMappedCount: allMappedPins.length,
       unmappedCount: unmappedFindings.length,
       errorCount,
@@ -1553,7 +1650,7 @@ export function createVisualInspectorController({
   function computeFindingsAndPins(): void {
     if (!doc || !win) return;
 
-    const runtimeEntries = runLiveDomChecks(doc, win, resolvedHostId);
+    const runtimeEntries = runLiveDomChecks(doc, win, hostEl);
     const routeFilteredBackend = backendFindings.filter((f) =>
       findingMatchesCurrentRoute(f.route, win),
     );
@@ -1579,11 +1676,11 @@ export function createVisualInspectorController({
 
       let matchedEls: Element[] = [];
       if (entry.element) {
-        if (isElementVisible(entry.element, win, resolvedHostId)) {
+        if (isElementVisible(entry.element, win, hostEl)) {
           matchedEls = [entry.element];
         }
       } else {
-        matchedEls = extractHeuristicElements(doc, win, f, resolvedHostId);
+        matchedEls = extractHeuristicElements(doc, win, f, hostEl);
       }
 
       if (!matchedEls.length) {
@@ -1596,7 +1693,7 @@ export function createVisualInspectorController({
       }
 
       for (const el of matchedEls) {
-        if (!isElementVisible(el, win, resolvedHostId)) continue;
+        if (!isElementVisible(el, win, hostEl)) continue;
         let list = byElement.get(el);
         if (!list) {
           list = [];
@@ -1643,11 +1740,11 @@ export function createVisualInspectorController({
       return b.findings.length - a.findings.length;
     });
 
-    allMappedPins = pins.slice(0, MAX_VISIBLE_PINS).map((pin, idx) => ({
+    allMappedPins = pins.map((pin, idx) => ({
       ...pin,
       index: idx + 1,
     }));
-    mappedPins = showAllPins ? allMappedPins : allMappedPins.slice(0, DEFAULT_PIN_LIMIT);
+    updatePinSelection();
     unmappedFindings = unmapped;
 
     renderDock();
@@ -1656,6 +1753,23 @@ export function createVisualInspectorController({
     if (selectedElement && popoverEl?.classList.contains('is-open')) {
       renderPopoverForElement(selectedElement);
     }
+    emitState();
+  }
+
+  // MAX_VISIBLE_PINS bounds the pin layer only; the drawer still lists every mapped element.
+  function updatePinSelection(): void {
+    mappedPins = allMappedPins.slice(0, showAllPins ? MAX_VISIBLE_PINS : DEFAULT_PIN_LIMIT);
+  }
+
+  function pinnedSummaryText(): string {
+    const onPage = allMappedPins.length;
+    return `${renderedPinCount} pinned · ${onPage} on page · ${unmappedFindings.length} file & page`;
+  }
+
+  function setRenderedPinCount(next: number): void {
+    if (next === renderedPinCount) return;
+    renderedPinCount = next;
+    if (drawerMetaEl) drawerMetaEl.textContent = pinnedSummaryText();
     emitState();
   }
 
@@ -1711,9 +1825,15 @@ export function createVisualInspectorController({
   }
 
   function renderPins(): void {
-    if (!pinsLayerEl || !win || !doc) return;
+    if (!pinsLayerEl || !win || !doc) {
+      setRenderedPinCount(0);
+      return;
+    }
     pinsLayerEl.textContent = '';
-    if (!enabled) return;
+    if (!enabled) {
+      setRenderedPinCount(0);
+      return;
+    }
 
     const vw = win.innerWidth || 0;
     const vh = win.innerHeight || 0;
@@ -1747,10 +1867,12 @@ export function createVisualInspectorController({
     ];
 
     const frag = doc.createDocumentFragment();
+    let rendered = 0;
     for (const pin of mappedPins) {
       if (!pin.element.isConnected) continue;
       const rect = pin.element.getBoundingClientRect();
       if (!isRectInViewport(rect, vw, vh)) continue;
+      rendered += 1;
 
       const isMulti = pin.findings.length > 1;
       const pinW = isMulti ? 44 : PIN_SIZE;
@@ -1866,6 +1988,7 @@ export function createVisualInspectorController({
       frag.append(btn);
     }
     pinsLayerEl.append(frag);
+    setRenderedPinCount(rendered);
   }
 
   function createFindingRow(finding: InspectorFinding, el: Element | null = null): HTMLDivElement {
@@ -2055,6 +2178,7 @@ export function createVisualInspectorController({
   function renderDrawer(): void {
     if (!drawerEl || !doc) return;
     drawerEl.textContent = '';
+    drawerMetaEl = null;
     drawerEl.classList.toggle('is-open', drawerOpen);
     if (!drawerOpen) return;
 
@@ -2068,13 +2192,10 @@ export function createVisualInspectorController({
     title.className = 'sheet-title';
     title.textContent = 'Visual Inspector';
 
-    const pinnedSummary =
-      allMappedPins.length > mappedPins.length
-        ? `${mappedPins.length} of ${allMappedPins.length} pinned`
-        : `${mappedPins.length} pinned`;
     const meta = doc.createElement('div');
     meta.className = 'sheet-meta';
-    meta.textContent = `${pinnedSummary} · ${unmappedFindings.length} file & page`;
+    meta.textContent = pinnedSummaryText();
+    drawerMetaEl = meta;
     titleWrap.append(title, meta);
 
     const actions = doc.createElement('div');
@@ -2149,10 +2270,11 @@ export function createVisualInspectorController({
 
       const secLabel = doc.createElement('span');
       secLabel.className = 'section-label';
+      const listedPins = showAllPins ? allMappedPins : allMappedPins.slice(0, DEFAULT_PIN_LIMIT);
       secLabel.textContent =
-        allMappedPins.length > mappedPins.length
-          ? `On-screen (${mappedPins.length} of ${allMappedPins.length})`
-          : `On-screen (${allMappedPins.length})`;
+        allMappedPins.length > listedPins.length
+          ? `On page (${listedPins.length} of ${allMappedPins.length})`
+          : `On page (${allMappedPins.length})`;
       secBar.append(secLabel);
 
       if (allMappedPins.length > DEFAULT_PIN_LIMIT) {
@@ -2164,7 +2286,7 @@ export function createVisualInspectorController({
           : `Show all ${allMappedPins.length}`;
         togglePinsBtn.addEventListener('click', () => {
           showAllPins = !showAllPins;
-          mappedPins = showAllPins ? allMappedPins : allMappedPins.slice(0, DEFAULT_PIN_LIMIT);
+          updatePinSelection();
           renderPins();
           renderDrawer();
           emitState();
@@ -2173,7 +2295,7 @@ export function createVisualInspectorController({
       }
       body.append(secBar);
 
-      for (const pin of mappedPins) {
+      for (const pin of listedPins) {
         const first = pin.findings[0];
         const btn = doc.createElement('button');
         btn.type = 'button';
@@ -2361,7 +2483,7 @@ export function createVisualInspectorController({
     if (!doc) return null;
     const stack = typeof doc.elementsFromPoint === 'function' ? doc.elementsFromPoint(clientX, clientY) : [];
     for (const el of stack) {
-      if (isElement(el) && !isInspectorNode(el, resolvedHostId)) return el;
+      if (isElement(el) && !isInspectorNode(el, hostEl)) return el;
     }
     return null;
   }
@@ -2382,7 +2504,7 @@ export function createVisualInspectorController({
 
   function onPointerClick(event: MouseEvent): void {
     if (!inspectMode) return;
-    if (isInspectorNode(event.target, resolvedHostId)) return;
+    if (isInspectorNode(event.target, hostEl)) return;
     const el = pickElementAtPoint(event.clientX, event.clientY);
     if (!el) return;
     event.preventDefault();
@@ -2404,9 +2526,35 @@ export function createVisualInspectorController({
     }
   }
 
+  // The crosshair is set only while picking. The app's own inline cursor is saved first and put
+  // back afterwards, unless the app has replaced the crosshair in the meantime.
   function updateCursor(): void {
-    if (!doc?.documentElement) return;
-    doc.documentElement.style.cursor = inspectMode ? 'crosshair' : '';
+    const style = doc?.documentElement?.style;
+    if (!style) return;
+    if (inspectMode) {
+      savedCursor ??= {
+        value: style.getPropertyValue('cursor'),
+        priority: style.getPropertyPriority('cursor'),
+      };
+      style.setProperty('cursor', 'crosshair');
+    } else {
+      restoreCursor();
+    }
+  }
+
+  function restoreCursor(): void {
+    const saved = savedCursor;
+    savedCursor = null;
+    const style = doc?.documentElement?.style;
+    if (!saved || !style) return;
+    if (style.getPropertyValue('cursor') !== 'crosshair' || style.getPropertyPriority('cursor')) {
+      return;
+    }
+    if (saved.value) {
+      style.setProperty('cursor', saved.value, saved.priority);
+    } else {
+      style.removeProperty('cursor');
+    }
   }
 
   function unmount(): void {
@@ -2427,7 +2575,7 @@ export function createVisualInspectorController({
       doc.removeEventListener('mousemove', onPointerMove, true);
       doc.removeEventListener('click', onPointerClick, true);
       doc.removeEventListener('keydown', onKeyDown, true);
-      if (doc.documentElement) doc.documentElement.style.cursor = '';
+      restoreCursor();
     }
     if (win) {
       win.removeEventListener('scroll', scheduleReposition, true);
@@ -2442,10 +2590,21 @@ export function createVisualInspectorController({
     pinsLayerEl = null;
     hlBoxEl = null;
     hoverLabelEl = null;
+    drawerMetaEl = null;
     selectedElement = null;
     hoveredElement = null;
+    const wasMounted = doc !== null;
     doc = null;
     win = null;
+    // Drop everything derived from the frame's elements; backend findings survive a remount.
+    allMappedPins = [];
+    mappedPins = [];
+    renderedPinCount = 0;
+    unmappedFindings = [];
+    groupCounts = new Map();
+    allActiveFindings = [...backendFindings];
+    categoryCounts = {};
+    if (wasMounted) emitState();
   }
 
   function mount(): boolean {
@@ -2475,11 +2634,15 @@ export function createVisualInspectorController({
     doc = nextDoc;
     win = nextWin;
 
-    const existing = doc.getElementById(resolvedHostId);
-    if (existing) existing.remove();
+    // Never remove an app element: unmount() already took away this controller's own host, so an
+    // element that still has the ID belongs to the app, and the overlay takes the next free ID.
+    let mountHostId = resolvedHostId;
+    for (let n = 2; doc.getElementById(mountHostId); n += 1) {
+      mountHostId = `${resolvedHostId}-${n}`;
+    }
 
     hostEl = doc.createElement('div');
-    hostEl.id = resolvedHostId;
+    hostEl.id = mountHostId;
     hostEl.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483640;';
     shadow = hostEl.attachShadow({ mode: 'open' });
 
@@ -2526,7 +2689,7 @@ export function createVisualInspectorController({
       .MutationObserver;
     if (doc.body && typeof MutationObserverCtor === 'function') {
       mutationObserver = new MutationObserverCtor((records) => {
-        const relevant = records.some((r) => !isInspectorNode(r.target, resolvedHostId));
+        const relevant = records.some((r) => !isInspectorNode(r.target, hostEl));
         if (!relevant) return;
         if (mutationTimer !== null) clearTimeout(mutationTimer);
         mutationTimer = setTimeout(() => {
@@ -2536,6 +2699,8 @@ export function createVisualInspectorController({
       mutationObserver.observe(doc.body, {
         childList: true,
         subtree: true,
+        attributes: true,
+        attributeFilter: LIVE_CHECK_ATTRIBUTES,
       });
     }
 
@@ -2557,9 +2722,11 @@ export function createVisualInspectorController({
   function setInspectMode(next: boolean): void {
     inspectMode = Boolean(next);
     if (inspectMode) {
+      const pinsWereOff = !enabled;
       enabled = true;
       drawerOpen = false;
       drawerEl?.classList.remove('is-open');
+      if (pinsWereOff) renderPins();
     } else {
       hoveredElement = null;
       if (!selectedElement) positionHighlight(null);
@@ -2582,7 +2749,7 @@ export function createVisualInspectorController({
   }
 
   function setBackendFindings(payload: InspectorFindingsPayload | null | undefined): void {
-    backendFindings = Array.isArray(payload?.findings) ? payload.findings : [];
+    backendFindings = normalizeInspectorFindings(payload?.findings).findings;
     showAllPins = false;
     showAllUnmapped = false;
     if (doc && hostEl?.isConnected) {

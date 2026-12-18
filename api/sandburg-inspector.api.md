@@ -42,7 +42,14 @@ interface InspectorFindingsPayload {
     findings?: InspectorFinding[];
 }
 
+interface NormalizedInspectorFindings {
+    findings: InspectorFinding[];
+    invalidCount: number;
+}
+
 function normalizeInspectorCategories(categories?: readonly InspectorCategory[]): InspectorCategory[];
+
+function normalizeInspectorFindings(raw: unknown): NormalizedInspectorFindings;
 
 interface VisualInspectorController {
     mount(): boolean;

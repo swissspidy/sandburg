@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -9,6 +10,7 @@ import {
   DEFAULT_INSPECTOR_HOST_ID,
   DEFAULT_INSPECTOR_LABEL,
   normalizeInspectorCategories,
+  normalizeInspectorFindings,
 } from '../../src/inspector/index.ts';
 import {
   createCodeExplorer,
@@ -16,8 +18,12 @@ import {
 } from '../../src/code-explorer/index.ts';
 import {
   DEFAULT_PREVIEW_CONFIG,
+  normalizeBasePath,
+  previewPassPrefixes,
   resolvePreviewConfig,
 } from '../../src/preview-ui/index.ts';
+import { buildPreviewUi } from '../../scripts/preview-ui.ts';
+import { tempDir } from './temp-dir.ts';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -144,3 +150,94 @@ test('preview-ui static files reference relative subpath assets with no hardcode
   assert.match(appMjs, /from '\.\/index\.js'/);
   assert.match(appMjs, /__SANDBURG_PREVIEW_CONFIG__/);
 });
+
+test('resolvePreviewConfig keeps omitted or blank bases on the defaults, and a root base at the root', () => {
+  for (const blank of [undefined, '', '   ']) {
+    const config = resolvePreviewConfig({ apiBase: blank, vendorBase: blank });
+    assert.equal(config.apiBase, DEFAULT_PREVIEW_CONFIG.apiBase, JSON.stringify(blank));
+    assert.equal(config.vendorBase, DEFAULT_PREVIEW_CONFIG.vendorBase, JSON.stringify(blank));
+  }
+  assert.equal(normalizeBasePath(' '), null);
+  assert.equal(normalizeBasePath(42), null);
+  assert.equal(normalizeBasePath('/'), '');
+  assert.equal(normalizeBasePath('//'), '');
+  assert.equal(normalizeBasePath('/x/'), '/x');
+
+  const root = resolvePreviewConfig({ apiBase: '/', vendorBase: ' / ' });
+  assert.equal(root.apiBase, '');
+  assert.equal(root.vendorBase, '');
+  // The shell joins `${apiBase}/targets`: at the root that is /targets, not //targets.
+  assert.equal(`${root.apiBase}/targets`, '/targets');
+});
+
+test('resolvePreviewConfig refuses an API or vendor base under /app, which the service worker gives to the app', () => {
+  for (const apiBase of ['/app', '/app/', '/app/api']) {
+    assert.throws(() => resolvePreviewConfig({ apiBase }), /apiBase "\/app(\/api)?" is under \/app/);
+  }
+  assert.throws(() => resolvePreviewConfig({ vendorBase: '/app/vendor' }), /vendorBase "\/app\/vendor" is under \/app/);
+  // Paths that only start with the same letters are not under /app.
+  assert.equal(resolvePreviewConfig({ apiBase: '/apps/api' }).apiBase, '/apps/api');
+  assert.equal(resolvePreviewConfig({ apiBase: '/application' }).apiBase, '/application');
+});
+
+test('previewPassPrefixes leaves the API and the vendored files to the host, and never all of / at the root', () => {
+  assert.deepEqual(previewPassPrefixes(resolvePreviewConfig({ apiBase: '/_acme/api', vendorBase: '/_acme/vendor' })), [
+    '/_acme/api/',
+    '/_acme/vendor/',
+  ]);
+  const root = previewPassPrefixes(resolvePreviewConfig({ apiBase: '/', vendorBase: '/' }));
+  assert.ok(!root.includes('/'), 'a root base must not pass every path: the app has absolute URLs of its own');
+  assert.deepEqual(root, ['/targets', '/target/', '/git', '/browser-runtime/', '/inspector/', '/code-explorer/', '/preview-ui/']);
+});
+
+test('normalizeInspectorFindings keeps valid records, counts the others, and bounds their text', () => {
+  const valid = {
+    id: 'f1',
+    category: 'lint',
+    severity: 'error',
+    rule_id: 'no-unused-vars',
+    title: 'Unused variable',
+    message: 'x'.repeat(10_000),
+    file_path: 'src/a.ts',
+    line: 3,
+    selectors: ['#a', 7, 'b'.repeat(600)],
+  };
+  const { findings, invalidCount } = normalizeInspectorFindings([
+    valid,
+    null,
+    'text',
+    { ...valid, id: 'f2', severity: 'fatal' },
+    { ...valid, id: 'f3', title: undefined },
+    { ...valid, id: 'f4', message: undefined, line: -1, file_path: 9 },
+  ]);
+  assert.equal(invalidCount, 4);
+  assert.deepEqual(findings.map((f) => f.id), ['f1', 'f4']);
+  assert.ok(findings[0].message.length <= 4001);
+  assert.deepEqual(findings[0].selectors, ['#a']);
+  assert.equal(findings[1].message, '');
+  assert.equal(findings[1].line, null);
+  assert.equal(findings[1].file_path, null);
+  assert.deepEqual(normalizeInspectorFindings(undefined), { findings: [], invalidCount: 0 });
+});
+
+test('the inspector keeps only valid backend records, so a null one does not break its counts', () => {
+  const controller = createVisualInspectorController({ frameEl: {} as HTMLIFrameElement });
+  controller.setBackendFindings({
+    findings: [
+      { id: 'f1', category: 'lint', severity: 'warning', rule_id: 'r', title: 't', message: 'm' },
+      null as never,
+    ],
+  });
+  assert.equal(controller.getState().totalCount, 1);
+  assert.equal(controller.getState().warningCount, 1);
+});
+
+test('scripts/preview-ui.ts copies the static assets when run as a script', () => {
+  const out = tempDir('sandburg-preview-ui-');
+  execFileSync(process.execPath, [join(ROOT, 'scripts/preview-ui.ts'), '--out', out], { encoding: 'utf8' });
+  for (const file of ['code-explorer/styles.css', 'preview-ui/index.html', 'preview-ui/app.mjs', 'preview-ui/standalone.js']) {
+    assert.ok(existsSync(join(out, file)), file);
+  }
+  assert.equal(typeof buildPreviewUi, 'function');
+});
+

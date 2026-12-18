@@ -107,6 +107,58 @@ names it, to that directory. A page that drives the host itself can fill them in
 `withGitDependencies(files, packageJson, fetcher)`, or write them on its own, before `mount()` and
 `pageInstall()` (`GIT_DIR` and `GIT_FILE` are exported).
 
+## The preview shell
+
+`sandburg/preview-ui` is a whole preview page on this runtime: a target picker, the app's frame with a
+route bar, a console, the visual inspector (`sandburg/inspector`) over the app and a code explorer
+(`sandburg/code-explorer`) beside it. A host serves the files and answers a few API requests; the
+shell does the rest.
+
+Serve the package's `dist/` as static files, for example at `/_sandburg_preview/vendor/sandburg/`
+(the default `vendorBase`). The shell loads its siblings relative to `preview-ui/app.mjs`:
+
+```text
+<vendorBase>/browser-runtime/   the runtime (above)
+<vendorBase>/inspector/         index.js
+<vendorBase>/code-explorer/     index.js, styles.css
+<vendorBase>/preview-ui/        index.html, app.mjs, index.js, styles.css, standalone.html, standalone.js
+```
+
+- The shell's service worker scope is `/` and the app lives at `/app`: serve
+  `<vendorBase>/browser-runtime/sw.js` with `Service-Worker-Allowed: /`. The site's `/app` belongs to
+  the app, so neither base may be under it (the shell says so and stops).
+- Open `<vendorBase>/preview-ui/index.html`, or serve a page of your own with its markup. Before
+  `app.mjs` loads, a script may set `window.__SANDBURG_PREVIEW_CONFIG__`:
+
+```html
+<script>
+  window.__SANDBURG_PREVIEW_CONFIG__ = {
+    brand: 'Acme',                 // the badge, top left
+    title: 'Acme Preview',         // the tab's title
+    apiBase: '/_acme/api',         // default /_sandburg_preview/api; '/' for the site's root
+    vendorBase: '/_acme/vendor',   // omitted or blank: where app.mjs was loaded from; '/' for the root
+    inspector: { hostId: 'acme-inspector-root', label: 'Acme inspector', categories: [{ id: 'lint', label: 'Lint' }] },
+    features: { findings: true, gitProxy: true },
+  };
+</script>
+```
+
+The shell asks the host for (`GET`, JSON):
+
+| Request | Answer | When |
+|---|---|---|
+| `<apiBase>/targets` (`?job=…&trial=…` when the page has them) | `{ targets: [{ id, label, job?, trial?, credentials?: { username, password } }], initialTargetId, root }`. `?target=<id>` in the page's URL picks one. | Always |
+| `<apiBase>/target/files?id=<id>` | `{ files: { '<path>': '<text>' }, skipped?: ['<path>'], truncated?: boolean }` | Always |
+| `<apiBase>/target/findings?id=<id>&run_live=1` (`&refresh=1` from the inspector's refresh button) | `{ findings: [InspectorFinding] }`: records without a string `id`, `category`, `rule_id` and `title` or a known `severity` are dropped. `file_path` is the project's path, or ends in it (`/workspace/src/App.tsx`). | `features.findings` (default on) |
+| `<apiBase>/git?host=…&path=…&committish=…&semver=…` | `{ commit, files }`, as [Git dependencies](#git-dependencies) describes; on failure, a status and `{ detail }`. | `features.gitProxy` (default on), for a project with git dependencies |
+
+The service worker leaves `<apiBase>/` and `<vendorBase>/` to the host. A base at the site's root
+leaves only the shell's own paths (`/targets`, `/target/`, `/git`, and the four directories above),
+since the app has absolute URLs of its own. The declarations are in
+[`api/sandburg-preview-ui.api.md`](../../api/sandburg-preview-ui.api.md),
+[`api/sandburg-inspector.api.md`](../../api/sandburg-inspector.api.md) and
+[`api/sandburg-code-explorer.api.md`](../../api/sandburg-code-explorer.api.md).
+
 ## What it does not do
 
 - **No network controls.** A Sandburg run sends the app's requests through its egress gateway, with

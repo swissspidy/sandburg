@@ -1,5 +1,18 @@
 /* Standalone stylesheet for sandburg/code-explorer */
 
+.ce-root {
+  container: ce-root / inline-size;
+}
+
+.ce-layout {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: row;
+}
+
 .ce-sidebar {
   width: 224px;
   flex-shrink: 0;
@@ -341,4 +354,23 @@
   font-size: 12.5px;
   color: var(--muted, light-dark(#5f6368, #9aa0a6));
   line-height: 1.45;
+}
+
+/* Too narrow for a 224px sidebar and a usable viewer side by side: stack them. */
+@container ce-root (max-width: 560px) {
+  .ce-layout {
+    flex-direction: column;
+  }
+
+  .ce-sidebar {
+    width: auto;
+    max-height: 40%;
+    flex-shrink: 0;
+    border-right: 0;
+    border-bottom: 1px solid light-dark(oklch(0 0 0 / 0.07), oklch(1 0 0 / 0.09));
+  }
+
+  .ce-viewer {
+    min-height: 160px;
+  }
 }

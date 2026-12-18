@@ -31,13 +31,9 @@
       return '/';
     }
     if (parsed.origin !== window.location.origin) return '/';
-    let pathname = parsed.pathname;
-    if (pathname === '/app') {
-      pathname = '/';
-    } else if (pathname.startsWith('/app/')) {
-      pathname = pathname.slice('/app'.length) || '/';
-    }
-    return `${pathname}${parsed.search}${parsed.hash}`;
+    // The route is the app's own (app.mjs sends the address the app sees), so an app route that
+    // starts with /app, such as /app/settings, is kept: the frame loads it under the /app prefix.
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   }
 
   // Forward Sandburg's ws-shim.js connections back to the host tab's active runtime.
