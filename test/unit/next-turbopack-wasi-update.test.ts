@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './temp-dir.ts';
 import { compareReleases, fixturesCurrent, fixturesRelease, readmeFor, releaseToPort, withNext } from '../../scripts/next-turbopack-wasi-update.ts';
 
 const now = new Date('2026-12-18T00:00:00Z');
@@ -62,4 +65,68 @@ test("the package README's examples name the new release and its first build", (
   // The history of the version scheme is left alone.
   assert.match(out, /`16\.5\.0-sandburg\.2` is Next\.js 16\.5\.0's second build/);
   assert.throws(() => readmeFor('no examples here', '16.6.0'), /no example/);
+});
+
+test("the workflow's pick steps fail when the script does, rather than pick nothing", () => {
+  const workflow = readFileSync(fileURLToPath(new URL('../../.github/workflows/next-turbopack-wasi-update.yml', import.meta.url)), 'utf8');
+  // echo's status is the step's: a substitution that fails inside it would go unnoticed.
+  assert.doesNotMatch(workflow, /echo "[^"\n]*\$\([^\n]*>> "\$GITHUB_OUTPUT"/);
+  assert.equal(workflow.match(/version="\$\(node scripts\/next-turbopack-wasi-update\.ts (port|fixtures)\)"\n\s*echo "version=\$version" >> "\$GITHUB_OUTPUT"/g)?.length, 2);
+  // Only port.sh's "does not apply" status opens an issue.
+  assert.match(workflow, /if \[ "\$status" = 3 \]; then\n\s*title="Port the Turbopack WASI patch/);
+});
+
+const portSh = fileURLToPath(new URL('../../packages/next-turbopack-wasi/port.sh', import.meta.url));
+const posixOnly = { skip: process.platform === 'win32' && 'port.sh is a bash script' };
+
+/** A git checkout of one file, a patches directory whose v1.0.0.patch changes it, and port.sh run on them. */
+function portSetup(patchText?: string) {
+  const root = tempDir('port-sh-');
+  const repo = join(root, 'next.js');
+  const patches = join(root, 'patches');
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' });
+  execFileSync('git', ['init', '--quiet', repo]);
+  mkdirSync(patches);
+  writeFileSync(join(repo, 'lib.rs'), 'fn a() {}\nfn b() {}\n');
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'v1.0.1');
+  // The patch, made on this tree as the 1.0.0 one: a changed line and a new file.
+  writeFileSync(join(repo, 'lib.rs'), 'fn a() {}\nfn b() { wasi() }\n');
+  writeFileSync(join(repo, 'wasi.rs'), 'fn wasi() {}\n');
+  git('add', '.');
+  writeFileSync(join(patches, 'v1.0.0.patch'), patchText ?? git('diff', '--cached'));
+  writeFileSync(join(patches, 'v1.0.0.commit'), 'x\n');
+  git('reset', '--quiet', '--hard');
+  const run = () => spawnSync('bash', [portSh, '1.0.1', repo], { encoding: 'utf8', env: { ...process.env, NEXT_TURBOPACK_WASI_PATCHES: patches } });
+  return { repo, patches, git, run };
+}
+
+test('port.sh writes the newest patch as a diff of the release, and its commit, leaving the checkout as it was', posixOnly, () => {
+  const { patches, git, run } = portSetup();
+  const out = run();
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(readFileSync(join(patches, 'v1.0.1.patch'), 'utf8'), /\+fn b\(\) \{ wasi\(\) \}[\s\S]*new file mode[\s\S]*\+fn wasi\(\) \{\}/);
+  assert.equal(readFileSync(join(patches, 'v1.0.1.commit'), 'utf8').trim(), git('rev-parse', 'HEAD').trim());
+  assert.equal(git('status', '--porcelain'), '');
+  // A release with a patch is not ported again.
+  assert.equal(run().status, 2);
+});
+
+test('port.sh exits with 3 when the patch does not apply, and writes nothing', posixOnly, () => {
+  const { patches, git, run } = portSetup('diff --git a/lib.rs b/lib.rs\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-fn c() {}\n+fn d() {}\n');
+  const out = run();
+  assert.equal(out.status, 3, out.stderr);
+  assert.match(out.stderr, /v1\.0\.0\.patch does not apply to Next\.js v1\.0\.1[\s\S]*lib\.rs/);
+  assert.ok(!existsSync(join(patches, 'v1.0.1.patch')) && !existsSync(join(patches, 'v1.0.1.commit')));
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('port.sh puts the checkout back and removes what it wrote when writing fails after the patch applied', posixOnly, () => {
+  const { patches, git, run } = portSetup();
+  // The output's path leads nowhere: the write fails, for root too.
+  symlinkSync(join(patches, 'missing', 'v1.0.1.patch'), join(patches, 'v1.0.1.patch'));
+  const out = run();
+  assert.ok(out.status !== 0 && out.status !== 3, `exit ${out.status}: a failed write is not "does not apply"`);
+  assert.ok(!existsSync(join(patches, 'v1.0.1.commit')));
+  assert.equal(git('status', '--porcelain'), '');
 });
