@@ -119,60 +119,29 @@ test("host-exec stops a command whose output passes its limit, and fails it", { 
   }
 });
 
-test("host-exec kills a command's process group when its output passes the limit after the command exited", { skip: process.platform === 'win32' && 'a process group is POSIX', timeout: 20_000 }, async () => {
+/**
+ * Runs a command through host-exec that starts a writer sharing its stdout, in the command's process
+ * group or out of it (`leaves`: a session of its own), and exits 0 at once. The writer survives its
+ * pipes' closing (it catches EPIPE and keeps a timer) and is killed afterwards whatever happens.
+ * The writer writes as fast as the pipe takes (`flood`, blocking on it with writeSync) or a byte now and
+ * then; `cancel` cancels the command once it has exited. Returns exec's result and the group signals
+ * sent meanwhile.
+ */
+async function descendantRun({ leaves, flood, cancel = false }: { leaves: boolean; flood: boolean; cancel?: boolean }) {
   const hostExec = createRequire(import.meta.url)(fileURLToPath(new URL('../../packages/next-turbopack-wasi/host-exec.cjs', import.meta.url))) as {
     exec: (req: { id: number; program: string; args: string[]; env: Record<string, string> }) => Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }>;
+    cancel: (id: number) => void;
     maxOutput: number;
   };
+  const id = 987700 + Math.floor(Math.random() * 1000);
+  const dir = tempDir('host-exec-');
+  const pidFile = join(dir, 'writer.pid');
+  const commandPidFile = join(dir, 'command.pid');
+  const write = flood ? 'for (;;) require("node:fs").writeSync(1, "x".repeat(4096));' : 'setInterval(() => { try { require("node:fs").writeSync(1, "x"); } catch {} }, 50);';
+  const writer = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); setTimeout(() => { try { ${write} } catch {} }, 200)`;
+  const command = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { stdio: "inherit", detached: ${leaves} }).unref(); require("node:fs").writeFileSync(${JSON.stringify(commandPidFile)}, String(process.pid)); process.exit(0)`;
   const limit = hostExec.maxOutput;
   hostExec.maxOutput = 10_000;
-  const pidFile = join(tempDir('host-exec-'), 'writer.pid');
-  // A writer that shares the command's stdout and outlives it. Its writes block on a full pipe
-  // (writeSync), and it outlives the pipe's closing too (it catches EPIPE and keeps a timer): only a
-  // kill of the group stops it.
-  const writer = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); setTimeout(() => { try { for (;;) require("node:fs").writeSync(1, "x".repeat(4096)); } catch {} }, 200)`;
-  const pid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0);
-  const alive = (p: number) => {
-    try {
-      process.kill(p, 0);
-    } catch {
-      return false;
-    }
-    // A zombie, not yet reaped, counts as gone.
-    try {
-      return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${p}/stat`, 'utf8'));
-    } catch {
-      return true;
-    }
-  };
-  try {
-    // The command starts the writer, then exits 0 at once.
-    const command = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { stdio: "inherit" }); process.exit(0)`;
-    const result = await hostExec.exec({ id: 987658, program: process.execPath, args: ['-e', command], env: {} });
-    assert.notEqual(result.code, 0);
-    assert.ok(result.stdout.length <= 10_000);
-    assert.match(result.stderr.toString(), /stopped, its stdout passed 10000 bytes/);
-    assert.ok(pid() > 0);
-    for (let i = 0; i < 50 && alive(pid()); i++) await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(alive(pid()), false, `writer ${pid()} still runs`);
-  } finally {
-    hostExec.maxOutput = limit;
-    if (pid() > 0 && alive(pid())) process.kill(pid(), 'SIGKILL');
-  }
-});
-
-test("host-exec does not signal a command's process group once the group is empty, and still returns", { skip: process.platform === 'win32' && 'a process group is POSIX', timeout: 20_000 }, async () => {
-  const hostExec = createRequire(import.meta.url)(fileURLToPath(new URL('../../packages/next-turbopack-wasi/host-exec.cjs', import.meta.url))) as {
-    exec: (req: { id: number; program: string; args: string[]; env: Record<string, string> }) => Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }>;
-    maxOutput: number;
-  };
-  const limit = hostExec.maxOutput;
-  hostExec.maxOutput = 10_000;
-  const pidFile = join(tempDir('host-exec-'), 'writer.pid');
-  // The writer leaves the command's process group (detached: a session of its own) but keeps its
-  // stdout. Once the command exits, its group has no member: its id may name another group by now.
-  const writer = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); setTimeout(() => { try { for (;;) require("node:fs").writeSync(1, "x".repeat(4096)); } catch {} }, 200)`;
-  const command = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { stdio: "inherit", detached: true }).unref(); process.exit(0)`;
   const kill = process.kill;
   const groupSignals: Array<[number, string | number | undefined]> = [];
   process.kill = (target: number, signal?: string | number) => {
@@ -180,11 +149,24 @@ test("host-exec does not signal a command's process group once the group is empt
     return kill.call(process, target, signal);
   };
   try {
-    const result = await hostExec.exec({ id: 987659, program: process.execPath, args: ['-e', command], env: {} });
-    // The pipes' closing ends the command: exec returns, failed.
-    assert.notEqual(result.code, 0);
-    assert.match(result.stderr.toString(), /stopped, its stdout passed 10000 bytes/);
-    assert.deepEqual(groupSignals, []);
+    const running = hostExec.exec({ id, program: process.execPath, args: ['-e', command], env: {} });
+    if (cancel) {
+      // Once the writer runs, holding the pipes, and the command has exited (and been reaped: its pid
+      // is gone).
+      const gone = () => {
+        if (!existsSync(pidFile) || !existsSync(commandPidFile)) return false;
+        try {
+          process.kill(Number(readFileSync(commandPidFile, 'utf8')), 0);
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      for (let i = 0; i < 200 && !gone(); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.ok(gone(), 'the command did not exit');
+      hostExec.cancel(id);
+    }
+    return { result: await running, groupSignals };
   } finally {
     process.kill = kill;
     hostExec.maxOutput = limit;
@@ -197,6 +179,26 @@ test("host-exec does not signal a command's process group once the group is empt
       }
     }
   }
+}
+
+const posixGroups = { skip: process.platform === 'win32' && 'a process group is POSIX', timeout: 20_000 };
+
+test("host-exec returns when what a command started writes past the limit after it exited, and signals no group then", posixGroups, async () => {
+  // In the command's process group or out of it: the group's id may name another group once the
+  // command has exited, so it is not signalled; the pipes' closing ends the command.
+  for (const leaves of [false, true]) {
+    const { result, groupSignals } = await descendantRun({ leaves, flood: true });
+    assert.notEqual(result.code, 0, `leaves: ${leaves}`);
+    assert.ok(result.stdout.length <= 10_000);
+    assert.match(result.stderr.toString(), /stopped, its stdout passed 10000 bytes/);
+    assert.deepEqual(groupSignals, [], `leaves: ${leaves}`);
+  }
+});
+
+test('host-exec cancel, once the command exited, closes its pipes without a signal, and exec returns', posixGroups, async () => {
+  const { result, groupSignals } = await descendantRun({ leaves: false, flood: false, cancel: true });
+  assert.equal(result.code, 0);
+  assert.deepEqual(groupSignals, []);
 });
 
 test('loader-worker bridges workerCreated, recvTaskMessageInWorker, and sendTaskMessage across worker threads', async () => {
