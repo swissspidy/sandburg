@@ -18,9 +18,6 @@ module's layer and environments; the tables below are rewritten by `node scripts
 | page-checks | `src/page-checks/` | the checks API, its compiler and its in-frame runtime | core |
 | host | `src/host/` | the host page (RPC from the orchestrator, the adapter's browser half) | core |
 | browser-runtime | `src/browser-runtime/` | the browser runtime for embedders: its API, service worker and compiler | adapters, host, core |
-| inspector | `src/inspector/` | the Shadow-DOM visual inspector overlay for preview iframes (sandburg/inspector) | — |
-| code-explorer | `src/code-explorer/` | the file tree and inline diagnostic code viewer (sandburg/code-explorer) | — |
-| preview-ui | `src/preview-ui/` | the configurable browser preview shell (sandburg/preview-ui) | inspector, code-explorer, browser-runtime |
 | node-runtime | `src/node-runtime/` | the runtime, and the host-side code that bundles it | core |
 | core | `src/` | types and helpers every layer shares | — |
 
@@ -35,6 +32,5 @@ module's layer and environments; the tables below are rewritten by `node scripts
 | embedder | `browser-runtime/index.ts` | a page that embeds the browser runtime (sandburg/browser-runtime): its API |
 | embedded-service-worker | `browser-runtime/sw.js`, `browser-runtime/compile.ts` | an embedded browser runtime's service worker, with its compiler on esbuild-wasm (stubs `node:crypto`, `esbuild`) |
 | app-frame | `page-checks/runtime.ts`, `page-checks/dom-shim.ts`, `adapters/node/ws-shim.js` | the app's frame: the page checks' runtime and the WebSocket shim |
-| preview-ui | `inspector/index.ts`, `code-explorer/index.ts`, `preview-ui/index.ts`, `preview-ui/app.mjs`, `preview-ui/standalone.js` | the embeddable preview shell, visual inspector overlay, and code explorer (sandburg/inspector, sandburg/code-explorer, sandburg/preview-ui) |
 
 <!-- architecture:end -->

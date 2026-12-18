@@ -1,0 +1,37 @@
+{
+  "name": "@swissspidy/sandburg-inspector",
+  "version": "0.0.0",
+  "description": "A Shadow-DOM visual inspector overlay for a same-origin preview frame: pins, highlights and a findings drawer, with live DOM checks.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "node ../../scripts/ui-packages.ts sandburg-inspector",
+    "prepack": "npm run build"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/swissspidy/sandburg.git",
+    "directory": "packages/sandburg-inspector"
+  },
+  "homepage": "https://github.com/swissspidy/sandburg/tree/main/packages/sandburg-inspector#readme",
+  "bugs": {
+    "url": "https://github.com/swissspidy/sandburg/issues"
+  },
+  "keywords": [
+    "sandburg",
+    "preview"
+  ]
+}

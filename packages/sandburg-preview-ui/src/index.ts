@@ -1,13 +1,16 @@
 /**
- * Configuration contract and defaults for the embeddable Sandburg preview UI (`sandburg/preview-ui`).
+ * Configuration contract and defaults for the embeddable Sandburg preview shell
+ * (`@swissspidy/sandburg-preview-ui`). It imports nothing: `app.mjs` bundles the inspector and the
+ * code explorer, and this module is what a host's TypeScript uses to write the configuration.
  */
-import {
-  DEFAULT_INSPECTOR_CATEGORIES,
-  DEFAULT_INSPECTOR_HOST_ID,
-  DEFAULT_INSPECTOR_LABEL,
-  normalizeInspectorCategories,
-  type InspectorCategory,
-} from '../inspector/index.ts';
+
+/** Display metadata for a finding category, as the inspector and the code explorer take it. */
+export interface PreviewCategory {
+  /** Machine identifier matching `finding.category` (for example `'lint'`). */
+  id: string;
+  /** Short human-readable label (for example `'Lint'`). */
+  label: string;
+}
 
 /** Visual inspector settings embedded inside `PreviewConfig`. */
 export interface PreviewInspectorConfig {
@@ -16,7 +19,7 @@ export interface PreviewInspectorConfig {
   /** Accessible `aria-label` for the floating inspector dock toolbar. */
   label: string;
   /** Ordered finding categories shown in the inspector filter bar and code explorer. */
-  categories: InspectorCategory[];
+  categories: PreviewCategory[];
 }
 
 /** Optional feature toggles for the preview shell. */
@@ -27,7 +30,7 @@ export interface PreviewFeaturesConfig {
   gitProxy: boolean;
 }
 
-/** Fully resolved runtime configuration consumed by `sandburg/preview-ui/app.mjs`. */
+/** Fully resolved runtime configuration consumed by the shell (`app.mjs`). */
 export interface PreviewConfig {
   /** Short badge text shown in the top-left brand mark (for example `'Sandburg'`). */
   brand: string;
@@ -36,10 +39,10 @@ export interface PreviewConfig {
   /** Base URL path for preview backend API routes (without trailing slash; `''` for the site root). */
   apiBase: string;
   /**
-   * Base URL path where Sandburg's `dist/` subdirectories are served (without trailing slash; `''`
-   * for the site root).
+   * Base URL path where the `sandburg` package's `dist/browser-runtime/` directory is served
+   * (without trailing slash; `''` for the site root).
    */
-  vendorBase: string;
+  runtimeBase: string;
   /** Visual inspector overlay configuration. */
   inspector: PreviewInspectorConfig;
   /** Feature flags controlling optional backend integrations. */
@@ -58,16 +61,16 @@ export interface PartialPreviewConfig {
    */
   apiBase?: string;
   /**
-   * Base URL path where Sandburg's `dist/` subdirectories are served; `'/'` for the site root.
-   * Omitted or blank, the default (and `app.mjs` loads its siblings from where it is served).
-   * It may not be under `/app`.
+   * Base URL path where `sandburg/browser-runtime` (the `sandburg` package's
+   * `dist/browser-runtime/`) is served; `'/'` for the site root. Omitted or blank, the default. It
+   * may not be under `/app`.
    */
-  vendorBase?: string;
+  runtimeBase?: string;
   /** Partial visual inspector settings. */
   inspector?: {
     hostId?: string;
     label?: string;
-    categories?: readonly InspectorCategory[];
+    categories?: readonly PreviewCategory[];
   };
   /** Partial feature flags. */
   features?: {
@@ -76,16 +79,30 @@ export interface PartialPreviewConfig {
   };
 }
 
+/** Default inspector host ID: the inspector's own default. */
+const DEFAULT_HOST_ID = 'sandburg-visual-inspector-root';
+/** Default dock label: the inspector's own default. */
+const DEFAULT_LABEL = 'Visual inspector controls';
+
+/** Default finding categories: the inspector's and the code explorer's own defaults. */
+export const DEFAULT_PREVIEW_CATEGORIES: readonly PreviewCategory[] = [
+  { id: 'lint', label: 'Lint' },
+  { id: 'accessibility', label: 'A11y' },
+  { id: 'performance', label: 'Perf' },
+  { id: 'runtime', label: 'Runtime' },
+  { id: 'best-practices', label: 'Best practices' },
+];
+
 /** Default preview UI configuration used when `window.__SANDBURG_PREVIEW_CONFIG__` is absent. */
 export const DEFAULT_PREVIEW_CONFIG: PreviewConfig = {
   brand: 'Sandburg',
   title: 'Sandburg Preview',
   apiBase: '/_sandburg_preview/api',
-  vendorBase: '/_sandburg_preview/vendor/sandburg',
+  runtimeBase: '/_sandburg_preview/browser-runtime',
   inspector: {
-    hostId: DEFAULT_INSPECTOR_HOST_ID,
-    label: DEFAULT_INSPECTOR_LABEL,
-    categories: DEFAULT_INSPECTOR_CATEGORIES.map((c) => ({ id: c.id, label: c.label })),
+    hostId: DEFAULT_HOST_ID,
+    label: DEFAULT_LABEL,
+    categories: DEFAULT_PREVIEW_CATEGORIES.map((c) => ({ id: c.id, label: c.label })),
   },
   features: {
     findings: true,
@@ -95,6 +112,11 @@ export const DEFAULT_PREVIEW_CONFIG: PreviewConfig = {
 
 /** The path the preview shell serves the app at, which the service worker gives to the app. */
 export const PREVIEW_APP_PATH = '/app';
+
+/** Whether `path` (a URL path) is `PREVIEW_APP_PATH` or under it. */
+export function isUnderAppPath(path: string): boolean {
+  return path === PREVIEW_APP_PATH || path.startsWith(`${PREVIEW_APP_PATH}/`);
+}
 
 /**
  * Normalizes a host-provided base path: `null` when omitted or blank (use the default), `''` for
@@ -109,7 +131,7 @@ export function normalizeBasePath(raw: unknown): string | null {
 
 function basePath(name: string, raw: unknown, fallback: string): string {
   const base = normalizeBasePath(raw) ?? fallback;
-  if (base === PREVIEW_APP_PATH || base.startsWith(`${PREVIEW_APP_PATH}/`)) {
+  if (isUnderAppPath(base)) {
     throw new Error(
       `Invalid preview config: ${name} "${base}" is under ${PREVIEW_APP_PATH}, the path the preview app is served at, so its requests would go to the app. Serve it from another path.`,
     );
@@ -117,25 +139,45 @@ function basePath(name: string, raw: unknown, fallback: string): string {
   return base;
 }
 
-// The API routes app.mjs requests, and the dist/ subdirectories it loads.
+// The API routes the shell requests, and its own files.
 const API_ROUTES = ['/targets', '/target/', '/git'];
-const VENDOR_DIRS = ['/browser-runtime/', '/inspector/', '/code-explorer/', '/preview-ui/'];
+const SHELL_FILES = ['index.html', 'app.mjs', 'styles.css', 'code-explorer.css', 'standalone.html', 'standalone.js'];
 
 /**
  * The path prefixes the service worker must leave to the host rather than give to the app: the
- * API and the vendored files. A base at the site root contributes only the routes and directories
- * the shell uses, since `/` itself would take the app's own absolute URLs (`/assets/...`).
+ * API, and the shell's own directory (`shellDir`, the path `app.mjs` is served from, ending in `/`).
+ * The runtime's directory is left to the host by the runtime itself. At the site's root, only the
+ * shell's own routes and files are listed, since `/` itself would take the app's absolute URLs
+ * (`/assets/...`).
  */
-export function previewPassPrefixes(config: Pick<PreviewConfig, 'apiBase' | 'vendorBase'>): string[] {
+export function previewPassPrefixes(config: Pick<PreviewConfig, 'apiBase'>, shellDir: string): string[] {
   const prefixes = new Set<string>();
-  for (const [base, paths] of [
-    [config.apiBase, API_ROUTES],
-    [config.vendorBase, VENDOR_DIRS],
-  ] as const) {
-    if (base) prefixes.add(`${base}/`);
-    else for (const p of paths) prefixes.add(p);
-  }
+  if (config.apiBase) prefixes.add(`${config.apiBase}/`);
+  else for (const p of API_ROUTES) prefixes.add(p);
+  const dir = shellDir.endsWith('/') ? shellDir : `${shellDir}/`;
+  if (dir !== '/') prefixes.add(dir);
+  else for (const f of SHELL_FILES) prefixes.add(`/${f}`);
   return Array.from(prefixes);
+}
+
+/**
+ * Normalizes a category list as the inspector does: trimmed, without `'all'` or duplicate ids, a
+ * blank label replaced by its id, and `DEFAULT_PREVIEW_CATEGORIES` when nothing valid is left.
+ */
+export function normalizePreviewCategories(categories?: readonly PreviewCategory[]): PreviewCategory[] {
+  const defaults = () => DEFAULT_PREVIEW_CATEGORIES.map((c) => ({ id: c.id, label: c.label }));
+  if (!Array.isArray(categories) || categories.length === 0) return defaults();
+  const seen = new Set<string>(['all']);
+  const out: PreviewCategory[] = [];
+  for (const item of categories) {
+    if (!item || typeof item.id !== 'string') continue;
+    const id = item.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = typeof item.label === 'string' && item.label.trim() ? item.label.trim() : id;
+    out.push({ id, label });
+  }
+  return out.length ? out : defaults();
 }
 
 function nonEmptyString(raw: string | undefined, fallback: string): string {
@@ -147,7 +189,7 @@ function nonEmptyString(raw: string | undefined, fallback: string): string {
 /**
  * Merges a partial host-provided config (such as `window.__SANDBURG_PREVIEW_CONFIG__`)
  * with `DEFAULT_PREVIEW_CONFIG`, normalizing base paths and inspector categories.
- * Throws when `apiBase` or `vendorBase` is under `PREVIEW_APP_PATH`.
+ * Throws when `apiBase` or `runtimeBase` is under `PREVIEW_APP_PATH`.
  */
 export function resolvePreviewConfig(raw?: PartialPreviewConfig | null): PreviewConfig {
   const input = raw && typeof raw === 'object' ? raw : {};
@@ -160,11 +202,11 @@ export function resolvePreviewConfig(raw?: PartialPreviewConfig | null): Preview
     brand: nonEmptyString(input.brand, DEFAULT_PREVIEW_CONFIG.brand),
     title: nonEmptyString(input.title, DEFAULT_PREVIEW_CONFIG.title),
     apiBase: basePath('apiBase', input.apiBase, DEFAULT_PREVIEW_CONFIG.apiBase),
-    vendorBase: basePath('vendorBase', input.vendorBase, DEFAULT_PREVIEW_CONFIG.vendorBase),
+    runtimeBase: basePath('runtimeBase', input.runtimeBase, DEFAULT_PREVIEW_CONFIG.runtimeBase),
     inspector: {
-      hostId: nonEmptyString(inspectorInput.hostId, DEFAULT_INSPECTOR_HOST_ID),
-      label: nonEmptyString(inspectorInput.label, DEFAULT_INSPECTOR_LABEL),
-      categories: normalizeInspectorCategories(inspectorInput.categories),
+      hostId: nonEmptyString(inspectorInput.hostId, DEFAULT_HOST_ID),
+      label: nonEmptyString(inspectorInput.label, DEFAULT_LABEL),
+      categories: normalizePreviewCategories(inspectorInput.categories),
     },
     features: {
       findings: featuresInput.findings !== false,

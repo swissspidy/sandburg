@@ -1,4 +1,4 @@
-/* Stylesheet for the Sandburg preview UI shell (load sandburg/code-explorer/styles.css alongside). */
+/* Stylesheet for the Sandburg preview UI shell (index.html also loads code-explorer.css). */
 
 :root {
   color-scheme: light dark;

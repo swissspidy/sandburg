@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -11,18 +11,21 @@ import {
   DEFAULT_INSPECTOR_LABEL,
   normalizeInspectorCategories,
   normalizeInspectorFindings,
-} from '../../src/inspector/index.ts';
+} from '../../packages/sandburg-inspector/src/index.ts';
 import {
   createCodeExplorer,
   DEFAULT_CODE_EXPLORER_CATEGORIES,
-} from '../../src/code-explorer/index.ts';
+} from '../../packages/sandburg-code-explorer/src/index.ts';
 import {
+  DEFAULT_PREVIEW_CATEGORIES,
   DEFAULT_PREVIEW_CONFIG,
+  isUnderAppPath,
   normalizeBasePath,
+  normalizePreviewCategories,
   previewPassPrefixes,
   resolvePreviewConfig,
-} from '../../src/preview-ui/index.ts';
-import { buildPreviewUi } from '../../scripts/preview-ui.ts';
+} from '../../packages/sandburg-preview-ui/src/index.ts';
+import { UI_PACKAGES } from '../../scripts/ui-packages.ts';
 import { tempDir } from './temp-dir.ts';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -59,7 +62,7 @@ test('resolvePreviewConfig supplies generic defaults and merges host overrides c
   assert.equal(defaults.brand, 'Sandburg');
   assert.equal(defaults.title, 'Sandburg Preview');
   assert.equal(defaults.apiBase, '/_sandburg_preview/api');
-  assert.equal(defaults.vendorBase, '/_sandburg_preview/vendor/sandburg');
+  assert.equal(defaults.runtimeBase, '/_sandburg_preview/browser-runtime');
   assert.equal(defaults.inspector.hostId, DEFAULT_INSPECTOR_HOST_ID);
   assert.equal(defaults.inspector.label, DEFAULT_INSPECTOR_LABEL);
   assert.deepEqual(defaults.features, { findings: true, gitProxy: true });
@@ -68,7 +71,7 @@ test('resolvePreviewConfig supplies generic defaults and merges host overrides c
     brand: 'Acme',
     title: 'Acme Preview',
     apiBase: '/_acme/api///',
-    vendorBase: '/_acme/vendor/sandburg/',
+    runtimeBase: '/_acme/sandburg/browser-runtime/',
     inspector: {
       hostId: 'acme-inspector-root',
       label: 'Acme inspector controls',
@@ -84,7 +87,7 @@ test('resolvePreviewConfig supplies generic defaults and merges host overrides c
   assert.equal(custom.brand, 'Acme');
   assert.equal(custom.title, 'Acme Preview');
   assert.equal(custom.apiBase, '/_acme/api');
-  assert.equal(custom.vendorBase, '/_acme/vendor/sandburg');
+  assert.equal(custom.runtimeBase, '/_acme/sandburg/browser-runtime');
   assert.equal(custom.inspector.hostId, 'acme-inspector-root');
   assert.equal(custom.inspector.label, 'Acme inspector controls');
   assert.deepEqual(custom.inspector.categories, [
@@ -138,24 +141,41 @@ test('code-explorer exports default categories and factory function', () => {
   assert.deepEqual(DEFAULT_CODE_EXPLORER_CATEGORIES, DEFAULT_INSPECTOR_CATEGORIES);
 });
 
-test('preview-ui static files reference relative subpath assets with no hardcoded app branding', () => {
-  const indexHtml = readFileSync(join(ROOT, 'src/preview-ui/index.html'), 'utf8');
-  assert.match(indexHtml, /href="\.\.\/code-explorer\/styles\.css"/);
+test('the preview-ui defaults are the inspector\'s and the code explorer\'s, which it does not import', () => {
+  assert.deepEqual(DEFAULT_PREVIEW_CATEGORIES, DEFAULT_INSPECTOR_CATEGORIES);
+  assert.deepEqual(DEFAULT_PREVIEW_CONFIG.inspector.categories, DEFAULT_INSPECTOR_CATEGORIES);
+  assert.equal(DEFAULT_PREVIEW_CONFIG.inspector.hostId, DEFAULT_INSPECTOR_HOST_ID);
+  assert.equal(DEFAULT_PREVIEW_CONFIG.inspector.label, DEFAULT_INSPECTOR_LABEL);
+  // The same normalization as the inspector's, so the config and the inspector agree.
+  const input = [
+    { id: 'all', label: 'Ignored' },
+    { id: ' lint ', label: ' Lint ' },
+    { id: 'lint', label: 'Duplicate' },
+    { id: 'custom', label: '  ' },
+  ];
+  assert.deepEqual(normalizePreviewCategories(input), normalizeInspectorCategories(input));
+  assert.deepEqual(normalizePreviewCategories([]), normalizeInspectorCategories([]));
+});
+
+test('preview-ui static files reference the shell\'s own files by relative path, with no hardcoded app branding', () => {
+  const src = join(ROOT, 'packages/sandburg-preview-ui/src');
+  const indexHtml = readFileSync(join(src, 'index.html'), 'utf8');
+  assert.match(indexHtml, /href="\.\/code-explorer\.css"/);
   assert.match(indexHtml, /href="\.\/styles\.css"/);
   assert.match(indexHtml, /src="\.\/app\.mjs"/);
 
-  const appMjs = readFileSync(join(ROOT, 'src/preview-ui/app.mjs'), 'utf8');
-  assert.match(appMjs, /from '\.\.\/inspector\/index\.js'/);
-  assert.match(appMjs, /from '\.\.\/code-explorer\/index\.js'/);
-  assert.match(appMjs, /from '\.\/index\.js'/);
+  const appMjs = readFileSync(join(src, 'app.mjs'), 'utf8');
+  assert.match(appMjs, /from '@swissspidy\/sandburg-inspector'/);
+  assert.match(appMjs, /from '@swissspidy\/sandburg-code-explorer'/);
+  assert.match(appMjs, /from '\.\/index\.ts'/);
   assert.match(appMjs, /__SANDBURG_PREVIEW_CONFIG__/);
 });
 
 test('resolvePreviewConfig keeps omitted or blank bases on the defaults, and a root base at the root', () => {
   for (const blank of [undefined, '', '   ']) {
-    const config = resolvePreviewConfig({ apiBase: blank, vendorBase: blank });
+    const config = resolvePreviewConfig({ apiBase: blank, runtimeBase: blank });
     assert.equal(config.apiBase, DEFAULT_PREVIEW_CONFIG.apiBase, JSON.stringify(blank));
-    assert.equal(config.vendorBase, DEFAULT_PREVIEW_CONFIG.vendorBase, JSON.stringify(blank));
+    assert.equal(config.runtimeBase, DEFAULT_PREVIEW_CONFIG.runtimeBase, JSON.stringify(blank));
   }
   assert.equal(normalizeBasePath(' '), null);
   assert.equal(normalizeBasePath(42), null);
@@ -163,31 +183,47 @@ test('resolvePreviewConfig keeps omitted or blank bases on the defaults, and a r
   assert.equal(normalizeBasePath('//'), '');
   assert.equal(normalizeBasePath('/x/'), '/x');
 
-  const root = resolvePreviewConfig({ apiBase: '/', vendorBase: ' / ' });
+  const root = resolvePreviewConfig({ apiBase: '/', runtimeBase: ' / ' });
   assert.equal(root.apiBase, '');
-  assert.equal(root.vendorBase, '');
+  assert.equal(root.runtimeBase, '');
   // The shell joins `${apiBase}/targets`: at the root that is /targets, not //targets.
   assert.equal(`${root.apiBase}/targets`, '/targets');
 });
 
-test('resolvePreviewConfig refuses an API or vendor base under /app, which the service worker gives to the app', () => {
+test('resolvePreviewConfig refuses an API or runtime base under /app, which the service worker gives to the app', () => {
   for (const apiBase of ['/app', '/app/', '/app/api']) {
     assert.throws(() => resolvePreviewConfig({ apiBase }), /apiBase "\/app(\/api)?" is under \/app/);
   }
-  assert.throws(() => resolvePreviewConfig({ vendorBase: '/app/vendor' }), /vendorBase "\/app\/vendor" is under \/app/);
+  assert.throws(() => resolvePreviewConfig({ runtimeBase: '/app/runtime' }), /runtimeBase "\/app\/runtime" is under \/app/);
+  assert.equal(isUnderAppPath('/app/preview/'), true);
+  assert.equal(isUnderAppPath('/apps/'), false);
   // Paths that only start with the same letters are not under /app.
   assert.equal(resolvePreviewConfig({ apiBase: '/apps/api' }).apiBase, '/apps/api');
   assert.equal(resolvePreviewConfig({ apiBase: '/application' }).apiBase, '/application');
 });
 
-test('previewPassPrefixes leaves the API and the vendored files to the host, and never all of / at the root', () => {
-  assert.deepEqual(previewPassPrefixes(resolvePreviewConfig({ apiBase: '/_acme/api', vendorBase: '/_acme/vendor' })), [
+test('previewPassPrefixes leaves the API and the shell\'s own files to the host, and never all of / at the root', () => {
+  assert.deepEqual(previewPassPrefixes(resolvePreviewConfig({ apiBase: '/_acme/api' }), '/_acme/preview/'), [
     '/_acme/api/',
-    '/_acme/vendor/',
+    '/_acme/preview/',
   ]);
-  const root = previewPassPrefixes(resolvePreviewConfig({ apiBase: '/', vendorBase: '/' }));
+  assert.deepEqual(previewPassPrefixes(resolvePreviewConfig({ apiBase: '/_acme/api' }), '/_acme/preview'), [
+    '/_acme/api/',
+    '/_acme/preview/',
+  ]);
+  const root = previewPassPrefixes(resolvePreviewConfig({ apiBase: '/' }), '/');
   assert.ok(!root.includes('/'), 'a root base must not pass every path: the app has absolute URLs of its own');
-  assert.deepEqual(root, ['/targets', '/target/', '/git', '/browser-runtime/', '/inspector/', '/code-explorer/', '/preview-ui/']);
+  assert.deepEqual(root, [
+    '/targets',
+    '/target/',
+    '/git',
+    '/index.html',
+    '/app.mjs',
+    '/styles.css',
+    '/code-explorer.css',
+    '/standalone.html',
+    '/standalone.js',
+  ]);
 });
 
 test('normalizeInspectorFindings keeps valid records, counts the others, and bounds their text', () => {
@@ -232,12 +268,46 @@ test('the inspector keeps only valid backend records, so a null one does not bre
   assert.equal(controller.getState().warningCount, 1);
 });
 
-test('scripts/preview-ui.ts copies the static assets when run as a script', () => {
-  const out = tempDir('sandburg-preview-ui-');
-  execFileSync(process.execPath, [join(ROOT, 'scripts/preview-ui.ts'), '--out', out], { encoding: 'utf8' });
-  for (const file of ['code-explorer/styles.css', 'preview-ui/index.html', 'preview-ui/app.mjs', 'preview-ui/standalone.js']) {
-    assert.ok(existsSync(join(out, file)), file);
+const EXPECTED_DIST: Record<string, string[]> = {
+  'sandburg-inspector': ['index.d.ts', 'index.js'],
+  'sandburg-code-explorer': ['index.d.ts', 'index.js', 'styles.css'],
+  'sandburg-preview-ui': [
+    'app.mjs',
+    'code-explorer.css',
+    'index.d.ts',
+    'index.html',
+    'index.js',
+    'standalone.html',
+    'standalone.js',
+    'styles.css',
+  ],
+};
+
+test('scripts/ui-packages.ts builds each UI package when run as a script, the shell bundled with no bare imports', () => {
+  assert.deepEqual([...UI_PACKAGES].sort(), Object.keys(EXPECTED_DIST).sort());
+  for (const name of UI_PACKAGES) {
+    const out = tempDir(`${name}-`);
+    execFileSync(process.execPath, [join(ROOT, 'scripts/ui-packages.ts'), name, '--out', out], { encoding: 'utf8' });
+    assert.deepEqual(readdirSync(out).sort(), EXPECTED_DIST[name], name);
+    if (name === 'sandburg-preview-ui') {
+      const app = readFileSync(join(out, 'app.mjs'), 'utf8');
+      assert.doesNotMatch(app, /^\s*import\b/m, 'the shell bundle must not import anything the host would have to serve');
+      assert.match(app, /createVisualInspectorController/);
+      assert.match(app, /createCodeExplorer/);
+      assert.equal(
+        readFileSync(join(out, 'code-explorer.css'), 'utf8'),
+        readFileSync(join(ROOT, 'packages/sandburg-code-explorer/src/styles.css'), 'utf8'),
+      );
+      // The types a host needs import nothing from the other packages.
+      assert.doesNotMatch(readFileSync(join(out, 'index.d.ts'), 'utf8'), /from '/);
+    }
   }
-  assert.equal(typeof buildPreviewUi, 'function');
 });
 
+test('scripts/ui-packages.ts refuses an unknown package', () => {
+  assert.throws(
+    () => execFileSync(process.execPath, [join(ROOT, 'scripts/ui-packages.ts'), 'sandburg'], { encoding: 'utf8', stdio: 'pipe' }),
+    /sandburg-inspector/,
+  );
+  assert.ok(existsSync(join(ROOT, 'packages/sandburg-preview-ui/package.json')));
+});

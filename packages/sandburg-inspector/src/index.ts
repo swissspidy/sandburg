@@ -1,5 +1,5 @@
 /**
- * Self-contained Shadow-DOM visual inspector overlay (`sandburg/inspector`) mounted
+ * Self-contained Shadow-DOM visual inspector overlay (`@swissspidy/sandburg-inspector`) mounted
  * inside a same-origin Sandburg preview iframe.
  */
 

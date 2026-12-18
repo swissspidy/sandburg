@@ -1,14 +1,15 @@
 /**
- * The package's public API, one file per entry point in package.json's exports (`sandburg`, and
- * `sandburg/browser-runtime`): every declaration a consumer's TypeScript can reach from the entry's
- * declarations, and the declarations those name, without comments. The reports are checked in
- * (api/sandburg.api.md, api/sandburg-browser-runtime.api.md) and compared by
+ * The packages' public API, one file per entry point in each package.json's exports (`sandburg` and
+ * `sandburg/browser-runtime`, and the workspace packages under packages/): every declaration a
+ * consumer's TypeScript can reach from the entry's declarations, and the declarations those name,
+ * without comments. The reports are checked in (api/sandburg.api.md,
+ * api/sandburg-browser-runtime.api.md, api/sandburg-inspector.api.md, …) and compared by
  * test/unit/api-report.test.ts, so an API change is a reviewed change to those files, not an accident.
  *
  *   node scripts/api-report.ts            # print the reports
  *   node scripts/api-report.ts --update   # write them
  *
- * It emits the declarations (tsc -p tsconfig.build.json --emitDeclarationOnly) into a temporary
+ * It emits each package's declarations (tsc -p <package>/tsconfig.build.json --emitDeclarationOnly) into a temporary
  * directory (with the hand-written declarations of src/, which tsc does not copy) and walks them with
  * oxc-parser from each entry's exports: a re-export to the module that
  * declares it, a declaration to the names its types refer to (in its module, or imported). A type
@@ -23,28 +24,37 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSync } from 'oxc-parser';
+import { workspaceDirs } from './release-plan.ts';
 
 type Node = { type: string; start: number; end: number; [k: string]: unknown };
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** An entry point of the package (package.json exports) and its report. */
+/** An entry point of a package (its package.json exports) and its report. */
 export interface Entry {
-  /** What a consumer imports: `sandburg`, `sandburg/browser-runtime`. */
+  /** What a consumer imports: `sandburg`, `sandburg/browser-runtime`, `@swissspidy/sandburg-inspector`. */
   name: string;
-  /** Its declarations, relative to dist/. */
+  /** The package's directory, relative to the repository: `''` for sandburg, `packages/<name>`. */
+  dir: string;
+  /** Its declarations, relative to the package's dist/. */
   dts: string;
   /** The checked-in report. */
   report: string;
 }
 
-/** The entry points with declarations, from package.json's exports. */
-export const ENTRIES: Entry[] = Object.entries(
-  (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { exports: Record<string, string | { types?: string }> }).exports,
-).flatMap(([subpath, target]) => {
-  if (typeof target !== 'object' || !target.types) return [];
-  const sub = subpath.replace(/^\.\/?/, '');
-  return [{ name: sub ? `sandburg/${sub}` : 'sandburg', dts: target.types.replace(/^\.\/dist\//, ''), report: join(ROOT, `api/sandburg${sub ? `-${sub.replaceAll('/', '-')}` : ''}.api.md`) }];
+/** The packages: sandburg at the root, then the workspace packages. */
+const PACKAGE_DIRS = ['', ...workspaceDirs(ROOT)];
+
+/** The entry points with declarations, from each package.json's exports. */
+export const ENTRIES: Entry[] = PACKAGE_DIRS.flatMap((dir) => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, dir, 'package.json'), 'utf8')) as { name: string; exports: Record<string, string | { types?: string }> };
+  // The report's name: the package's without its scope (@swissspidy/sandburg-inspector → sandburg-inspector).
+  const base = pkg.name.replace(/^@[^/]+\//, '');
+  return Object.entries(pkg.exports).flatMap(([subpath, target]) => {
+    if (typeof target !== 'object' || !target.types) return [];
+    const sub = subpath.replace(/^\.\/?/, '');
+    return [{ name: sub ? `${pkg.name}/${sub}` : pkg.name, dir, dts: target.types.replace(/^\.\/dist\//, ''), report: join(ROOT, `api/${base}${sub ? `-${sub.replaceAll('/', '-')}` : ''}.api.md`) }];
+  });
 });
 
 export const REPORT = ENTRIES.find((e) => e.name === 'sandburg')!.report;
@@ -242,14 +252,17 @@ export function apiReport(dtsRoot: string, entryDts = 'index.d.ts', name = 'sand
   return lines.join('\n');
 }
 
-/** Emits the declarations into a temporary directory and reports on each entry point: report path → report. */
+/** Emits each package's declarations into a temporary directory and reports on each entry point: report path → report. */
 export function currentApiReports(): Map<string, string> {
   const out = mkdtempSync(join(tmpdir(), 'sandburg-api-'));
   try {
-    execFileSync(process.execPath, [join(ROOT, 'node_modules/typescript/bin/tsc'), '-p', join(ROOT, 'tsconfig.build.json'), '--emitDeclarationOnly', '--outDir', out], { cwd: ROOT, stdio: 'pipe' });
-    // The declarations of src/'s JavaScript modules (browser-runtime/frame-guard.js): tsc does not copy them.
-    for (const file of globSync('**/*.d.ts', { cwd: join(ROOT, 'src') })) cpSync(join(ROOT, 'src', file), join(out, file));
-    return new Map(ENTRIES.map((e) => [e.report, apiReport(out, e.dts, e.name)]));
+    for (const dir of PACKAGE_DIRS) {
+      const pkgOut = join(out, dir || 'sandburg');
+      execFileSync(process.execPath, [join(ROOT, 'node_modules/typescript/bin/tsc'), '-p', join(ROOT, dir, 'tsconfig.build.json'), '--emitDeclarationOnly', '--outDir', pkgOut], { cwd: ROOT, stdio: 'pipe' });
+      // The declarations of src/'s JavaScript modules (browser-runtime/frame-guard.js): tsc does not copy them.
+      for (const file of globSync('**/*.d.ts', { cwd: join(ROOT, dir, 'src') })) cpSync(join(ROOT, dir, 'src', file), join(pkgOut, file));
+    }
+    return new Map(ENTRIES.map((e) => [e.report, apiReport(join(out, e.dir || 'sandburg'), e.dts, e.name)]));
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

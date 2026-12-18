@@ -1,19 +1,25 @@
 /**
- * sandburg/inspector, sandburg/code-explorer and the sandburg/preview-ui shell, in Chromium: the
- * inspector mounted in a same-origin frame and the explorer beside it, then the shell (app.mjs) with
- * a stub runtime and a stub preview backend, served from a vendor directory as a host serves it.
+ * @swissspidy/sandburg-inspector, @swissspidy/sandburg-code-explorer and the
+ * @swissspidy/sandburg-preview-ui shell, in Chromium: the inspector mounted in a same-origin frame
+ * and the explorer beside it, then the shell as its package builds it (dist/), with a stub runtime
+ * and a stub preview backend, served as a host serves them.
  */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { buildUiPackage } from '../../scripts/ui-packages.ts';
+import { tempDir } from '../unit/temp-dir.ts';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+/** Where the tests serve the shell's dist/, and where its default config looks for the runtime. */
+const SHELL = '/preview';
+const DEFAULT_RUNTIME = '/_sandburg_preview/browser-runtime';
 const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const img = (attrs = '') => `<img src="${GIF}" width="40" height="40" ${attrs}>`;
 
@@ -68,6 +74,8 @@ let server: Server;
 let browser: Browser;
 let origin: string;
 const files = new Map<string, { type: string; body: string }>();
+/** Requests served, by path. */
+const hits = new Map<string, number>();
 /** Frame documents for the component tests, by name. */
 const frames = new Map<string, string>();
 /** While set, /api/target/files waits until the test calls releaseFiles(). */
@@ -78,27 +86,16 @@ function releaseFiles(): void {
   for (const release of heldFiles.splice(0)) release();
 }
 
-async function bundle(entry: string, format: 'esm' | 'iife'): Promise<string> {
-  const result = await esbuild.build({
-    entryPoints: [join(ROOT, entry)],
-    bundle: true,
-    format,
-    globalName: format === 'iife' ? 'ui' : undefined,
-    write: false,
-    target: 'es2022',
-  });
-  return result.outputFiles[0].text;
-}
+const TYPES: Record<string, string> = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.html': 'text/html' };
 
 before(async () => {
   const js = 'text/javascript';
-  const css = 'text/css';
-  const html = 'text/html';
-  const src = (path: string) => readFile(join(ROOT, path), 'utf8');
   // The components, for the component page.
   const components = await esbuild.build({
     stdin: {
-      contents: "export { createVisualInspectorController } from './src/inspector/index.ts';\nexport { createCodeExplorer } from './src/code-explorer/index.ts';",
+      contents:
+        "export { createVisualInspectorController } from './packages/sandburg-inspector/src/index.ts';\n" +
+        "export { createCodeExplorer } from './packages/sandburg-code-explorer/src/index.ts';",
       resolveDir: ROOT,
       loader: 'ts',
     },
@@ -109,16 +106,23 @@ before(async () => {
     target: 'es2022',
   });
   files.set('/components.js', { type: js, body: components.outputFiles[0].text });
-  // The package's dist/ layout, under a vendor directory.
-  const vendor = '/vendor/sandburg';
-  files.set(`${vendor}/inspector/index.js`, { type: js, body: await bundle('src/inspector/index.ts', 'esm') });
-  files.set(`${vendor}/code-explorer/index.js`, { type: js, body: await bundle('src/code-explorer/index.ts', 'esm') });
-  files.set(`${vendor}/code-explorer/styles.css`, { type: css, body: await src('src/code-explorer/styles.css') });
-  files.set(`${vendor}/preview-ui/index.js`, { type: js, body: await bundle('src/preview-ui/index.ts', 'esm') });
-  for (const [name, type] of [['index.html', html], ['app.mjs', js], ['styles.css', css], ['standalone.html', html], ['standalone.js', js]]) {
-    files.set(`${vendor}/preview-ui/${name}`, { type, body: await src(`src/preview-ui/${name}`) });
+  files.set('/code-explorer/styles.css', {
+    type: 'text/css',
+    body: await readFile(join(ROOT, 'packages/sandburg-code-explorer/src/styles.css'), 'utf8'),
+  });
+  // The shell's package as it is built and published, at /preview/ and, to test the refusal, under /app.
+  const dist = tempDir('sandburg-preview-ui-dist-');
+  await buildUiPackage('sandburg-preview-ui', dist);
+  for (const name of await readdir(dist)) {
+    const type = TYPES[name.slice(name.lastIndexOf('.'))];
+    if (!type) continue;
+    const body = await readFile(join(dist, name), 'utf8');
+    files.set(`${SHELL}/${name}`, { type, body });
+    files.set(`/app/preview/${name}`, { type, body });
   }
-  files.set(`${vendor}/browser-runtime/index.js`, { type: js, body: STUB_RUNTIME });
+  // The runtime at the default runtimeBase and at a custom one.
+  files.set(`${DEFAULT_RUNTIME}/index.js`, { type: js, body: STUB_RUNTIME });
+  files.set('/rt/index.js', { type: js, body: STUB_RUNTIME });
   files.set('/sw.js', { type: js, body: "self.addEventListener('fetch', () => {});" });
   files.set('/api/targets', {
     type: 'application/json',
@@ -132,12 +136,13 @@ before(async () => {
     const path = new URL(req.url ?? '/', 'http://x').pathname;
     // The files can come after the findings, as a slow backend sends them.
     if (path === '/api/target/files' && holdFiles) await new Promise<void>((resolve) => heldFiles.push(resolve));
+    hits.set(path, (hits.get(path) ?? 0) + 1);
     const file = files.get(path);
     if (file) return void res.writeHead(200, { 'content-type': file.type }).end(file.body);
     if (path === '/component.html') {
       const name = new URL(req.url ?? '/', 'http://x').searchParams.get('frame') ?? '';
       return void res.writeHead(200, { 'content-type': 'text/html' }).end(
-        `<!doctype html><link rel="stylesheet" href="${vendor}/code-explorer/styles.css"><body style="margin:0">` +
+        `<!doctype html><link rel="stylesheet" href="/code-explorer/styles.css"><body style="margin:0">` +
           `<div id="explorer" style="display:flex;width:900px;height:400px"></div>` +
           `<iframe id="frame" style="width:800px;height:600px;border:0" src="/frame/${encodeURIComponent(name)}"></iframe>` +
           `<script src="/components.js"></script></body>`,
@@ -165,13 +170,13 @@ after(async () => {
 
 interface TestWindow {
   ui: {
-    createVisualInspectorController: typeof import('../../src/inspector/index.ts').createVisualInspectorController;
-    createCodeExplorer: typeof import('../../src/code-explorer/index.ts').createCodeExplorer;
+    createVisualInspectorController: typeof import('../../packages/sandburg-inspector/src/index.ts').createVisualInspectorController;
+    createCodeExplorer: typeof import('../../packages/sandburg-code-explorer/src/index.ts').createCodeExplorer;
   };
-  inspector: import('../../src/inspector/index.ts').VisualInspectorController;
-  explorer: import('../../src/code-explorer/index.ts').CodeExplorerController;
-  state: import('../../src/inspector/index.ts').VisualInspectorState | null;
-  counts: import('../../src/code-explorer/index.ts').CodeExplorerCounts | null;
+  inspector: import('../../packages/sandburg-inspector/src/index.ts').VisualInspectorController;
+  explorer: import('../../packages/sandburg-code-explorer/src/index.ts').CodeExplorerController;
+  state: import('../../packages/sandburg-inspector/src/index.ts').VisualInspectorState | null;
+  counts: import('../../packages/sandburg-code-explorer/src/index.ts').CodeExplorerCounts | null;
   opened: [string, number, boolean] | null;
 }
 
@@ -397,26 +402,29 @@ test('a live rule stops after 12 findings, not after 12 elements checked', async
   }
 });
 
-/** The shell, served from /vendor/sandburg/preview-ui/ with `config`, once its target runs. */
-async function shell(config: Record<string, unknown>, viewport = { width: 1280, height: 800 }) {
+/** The shell, served from `dir` with `config`. */
+async function shell(config: Record<string, unknown>, viewport = { width: 1280, height: 800 }, dir = SHELL) {
   const context = await browser.newContext({ viewport, permissions: ['clipboard-read', 'clipboard-write'] });
   await context.addInitScript((c) => {
     (window as unknown as { __SANDBURG_PREVIEW_CONFIG__: unknown }).__SANDBURG_PREVIEW_CONFIG__ = c;
   }, config);
   const page = await context.newPage();
-  await page.goto(`${origin}/vendor/sandburg/preview-ui/index.html`);
+  await page.goto(`${origin}${dir}/index.html`);
   return { context, page };
 }
 
-test('the shell: a blank vendorBase loads its siblings, malformed findings are dropped for both views, and a finding opens its source only when the explorer has it', async () => {
-  // vendorBase ' ' is no override: the runtime comes from beside the shell (the stub), not from the default path.
+test('the shell: a blank runtimeBase loads the runtime from the default path, malformed findings are dropped for both views, and a finding opens its source only when the explorer has it', async () => {
+  // runtimeBase ' ' is no override: the runtime comes from the default path (/rt has the same stub).
   holdFiles = true;
-  const { context, page } = await shell({ apiBase: '/api', vendorBase: ' ' });
+  const before = { custom: hits.get('/rt/index.js') ?? 0, fallback: hits.get(`${DEFAULT_RUNTIME}/index.js`) ?? 0 };
+  const { context, page } = await shell({ apiBase: '/api', runtimeBase: ' ' });
   try {
     // The findings first (the inspector counts the two valid ones), then the files.
     await page.locator('#inspector-badge:not([hidden])', { hasText: /^2$/ }).waitFor();
     releaseFiles();
     await page.locator('#status-pill[data-state="running"]').waitFor({ timeout: 30_000 });
+    assert.ok((hits.get(`${DEFAULT_RUNTIME}/index.js`) ?? 0) > before.fallback);
+    assert.equal(hits.get('/rt/index.js') ?? 0, before.custom);
     // The console drawer is closed: its text is there, not visible.
     await page.waitForFunction(() => document.getElementById('console-log')?.textContent?.includes('skipped 1 malformed finding record(s)'));
     // Only the finding for a loaded file counts for the Code badge.
@@ -452,9 +460,13 @@ test('the shell: a blank vendorBase loads its siblings, malformed findings are d
 });
 
 test("the shell keeps an app route under /app as the app's, and so does the stand-alone tab", async () => {
-  const { context, page } = await shell({ apiBase: '/api' });
+  const before = { custom: hits.get('/rt/index.js') ?? 0, fallback: hits.get(`${DEFAULT_RUNTIME}/index.js`) ?? 0 };
+  const { context, page } = await shell({ apiBase: '/api', runtimeBase: '/rt/' });
   try {
     await page.locator('#status-pill[data-state="running"]').waitFor({ timeout: 30_000 });
+    // The runtime came from runtimeBase, not from the default path.
+    assert.ok((hits.get('/rt/index.js') ?? 0) > before.custom);
+    assert.equal(hits.get(`${DEFAULT_RUNTIME}/index.js`) ?? 0, before.fallback);
     await page.locator('#route-input').fill('/app/settings');
     await page.locator('#route-input').press('Enter');
     assert.equal(await page.locator('#route-input').inputValue(), '/app/settings');
@@ -464,7 +476,7 @@ test("the shell keeps an app route under /app as the app's, and so does the stan
     await tab.waitForLoadState();
     assert.equal(await tab.locator('#app').getAttribute('src'), '/app/app/settings');
     for (const [route, src] of [['/settings', '/app/settings'], ['/', '/app/'], ['/app/settings?x=1#h', '/app/app/settings?x=1#h']]) {
-      await tab.goto(`${origin}/vendor/sandburg/preview-ui/standalone.html?route=${encodeURIComponent(route)}`);
+      await tab.goto(`${origin}${SHELL}/standalone.html?route=${encodeURIComponent(route)}`);
       assert.equal(await tab.locator('#app').getAttribute('src'), src, route);
     }
   } finally {
@@ -478,6 +490,17 @@ test('the shell refuses an API base under /app, whose requests the service worke
     await page.locator('#status-pill[data-state="error"]').waitFor();
     assert.equal(await page.locator('#boot-title').textContent(), 'Invalid preview configuration');
     assert.match((await page.locator('#boot-detail').textContent()) ?? '', /apiBase "\/app\/api" is under \/app/);
+  } finally {
+    await context.close();
+  }
+});
+
+test('the shell refuses to run when it is itself served under /app, where the service worker would give its files to the app', async () => {
+  const { context, page } = await shell({ apiBase: '/api' }, undefined, '/app/preview');
+  try {
+    await page.locator('#status-pill[data-state="error"]').waitFor();
+    assert.equal(await page.locator('#boot-title').textContent(), 'Invalid preview configuration');
+    assert.match((await page.locator('#boot-detail').textContent()) ?? '', /served from \/app\/preview\/, under \/app/);
   } finally {
     await context.close();
   }

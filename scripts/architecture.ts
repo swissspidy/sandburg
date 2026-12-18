@@ -104,7 +104,7 @@ export function importGraph(dir = join(ROOT, 'src')): Graph {
   return { modules: files.map(repoPath), imports };
 }
 
-export type Environment = 'host' | 'page' | 'runtime' | 'compile-worker' | 'install-worker' | 'service-worker' | 'app-frame' | 'embedder' | 'embedded-service-worker' | 'preview-ui';
+export type Environment = 'host' | 'page' | 'runtime' | 'compile-worker' | 'install-worker' | 'service-worker' | 'app-frame' | 'embedder' | 'embedded-service-worker';
 
 /**
  * Where code runs, and the entry points of what runs there. The browser bundles are built by
@@ -130,10 +130,6 @@ export const ENVIRONMENTS: Record<Environment, { what: string; entries: string[]
     stubs: ['node:crypto', 'esbuild'],
   },
   'app-frame': { what: "the app's frame: the page checks' runtime and the WebSocket shim", entries: ['src/page-checks/runtime.ts', 'src/page-checks/dom-shim.ts', 'src/adapters/node/ws-shim.js'] },
-  'preview-ui': {
-    what: 'the embeddable preview shell, visual inspector overlay, and code explorer (sandburg/inspector, sandburg/code-explorer, sandburg/preview-ui)',
-    entries: ['src/inspector/index.ts', 'src/code-explorer/index.ts', 'src/preview-ui/index.ts', 'src/preview-ui/app.mjs', 'src/preview-ui/standalone.js'],
-  },
 };
 
 /** Packages that only run on the host (Node's APIs, npm's internals): a browser bundle that imports one fails to build or to run. */
@@ -153,9 +149,6 @@ export const LAYERS: { name: string; paths: string[]; what: string; imports: str
   { name: 'page-checks', paths: ['src/page-checks/'], what: 'the checks API, its compiler and its in-frame runtime', imports: ['core'] },
   { name: 'host', paths: ['src/host/'], what: 'the host page (RPC from the orchestrator, the adapter\'s browser half)', imports: ['core'] },
   { name: 'browser-runtime', paths: ['src/browser-runtime/'], what: 'the browser runtime for embedders: its API, service worker and compiler', imports: ['adapters', 'host', 'core'] },
-  { name: 'inspector', paths: ['src/inspector/'], what: 'the Shadow-DOM visual inspector overlay for preview iframes (sandburg/inspector)', imports: [] },
-  { name: 'code-explorer', paths: ['src/code-explorer/'], what: 'the file tree and inline diagnostic code viewer (sandburg/code-explorer)', imports: [] },
-  { name: 'preview-ui', paths: ['src/preview-ui/'], what: 'the configurable browser preview shell (sandburg/preview-ui)', imports: ['inspector', 'code-explorer', 'browser-runtime'] },
   { name: 'node-runtime', paths: ['src/node-runtime/'], what: 'the runtime, and the host-side code that bundles it', imports: ['core'] },
   { name: 'core', paths: ['src/'], what: 'types and helpers every layer shares', imports: [] },
 ];

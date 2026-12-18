@@ -60,19 +60,6 @@ test('the package holds the CLI, its build and the sources the page is bundled f
     'dist/browser-runtime/host.js',
     'dist/browser-runtime/runtime/node-worker.js',
     'dist/browser-runtime/runtime/esbuild.wasm',
-    // Embeddable inspector, code explorer, and preview UI subpaths.
-    'dist/inspector/index.js',
-    'dist/inspector/index.d.ts',
-    'dist/code-explorer/index.js',
-    'dist/code-explorer/index.d.ts',
-    'dist/code-explorer/styles.css',
-    'dist/preview-ui/index.js',
-    'dist/preview-ui/index.d.ts',
-    'dist/preview-ui/index.html',
-    'dist/preview-ui/styles.css',
-    'dist/preview-ui/app.mjs',
-    'dist/preview-ui/standalone.html',
-    'dist/preview-ui/standalone.js',
   ]) {
     assert.ok(files.includes(f), f);
   }
@@ -167,18 +154,9 @@ test('installed without Playwright, the browser runtime is there for an embedder
   assert.ok(!existsSync(join(bare, 'node_modules/playwright-core')), 'Playwright is not installed with the package');
   assert.ok(!existsSync(join(bare, 'node_modules/@playwright/test')));
   // An embedder finds the runtime's files through the package's exports, to serve them.
-  const { stdout } = await run(
-    process.execPath,
-    [
-      '--input-type=module',
-      '-e',
-      "console.log([import.meta.resolve('sandburg/browser-runtime'), import.meta.resolve('sandburg/browser-runtime/sw.js'), import.meta.resolve('sandburg/inspector'), import.meta.resolve('sandburg/code-explorer'), import.meta.resolve('sandburg/code-explorer/styles.css'), import.meta.resolve('sandburg/preview-ui'), import.meta.resolve('sandburg/preview-ui/index.html')].join(' '))",
-    ],
-    { cwd: bare },
-  );
-  const resolved = stdout.trim().split(' ').map((u) => new URL(u));
-  for (const url of resolved) assert.ok(existsSync(url), `${url}`);
-  const [, sw] = resolved;
+  const { stdout } = await run(process.execPath, ['--input-type=module', '-e', "console.log(import.meta.resolve('sandburg/browser-runtime'), import.meta.resolve('sandburg/browser-runtime/sw.js'))"], { cwd: bare });
+  const [api, sw] = stdout.trim().split(' ').map((u) => new URL(u));
+  assert.ok(existsSync(api) && existsSync(sw), stdout);
   assert.ok(existsSync(new URL('runtime/node-worker.js', sw)), 'runtime/ is beside sw.js');
   const failed = await run(join(bare, 'node_modules/.bin/sandburg'), ['run', fixtureDir], { cwd: bare }).then(
     () => assert.fail('the CLI should fail'),

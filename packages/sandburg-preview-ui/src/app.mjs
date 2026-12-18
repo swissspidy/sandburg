@@ -1,15 +1,18 @@
-// Configurable client controller for the Sandburg browser preview shell (`sandburg/preview-ui`).
+// Configurable client controller for the Sandburg browser preview shell (`@swissspidy/sandburg-preview-ui`).
+// The build bundles it with the inspector and the code explorer, so the shell needs no import map.
 
-import { createVisualInspectorController, normalizeInspectorFindings } from '../inspector/index.js';
-import { createCodeExplorer } from '../code-explorer/index.js';
+import { createVisualInspectorController, normalizeInspectorFindings } from '@swissspidy/sandburg-inspector';
+import { createCodeExplorer } from '@swissspidy/sandburg-code-explorer';
 import {
-  normalizeBasePath,
+  isUnderAppPath,
   PREVIEW_APP_PATH,
   previewPassPrefixes,
   resolvePreviewConfig,
-} from './index.js';
+} from './index.ts';
 
 const rawConfig = globalThis.__SANDBURG_PREVIEW_CONFIG__ ?? null;
+// The directory the shell itself is served from (where app.mjs, index.html and standalone.html live).
+const SHELL_DIR = new URL('./', import.meta.url).pathname;
 // An invalid config (a base under /app) is reported by init(); the defaults keep the page working.
 let configError = null;
 let config;
@@ -19,24 +22,16 @@ try {
   configError = err instanceof Error ? err.message : String(err);
   config = resolvePreviewConfig(null);
 }
+if (!configError && isUnderAppPath(SHELL_DIR)) {
+  configError = `The preview shell is served from ${SHELL_DIR}, under ${PREVIEW_APP_PATH}, which the service worker gives to the app.`;
+}
 
 const APP_PREFIX = PREVIEW_APP_PATH;
-// The same test as the resolver's: a blank vendorBase is no override.
-const hasVendorOverride = !configError && normalizeBasePath(rawConfig?.vendorBase) !== null;
-const SANDBURG_BASE = hasVendorOverride
-  ? `${config.vendorBase}/browser-runtime/`
-  : new URL('../browser-runtime/', import.meta.url).pathname;
-const STANDALONE_PATH = hasVendorOverride
-  ? `${config.vendorBase}/preview-ui/standalone.html`
-  : new URL('./standalone.html', import.meta.url).pathname;
+const SANDBURG_BASE = `${config.runtimeBase}/`;
+const STANDALONE_PATH = `${SHELL_DIR}standalone.html`;
 
 function buildPassPrefixes() {
-  const prefixes = new Set(previewPassPrefixes(config));
-  const runtimeParent = new URL('../', import.meta.url).pathname;
-  if (runtimeParent && runtimeParent !== '/') {
-    prefixes.add(runtimeParent.endsWith('/') ? runtimeParent : `${runtimeParent}/`);
-  }
-  return Array.from(prefixes);
+  return Array.from(new Set(previewPassPrefixes(config, SHELL_DIR)));
 }
 
 const SANDBURG_OPTIONS = {

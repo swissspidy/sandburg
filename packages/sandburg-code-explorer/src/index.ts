@@ -1,5 +1,5 @@
 /**
- * Lightweight Code/File Explorer (`sandburg/code-explorer`) with inline lint, accessibility,
+ * Lightweight Code/File Explorer (`@swissspidy/sandburg-code-explorer`) with inline lint, accessibility,
  * performance, and custom diagnostic annotations.
  */
 
