@@ -25,12 +25,17 @@
     "src/browser-runtime/index.ts",
     "src/browser-runtime/sw.js",
     "src/browser-runtime/compile.ts",
+    "src/inspector/index.ts",
+    "src/code-explorer/index.ts",
+    "src/preview-ui/index.ts",
+    "src/preview-ui/app.mjs",
+    "src/preview-ui/standalone.js",
     "src/page-checks/runtime.ts",
     "src/page-checks/dom-shim.ts",
     "lint/*.ts"
   ],
   "project": [
-    "src/**/*.{ts,js,cjs}",
+    "src/**/*.{ts,js,cjs,mjs}",
     "scripts/**/*.ts",
     "pages/**/*.{ts,js}",
     "test/**/*.ts",

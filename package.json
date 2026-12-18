@@ -16,7 +16,22 @@
       "types": "./dist/browser-runtime/index.d.ts",
       "default": "./dist/browser-runtime/index.js"
     },
-    "./browser-runtime/*": "./dist/browser-runtime/*"
+    "./browser-runtime/*": "./dist/browser-runtime/*",
+    "./inspector": {
+      "types": "./dist/inspector/index.d.ts",
+      "default": "./dist/inspector/index.js"
+    },
+    "./inspector/*": "./dist/inspector/*",
+    "./code-explorer": {
+      "types": "./dist/code-explorer/index.d.ts",
+      "default": "./dist/code-explorer/index.js"
+    },
+    "./code-explorer/*": "./dist/code-explorer/*",
+    "./preview-ui": {
+      "types": "./dist/preview-ui/index.d.ts",
+      "default": "./dist/preview-ui/index.js"
+    },
+    "./preview-ui/*": "./dist/preview-ui/*"
   },
   "files": [
     "bin",
@@ -27,7 +42,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node scripts/browser-runtime.ts",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node scripts/browser-runtime.ts && node scripts/preview-ui.ts",
     "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "oxlint --type-aware && knip --no-progress",

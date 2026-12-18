@@ -10,7 +10,13 @@ import { currentApiReports, ENTRIES } from '../../scripts/api-report.ts';
 const reports = currentApiReports();
 
 test('every entry point with declarations in package.json has a report', () => {
-  assert.deepEqual(ENTRIES.map((e) => e.name), ['sandburg', 'sandburg/browser-runtime']);
+  assert.deepEqual(ENTRIES.map((e) => e.name), [
+    'sandburg',
+    'sandburg/browser-runtime',
+    'sandburg/inspector',
+    'sandburg/code-explorer',
+    'sandburg/preview-ui',
+  ]);
 });
 
 for (const entry of ENTRIES) {
