@@ -1,0 +1,159 @@
+# Keeps @swissspidy/next-turbopack-wasi (packages/next-turbopack-wasi) and the Next.js fixtures on
+# Next.js's newest release. Each step opens a pull request for a maintainer to review:
+#
+# 1. port: a release of next published 7 days ago or more (Dependabot's cooldown) and newer than the
+#    newest one with a patch here. packages/next-turbopack-wasi/port.sh applies the newest patch to it.
+#    When it applies, a pull request adds patches/v<version>.patch and .commit and names the release in
+#    the package's README. Its merge stages the release's first build on npm (next-turbopack-wasi.yml),
+#    which a maintainer approves. When it does not apply, an issue lists what to port by hand.
+# 2. fixtures: once a build for a newer release than the fixtures' is public (approved), a pull request
+#    moves fixtures/next-* to that release. Dependabot leaves their next alone (dependabot.yml).
+#
+# A pull request opened or pushed with the workflow's GITHUB_TOKEN starts no workflow, so each job
+# starts what tests its branch with workflow_dispatch, as release.yml does for "Version packages": the
+# package's build and smoke test (next-turbopack-wasi.yml) and ci.yml. Their checks show in the pull
+# request but do not satisfy required status checks: close and reopen the pull request to run its
+# pull_request workflows (the demos' build among them) under a maintainer's name.
+#
+# A branch that exists stops a step for that release, so a closed pull request is not opened again;
+# a newer release is. Started by hand (workflow_dispatch), it runs the same checks.
+name: Next.js Turbopack WASI update
+
+on:
+  schedule:
+    - cron: '23 5 * * 2' # Tuesdays, 05:23 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: next-turbopack-wasi-update
+  cancel-in-progress: false
+
+jobs:
+  port:
+    name: Port the patch to Next.js's newest release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the branch
+      pull-requests: write # open its pull request
+      issues: write # report a patch that does not apply
+      actions: write # start the build and CI on the branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # No install: the script needs Node.js and npm alone, and nothing else runs next to the token.
+      - name: Pick the release
+        id: pick
+        run: echo "version=$(node scripts/next-turbopack-wasi-update.ts port)" >> "$GITHUB_OUTPUT"
+      - name: Port the patch, then open a pull request (or an issue)
+        if: steps.pick.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pick.outputs.version }}
+        run: |
+          # The script prints x.y.z releases only; checked again before it names a branch.
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release: $VERSION"; exit 1; }
+          branch="next-turbopack-wasi/v$VERSION"
+          if gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --silent 2>/dev/null; then
+            echo "$branch exists: its pull request is open, or was closed. Nothing to do."; exit 0
+          fi
+          status=0
+          packages/next-turbopack-wasi/port.sh "$VERSION" > "$RUNNER_TEMP/port.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/port.log"
+          if [ "$status" = 1 ]; then
+            title="Port the Turbopack WASI patch to Next.js $VERSION"
+            if [ "$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search "\"$title\" in:title" --json title --jq "map(select(.title == \"$title\")) | length")" != 0 ]; then
+              echo "An issue for $VERSION exists."; exit 0
+            fi
+            {
+              echo "The newest patch in \`packages/next-turbopack-wasi/patches\` does not apply to Next.js $VERSION. Port it by hand: \`packages/next-turbopack-wasi/port.sh $VERSION\` writes nothing until it applies, so fix the patch against a checkout of v$VERSION, then save it as \`patches/v$VERSION.patch\` and the tag's commit as \`patches/v$VERSION.commit\` (see the package's README, How it is built)."
+              echo
+              echo '~~~~'
+              head -c 50000 "$RUNNER_TEMP/port.log"
+              echo '~~~~'
+              echo
+              echo "Opened by the [Next.js Turbopack WASI update workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            } > "$RUNNER_TEMP/issue.md"
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/issue.md"
+            exit 0
+          fi
+          [ "$status" = 0 ] || exit "$status"
+          node scripts/next-turbopack-wasi-update.ts readme "$VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch --create "$branch"
+          git add packages/next-turbopack-wasi
+          git commit --quiet --message "next-turbopack-wasi: build for Next.js $VERSION" \
+            --message "patches/v$VERSION.patch is the newest patch, ported by port.sh to the release's tree."
+          git push --quiet "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/$branch"
+          {
+            echo "Ports \`@swissspidy/next-turbopack-wasi\`'s patch to Next.js $VERSION: \`packages/next-turbopack-wasi/port.sh\` applied the newest one to the release unchanged. The package README's examples name the release."
+            echo
+            echo "- The package's build and smoke test, and CI, run on this branch from workflow_dispatch: see their checks. Close and reopen this pull request to run its pull_request checks too."
+            echo "- Merging it stages \`$VERSION-sandburg.1\` on npm (Next.js Turbopack WASI workflow). Approve it under Staged Packages on npmjs.com: this workflow then opens a pull request that moves the Next.js fixtures to $VERSION."
+            echo "- Read the release's changes to Turbopack and SWC before merging: a patch that applies can still need changes."
+            echo
+            echo "Opened by the [Next.js Turbopack WASI update workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+          } > "$RUNNER_TEMP/pr.md"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+            --title "next-turbopack-wasi: build for Next.js $VERSION" --body-file "$RUNNER_TEMP/pr.md"
+          gh workflow run next-turbopack-wasi.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f next="$VERSION"
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+
+  fixtures:
+    name: Move the Next.js fixtures to the newest build's release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the branch
+      pull-requests: write # open its pull request
+      actions: write # start CI on the branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Pick the release
+        id: pick
+        run: echo "version=$(node scripts/next-turbopack-wasi-update.ts fixtures)" >> "$GITHUB_OUTPUT"
+      - name: Move the fixtures, then open a pull request
+        if: steps.pick.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pick.outputs.version }}
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release: $VERSION"; exit 1; }
+          branch="next-fixtures/v$VERSION"
+          if gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --silent 2>/dev/null; then
+            echo "$branch exists: its pull request is open, or was closed. Nothing to do."; exit 0
+          fi
+          # The release is picked again from the registry: --write moves to what it prints.
+          moved="$(node scripts/next-turbopack-wasi-update.ts fixtures --write)"
+          [ "$moved" = "$VERSION" ] || { echo "::error::the newest build's release changed to $moved while this job ran"; exit 1; }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch --create "$branch"
+          git add fixtures
+          git commit --quiet --message "Move the Next.js fixtures to $VERSION" \
+            --message "@swissspidy/next-turbopack-wasi has a public build for Next.js $VERSION."
+          git push --quiet "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/$branch"
+          {
+            echo "Moves the Next.js fixtures (\`fixtures/next-*\`) to Next.js $VERSION, now that \`@swissspidy/next-turbopack-wasi\` has a public build for it."
+            echo
+            echo "- CI runs on this branch from workflow_dispatch: see its checks. Close and reopen this pull request to run its pull_request checks too, the demos' build (\`nextjs-go\`) among them."
+            echo
+            echo "Opened by the [Next.js Turbopack WASI update workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+          } > "$RUNNER_TEMP/pr.md"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+            --title "Move the Next.js fixtures to $VERSION" --body-file "$RUNNER_TEMP/pr.md"
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"

@@ -93,6 +93,13 @@ approves the stage (under Staged Packages on npmjs.com, or with `npm stage appro
 version is public. Sandburg's E2E test runs the newest published build of its fixture's release, so
 a new build needs no change there.
 
+A new Next.js release gets its patch from `port.sh <next.js version>`, which applies the newest patch
+to that release and writes `patches/v<version>.patch` and `.commit`, or prints what does not apply.
+Each week, the [update workflow](../../.github/workflows/next-turbopack-wasi-update.yml) runs it for
+the newest release that is a week old or more, and opens a pull request with the result, or an issue
+when the patch has to be ported by hand. Once that release's first build is public, it opens another
+that moves Sandburg's Next.js fixtures to the release.
+
 The patch fixes three things the WebAssembly build needs, and sets the defaults above:
 
 - It claims pthread key 0 at startup. Otherwise loading the module hangs.

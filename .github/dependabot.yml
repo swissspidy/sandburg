@@ -67,6 +67,10 @@ updates:
       # defined, also in Node with npm): nuxt-app stays on 5.5.1. Later versions come as usual.
       - dependency-name: vue-router
         versions: ["5.5.2"]
+      # The Next.js fixtures pin next to a release that @swissspidy/next-turbopack-wasi has a build for:
+      # next-turbopack-wasi-update.yml moves them once a newer release's build is public. A release
+      # without one fails the Turbopack E2E test and the nextjs-go demo (#298).
+      - dependency-name: next
 
   - package-ecosystem: github-actions
     # / is the workflows and the repository's own action (action.yml); the local composite actions pin
