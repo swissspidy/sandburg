@@ -1,6 +1,6 @@
 {
   "name": "@swissspidy/sandburg-code-explorer",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A file tree and code viewer with inline diagnostics, with standalone CSS.",
   "license": "Apache-2.0",
   "type": "module",
