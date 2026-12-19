@@ -1,6 +1,6 @@
 {
   "name": "@swissspidy/sandburg-preview-ui",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A configurable browser preview page on the Sandburg browser runtime, with the visual inspector and the code explorer.",
   "license": "Apache-2.0",
   "type": "module",
@@ -22,7 +22,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "sandburg": "^0.6.2"
+    "sandburg": "^0.6.3"
   },
   "devDependencies": {
     "@swissspidy/sandburg-code-explorer": "*",

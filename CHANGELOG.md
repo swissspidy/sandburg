@@ -1,5 +1,11 @@
 # sandburg
 
+## 0.6.3
+
+### Patch Changes
+
+- [#307](https://github.com/swissspidy/sandburg/pull/307) [`ae53368`](https://github.com/swissspidy/sandburg/commit/ae53368ceb885565d30a867fb4c7953802be89b4) Thanks [@swissspidy](https://github.com/swissspidy)! - `guardAppFrame()` from `sandburg/browser-runtime` reports an app route that starts with the app's own path (`/app/settings` for an app served at `/app`) as it is, instead of without that prefix.
+
 ## 0.6.2
 
 ### Patch Changes
