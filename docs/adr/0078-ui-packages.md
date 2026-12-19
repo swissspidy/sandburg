@@ -47,15 +47,21 @@ install the whole of sandburg (21 MB, ADR 0074) for a small part of it.
 - **Tags**: sandburg keeps `v<version>`; a workspace package's is `<name>@<version>`, as Changesets
   names them. `scripts/release-plan.ts` lists the packages whose version has no tag, and
   `release.yml` packs, stages and tags each. A package at `0.0.0` has never been versioned and is not
-  released: its first changeset versions it.
+  released: its first changeset versions it. Each package is staged and tagged on its own: one that cannot be
+  staged does not hold back another's GitHub release.
+- **The shell owns its origin.** Its service worker's scope is `/` (the app's absolute URLs are
+  outside `/app`), so the guide asks for an origin of its own, and one shell tab per origin holds a
+  Web Lock: the worker sends the app's requests to one runtime connection, so a second shell tab
+  stops rather than take the first one's requests.
 
 ## Consequences
 
 - Three more npm packages, each with a trusted publisher on npmjs.com naming `release.yml` and the
   `npm` environment. npm sets one up only for a package that exists, so each package's first version
   is published by a maintainer by hand or the package is created first.
-- A change to a package's sources needs a changeset naming that package
-  (`scripts/changeset-check.ts` counts `packages/*/src/` and each `package.json`).
+- A change to a package's sources or its `package.json` needs a changeset that names that package
+  (`scripts/changeset-check.ts` reads the changesets' front matter): one for sandburg alone would
+  leave the other package's change unreleased.
 - The API reports cover each package (`api/sandburg-inspector.api.md`, …).
 - sandburg's `0.x` minor versions are breaking (AGENTS.md): when sandburg moves to a new minor, the
   shell's `dependencies` range moves with it (Changesets' `updateInternalDependencies`) and the shell

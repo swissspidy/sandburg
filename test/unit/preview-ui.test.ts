@@ -182,6 +182,10 @@ test('resolvePreviewConfig keeps omitted or blank bases on the defaults, and a r
   assert.equal(normalizeBasePath('/'), '');
   assert.equal(normalizeBasePath('//'), '');
   assert.equal(normalizeBasePath('/x/'), '/x');
+  // As the browser requests it: dot segments resolved, also percent-encoded ones; a leading // is a path, not a host.
+  assert.equal(normalizeBasePath('/a/./b/'), '/a/b');
+  assert.equal(normalizeBasePath('//evil.example/x'), '/evil.example/x');
+  assert.equal(normalizeBasePath('api'), '/api');
 
   const root = resolvePreviewConfig({ apiBase: '/', runtimeBase: ' / ' });
   assert.equal(root.apiBase, '');
@@ -197,6 +201,12 @@ test('resolvePreviewConfig refuses an API or runtime base under /app, which the 
   assert.throws(() => resolvePreviewConfig({ runtimeBase: '/app/runtime' }), /runtimeBase "\/app\/runtime" is under \/app/);
   assert.equal(isUnderAppPath('/app/preview/'), true);
   assert.equal(isUnderAppPath('/apps/'), false);
+  // Dot segments that lead under /app, also percent-encoded: the browser would request /app/api/targets.
+  for (const apiBase of ['/other/../app/api', '/other/%2e%2e/app/api', '/other/%2E%2E/app', '/./app/api']) {
+    assert.throws(() => resolvePreviewConfig({ apiBase }), /is under \/app/, apiBase);
+  }
+  assert.throws(() => resolvePreviewConfig({ runtimeBase: '/x/../app/runtime' }), /runtimeBase "\/app\/runtime" is under \/app/);
+  assert.equal(resolvePreviewConfig({ apiBase: '/app/../api' }).apiBase, '/api');
   // Paths that only start with the same letters are not under /app.
   assert.equal(resolvePreviewConfig({ apiBase: '/apps/api' }).apiBase, '/apps/api');
   assert.equal(resolvePreviewConfig({ apiBase: '/application' }).apiBase, '/application');
@@ -301,6 +311,14 @@ test('scripts/ui-packages.ts builds each UI package when run as a script, the sh
       // The types a host needs import nothing from the other packages.
       assert.doesNotMatch(readFileSync(join(out, 'index.d.ts'), 'utf8'), /from '/);
     }
+  }
+});
+
+test("the packages' stylesheets are side effects to a bundler, their JavaScript is not", () => {
+  for (const name of ['sandburg-code-explorer', 'sandburg-preview-ui']) {
+    const pkg = JSON.parse(readFileSync(join(ROOT, 'packages', name, 'package.json'), 'utf8')) as { sideEffects: unknown };
+    // A bare import of styles.css must survive tree shaking (webpack drops it under sideEffects: false).
+    assert.deepEqual(pkg.sideEffects, ['**/*.css'], name);
   }
 });
 

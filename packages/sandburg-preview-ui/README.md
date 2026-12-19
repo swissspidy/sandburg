@@ -19,6 +19,9 @@ Serve as static files:
 - `node_modules/sandburg/dist/browser-runtime/` at `runtimeBase` (default
   `/_sandburg_preview/browser-runtime`), with `Service-Worker-Allowed: /` on its `sw.js`.
 
+Serve the shell from an origin of its own: its service worker answers every path of the origin,
+and one shell tab per origin runs (a second one stops and says why).
+
 Then open the shell's `index.html`. A script before `app.mjs` may set
 `window.__SANDBURG_PREVIEW_CONFIG__` (typed by this package's `PartialPreviewConfig`):
 

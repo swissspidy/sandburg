@@ -135,6 +135,14 @@ Serve two directories as static files:
 - The shell's service worker scope is `/` and the app lives at `/app`: serve
   `<runtimeBase>/sw.js` with `Service-Worker-Allowed: /`. The site's `/app` belongs to the app, so
   neither the shell, the API nor the runtime may be under it (the shell says so and stops).
+- **Give the shell an origin of its own** (a host name or port no other page uses). The worker
+  answers the whole origin, not only `/app`: the app's absolute URLs (`/assets/...`) are outside
+  `/app`, so every request it is not told to leave to the host goes to the app. Another page of the
+  same origin would get the app's `/assets/site.js` instead of its own. Closing the shell does not
+  unregister the worker: it stays until the browser's site data is cleared or a page unregisters it.
+- **One shell tab per origin.** The worker sends the app's requests to one runtime, the last one
+  started, so a second shell tab stops and says so; the stand-alone tab (`standalone.html`) shows
+  the first tab's app and is no second shell.
 - Open `<shell>/index.html`, or serve a page of your own with its markup. Before `app.mjs` loads, a
   script may set `window.__SANDBURG_PREVIEW_CONFIG__`:
 
@@ -158,7 +166,7 @@ The shell asks the host for (`GET`, JSON):
 | Request | Answer | When |
 |---|---|---|
 | `<apiBase>/targets` (`?job=…&trial=…` when the page has them) | `{ targets: [{ id, label, job?, trial?, credentials?: { username, password } }], initialTargetId, root }`. `?target=<id>` in the page's URL picks one. | Always |
-| `<apiBase>/target/files?id=<id>` | `{ files: { '<path>': '<text>' }, skipped?: ['<path>'], truncated?: boolean }` | Always |
+| `<apiBase>/target/files?id=<id>` | `{ files: { '<path>': '<text>' \| { base64: '<bytes>' } }, skipped?: ['<path>'], truncated?: boolean }`. A binary file is `{ base64 }`, as the runtime takes it; the code explorer lists text files only. | Always |
 | `<apiBase>/target/findings?id=<id>&run_live=1` (`&refresh=1` from the inspector's refresh button) | `{ findings: [InspectorFinding] }`: records without a string `id`, `category`, `rule_id` and `title` or a known `severity` are dropped. `file_path` is the project's path, or ends in it (`/workspace/src/App.tsx`). | `features.findings` (default on) |
 | `<apiBase>/git?host=…&path=…&committish=…&semver=…` | `{ commit, files }`, as [Git dependencies](#git-dependencies) describes; on failure, a status and `{ detail }`. | `features.gitProxy` (default on), for a project with git dependencies |
 

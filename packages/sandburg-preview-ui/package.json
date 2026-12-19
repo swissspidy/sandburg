@@ -14,7 +14,9 @@
   "files": [
     "dist"
   ],
-  "sideEffects": false,
+  "sideEffects": [
+    "**/*.css"
+  ],
   "scripts": {
     "build": "node ../../scripts/ui-packages.ts sandburg-preview-ui",
     "prepack": "npm run build"

@@ -304,6 +304,51 @@ test('live findings follow attribute changes: an image that gets an alt is no lo
   }
 });
 
+test("a finding mapped by an attribute selector follows that attribute: data-state changes and its pin goes", async () => {
+  const page = await components('selector-attr', '<button id="menu" data-state="open" style="width:80px;height:30px">Menu</button>');
+  try {
+    await page.evaluate(() => {
+      const w = window as unknown as TestWindow;
+      w.inspector.mount();
+      w.inspector.setBackendFindings({
+        findings: [{ id: 's', category: 'lint', severity: 'warning', rule_id: 'r', title: 'Open menu', message: 'm', selectors: ['[data-state="open"]'] }],
+      });
+    });
+    assert.equal((await state(page)).totalMappedCount, 1);
+    // data-state is in no list of the inspector's own: only the finding's selector names it.
+    await page.frameLocator('#frame').locator('#menu').evaluate((el) => el.setAttribute('data-state', 'closed'));
+    await page.waitForFunction(() => (window as unknown as TestWindow).state?.totalMappedCount === 0, null, { timeout: 5000 });
+  } finally {
+    await page.close();
+  }
+});
+
+test('an inline style that changes every frame does not hold back the live checks: a new image without alt is flagged', async () => {
+  const page = await components('busy-style', '<div id="spinner" style="width:10px;height:10px"></div>');
+  try {
+    await page.evaluate(() => (window as unknown as TestWindow).inspector.mount());
+    assert.equal((await state(page)).totalCount, 0);
+    await page.frameLocator('#frame').locator('#spinner').evaluate((el, gif) => {
+      // An animation driven from script: a style mutation every frame, for as long as the test runs.
+      let n = 0;
+      const tick = () => {
+        (el as HTMLElement).style.transform = `rotate(${n++}deg)`;
+        requestAnimationFrame(tick);
+      };
+      tick();
+      const image = document.createElement('img');
+      image.src = gif;
+      image.width = 40;
+      image.height = 40;
+      document.body.append(image);
+    }, GIF);
+    // Within the debounce's longest wait (1.2 s), not when the animation stops.
+    await page.waitForFunction(() => (window as unknown as TestWindow).state?.totalCount === 1, null, { timeout: 4000 });
+  } finally {
+    await page.close();
+  }
+});
+
 test("the crosshair is set only while picking and the app's cursor comes back; an app element with the host's ID is kept and inspected", async () => {
   const page = await components('cursor', `<div id="sandburg-visual-inspector-root">${img()}</div>`);
   try {
@@ -501,6 +546,26 @@ test('the shell refuses to run when it is itself served under /app, where the se
     await page.locator('#status-pill[data-state="error"]').waitFor();
     assert.equal(await page.locator('#boot-title').textContent(), 'Invalid preview configuration');
     assert.match((await page.locator('#boot-detail').textContent()) ?? '', /served from \/app\/preview\/, under \/app/);
+  } finally {
+    await context.close();
+  }
+});
+
+test('a second shell tab on the same origin stops, since both would share one runtime, and runs once the first is closed', async () => {
+  const { context, page } = await shell({ apiBase: '/api' });
+  try {
+    await page.locator('#status-pill[data-state="running"]').waitFor({ timeout: 30_000 });
+    const second = await context.newPage();
+    await second.goto(`${origin}${SHELL}/index.html`);
+    await second.locator('#status-pill[data-state="error"]').waitFor();
+    assert.equal(await second.locator('#boot-title').textContent(), 'The preview is open in another tab');
+    // The stand-alone tab shows the first shell's app: it is no second shell.
+    const [tab] = await Promise.all([page.waitForEvent('popup'), page.locator('#open-tab-btn').click()]);
+    await tab.waitForLoadState();
+    assert.equal(await tab.locator('#app').getAttribute('src'), '/app/');
+    await page.close();
+    await second.reload();
+    await second.locator('#status-pill[data-state="running"]').waitFor({ timeout: 30_000 });
   } finally {
     await context.close();
   }

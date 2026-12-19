@@ -147,6 +147,8 @@ self.sandburgHooks = {
   if (location.pathname === prefix || location.pathname.startsWith(prefix + '/')) {
     history.replaceState(history.state, '', (location.pathname.slice(prefix.length) || '/') + location.search + location.hash);
   }
+  // The address is the app's own now: frame-guard.js reads it as it is, even one under the prefix (/app/settings).
+  Object.defineProperty(window, Symbol.for('sandburg.appAddress'), { value: true });
   addEventListener('click', (e) => {
     const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
     if (e.defaultPrevented || !a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (a.target && a.target !== '_self') || a.hasAttribute('download')) return;

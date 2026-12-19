@@ -3,7 +3,8 @@
  * @swissspidy/sandburg-preview-ui): each packed (which builds its dist/) and installed into an empty
  * project with the sandburg package packed from this commit, as the preview shell needs the browser
  * runtime of the sandburg it depends on. Their modules load and their types check from there.
- * Installing needs network access to the npm registry.
+ * Installing needs network access to the npm registry. npm run test:pack runs one file at a time:
+ * this file and install.test.ts both pack sandburg, whose prepack removes and rebuilds dist/.
  */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';

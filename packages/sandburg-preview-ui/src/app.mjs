@@ -908,6 +908,25 @@ targetSelect.addEventListener('change', () => {
   }
 });
 
+// The shell's service worker answers the whole origin from one runtime connection: a second shell
+// tab would take the first one's app requests. One shell per origin holds this lock for its life.
+const PREVIEW_LOCK = 'sandburg-preview-shell';
+
+/** Whether this tab holds the preview lock (true where the browser has no Web Locks). */
+function holdPreviewLock() {
+  const locks = navigator.locks;
+  if (typeof locks?.request !== 'function') return Promise.resolve(true);
+  return new Promise((resolve) => {
+    locks
+      .request(PREVIEW_LOCK, { ifAvailable: true }, (lock) => {
+        resolve(Boolean(lock));
+        // Held until the page goes away.
+        return lock ? new Promise(() => {}) : undefined;
+      })
+      .catch(() => resolve(true));
+  });
+}
+
 async function init() {
   installRuntimeHooks();
 
@@ -915,6 +934,14 @@ async function init() {
     appendLog('error', configError);
     showOverlay('Invalid preview configuration', configError, { spinning: false });
     setStatus('error', 'Config error', { announce: true });
+    return;
+  }
+
+  if (!(await holdPreviewLock())) {
+    const msg = 'Another tab of this site is already showing the preview, and both would share one runtime. Close it, then reload this tab.';
+    appendLog('error', msg);
+    showOverlay('The preview is open in another tab', msg, { spinning: false });
+    setStatus('error', 'In use', { announce: true });
     return;
   }
 

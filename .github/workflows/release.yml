@@ -180,28 +180,46 @@ jobs:
             const [a, b] = process.argv[1].split(".").map(Number);
             if (a < 11 || (a === 11 && b < 15)) throw new Error(`npm ${process.argv[1]} cannot stage publishes (11.15.0 or later)`);
           ' "$npm_version"
-      # Each package in turn, from release/plan.json (the pack job's).
+      # Each package in turn, from release/plan.json (the pack job's), on its own: one package's
+      # failure does not hold back another's stage or GitHub release.
       # A tarball (./: npm would read release/x as a GitHub repository): no install, no lifecycle
       # scripts. Skipped when the version is already on npm. A staged version is not on npm yet,
       # and this job cannot list stages (that needs a maintainer's login), so approve or reject what
       # a failed run staged before re-running it. The stage IDs go in the job summary, for approving.
+      # staged.txt lists the packages staged now or already on npm, for the next step; the step
+      # fails, after the others, if any package could not be staged.
       - name: Stage
         run: |
-          while IFS=$'\t' read -r name version tarball; do
+          failed=0
+          : > staged.txt
+          while IFS=$'\t' read -r name version tarball tag; do
             if npm view "$name@$version" version >/dev/null 2>&1; then
               echo "$name@$version is already on npm"
-            else
-              npm stage publish "./release/$tarball" > stage.log
+              echo "$tag" >> staged.txt
+            elif npm stage publish "./release/$tarball" > stage.log; then
               cat stage.log
               stage_id="$(sed -n 's/.*(staged with id \(.*\))$/\1/p' stage.log)"
               echo "Staged $name@$version: approve it under Staged Packages on npmjs.com, or with \`npm stage approve ${stage_id:-<stage-id>}\`." >> "$GITHUB_STEP_SUMMARY"
+              echo "$tag" >> staged.txt
+            else
+              cat stage.log
+              echo "::error::Could not stage $name@$version"
+              echo "Could not stage $name@$version: re-run the job once the cause is fixed." >> "$GITHUB_STEP_SUMMARY"
+              failed=1
             fi
-          done < <(node -e 'for (const r of require("./release/plan.json")) console.log([r.name, r.version, r.tarball].join("\t"))')
+          done < <(node -e 'for (const r of require("./release/plan.json")) console.log([r.name, r.version, r.tarball, r.tag].join("\t"))')
+          exit "$failed"
+      # For each package the step above staged (or found on npm), also when it failed for another.
       - name: Tag and create the GitHub releases
+        if: ${{ !cancelled() && hashFiles('staged.txt') != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           while IFS=$'\t' read -r dir version tag; do
+            if ! grep -qxF "$tag" staged.txt; then
+              echo "$tag: not staged, so not tagged"
+              continue
+            fi
             # The version's section of the package's CHANGELOG.md, or GitHub's generated notes without one.
             awk -v v="$version" '$0 == "## " v { on = 1; next } on && /^## / { exit } on' "$dir/CHANGELOG.md" 2>/dev/null > notes.md || true
             if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi

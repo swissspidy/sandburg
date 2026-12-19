@@ -260,6 +260,24 @@ const LIVE_CHECK_ATTRIBUTES = [
   'title',
   'type',
 ];
+// The most attribute names the backend findings' selectors add to LIVE_CHECK_ATTRIBUTES.
+const MAX_SELECTOR_ATTRIBUTES = 64;
+// A burst of mutations recomputes once, MUTATION_DEBOUNCE_MS after the last; a stream that never
+// stops (an animation's inline style) still recomputes every MUTATION_MAX_WAIT_MS.
+const MUTATION_DEBOUNCE_MS = 400;
+const MUTATION_MAX_WAIT_MS = 1200;
+
+/** The attribute names `selectors` match on (`[data-state="open"]`), lowercased, at most `max`. */
+function selectorAttributeNames(selectors: readonly string[], max = MAX_SELECTOR_ATTRIBUTES): string[] {
+  const names = new Set<string>();
+  for (const selector of selectors) {
+    for (const m of selector.matchAll(/\[\s*(?:[\w-]*\|)?([A-Za-z_][\w.:-]*)/g)) {
+      names.add(m[1].toLowerCase());
+      if (names.size >= max) return [...names];
+    }
+  }
+  return [...names];
+}
 const PIN_SIZE = 12;
 const DECLUSTER_STEP = 18;
 const DECLUSTER_THRESHOLD = 16;
@@ -1585,6 +1603,8 @@ export function createVisualInspectorController({
   let shadow: ShadowRoot | null = null;
   let mutationObserver: MutationObserver | null = null;
   let mutationTimer: ReturnType<typeof setTimeout> | null = null;
+  // When the pending recomputation's first mutation came (Date.now()).
+  let mutationFirstAt = 0;
   let rafId: number | null = null;
 
   let enabled = true;
@@ -2690,23 +2710,41 @@ export function createVisualInspectorController({
     if (doc.body && typeof MutationObserverCtor === 'function') {
       mutationObserver = new MutationObserverCtor((records) => {
         const relevant = records.some((r) => !isInspectorNode(r.target, hostEl));
-        if (!relevant) return;
-        if (mutationTimer !== null) clearTimeout(mutationTimer);
-        mutationTimer = setTimeout(() => {
-          computeFindingsAndPins();
-        }, 400);
+        if (relevant) scheduleRecompute();
       });
-      mutationObserver.observe(doc.body, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: LIVE_CHECK_ATTRIBUTES,
-      });
+      observeMutations();
     }
 
     updateCursor();
     computeFindingsAndPins();
     return true;
+  }
+
+  /** Recomputes after a burst of mutations, and at least every MUTATION_MAX_WAIT_MS while they go on. */
+  function scheduleRecompute(): void {
+    const now = Date.now();
+    if (mutationTimer === null) mutationFirstAt = now;
+    else clearTimeout(mutationTimer);
+    const wait = Math.max(0, Math.min(MUTATION_DEBOUNCE_MS, mutationFirstAt + MUTATION_MAX_WAIT_MS - now));
+    mutationTimer = setTimeout(() => {
+      mutationTimer = null;
+      computeFindingsAndPins();
+    }, wait);
+  }
+
+  /**
+   * (Re)observes the page: its elements added and removed, and the attributes the live checks read
+   * and the backend findings' selectors match on. Observing the same node again replaces the options.
+   */
+  function observeMutations(): void {
+    if (!mutationObserver || !doc?.body) return;
+    const fromSelectors = selectorAttributeNames(backendFindings.flatMap((f) => f.selectors ?? []));
+    mutationObserver.observe(doc.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: [...new Set([...LIVE_CHECK_ATTRIBUTES, ...fromSelectors])],
+    });
   }
 
   function setEnabled(next: boolean): void {
@@ -2753,6 +2791,7 @@ export function createVisualInspectorController({
     showAllPins = false;
     showAllUnmapped = false;
     if (doc && hostEl?.isConnected) {
+      observeMutations();
       computeFindingsAndPins();
     } else {
       allActiveFindings = [...backendFindings];

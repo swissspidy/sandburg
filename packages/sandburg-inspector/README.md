@@ -22,7 +22,10 @@ const inspector = createVisualInspectorController({
   onStateChange: (state) => console.log(state.totalCount, 'findings'),
   onOpenFile: (path, line) => console.log('open', path, line),
 });
+// Again on each load of the frame's document; now too, if it has loaded already (mount() returns
+// false while the frame's document cannot be reached yet).
 frameEl.addEventListener('load', () => inspector.mount());
+inspector.mount();
 
 // Findings from your backend: records that do not fit are dropped and counted.
 const { findings, invalidCount } = normalizeInspectorFindings(await (await fetch('/findings')).json());
