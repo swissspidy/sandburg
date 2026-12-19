@@ -72,3 +72,19 @@ test('the front matter is read as Changesets reads it: quoted types, comments, a
     assert.deepEqual(changesetPackages(text), released, text);
   }
 });
+
+test('the "Version packages" pull request needs none: a new version is the release, and its moved dependency ranges are part of it', () => {
+  const pkg = 'packages/sandburg-preview-ui/package.json';
+  const packageJsons = {
+    'package.json': { before: { version: '0.6.2' }, after: { version: '0.6.3' } },
+    [pkg]: { before: { version: '0.0.0', dependencies: { sandburg: '^0.6.2' } }, after: { version: '0.1.0', dependencies: { sandburg: '^0.6.3' } } },
+  };
+  // As the release pull request changes them: changesets removed, changelogs and versions written.
+  const changed = ['.changeset/a.md', 'CHANGELOG.md', 'package.json', 'package-lock.json', pkg, 'packages/sandburg-preview-ui/CHANGELOG.md'];
+  assert.equal(missingChangeset(changed, { packageJsons, deleted: ['.changeset/a.md'] }), undefined);
+  // The same dependency change without a new version still needs one.
+  const unreleased = { [pkg]: { before: { version: '0.1.0', dependencies: { sandburg: '^0.6.2' } }, after: { version: '0.1.0', dependencies: { sandburg: '^0.6.3' } } } };
+  assert.match(missingChangeset([pkg], { packageJsons: unreleased })!, /sandburg-preview-ui changed/);
+  // A new package (no version before) is no release: it needs a changeset.
+  assert.match(missingChangeset([pkg], { packageJsons: { [pkg]: { before: {}, after: { version: '0.0.0', dependencies: { sandburg: '^0.6.3' } } } } })!, /sandburg-preview-ui changed/);
+});
