@@ -1,64 +1,97 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": [
-    "src/index.ts",
-    "src/cli.ts",
-    "src/serve.ts",
-    "scripts/**/*.ts",
-    "pages/**/*.{ts,js}",
-    "test/**/*.test.ts",
-    "evals/**/*.ts",
-    "integrations/harbor/*.ts",
-    "src/node-runtime/worker.ts",
-    "src/node-runtime/globals-shim.ts",
-    "src/node-runtime/lib-globals.js",
-    "src/node-runtime/builtins/crypto-keys.ts",
-    "src/node-runtime/process-alias.cjs",
-    "src/node-runtime/events.cjs",
-    "src/node-runtime/url-querystring.cjs",
-    "src/host/host.ts",
-    "src/adapters/node/browser.ts",
-    "src/adapters/node/compile-worker.ts",
-    "src/adapters/node/install-worker.ts",
-    "src/adapters/node/sw.js",
-    "src/adapters/node/ws-shim.js",
-    "src/browser-runtime/index.ts",
-    "src/browser-runtime/sw.js",
-    "src/browser-runtime/compile.ts",
-    "src/page-checks/runtime.ts",
-    "src/page-checks/dom-shim.ts",
-    "lint/*.ts"
-  ],
-  "project": [
-    "src/**/*.{ts,js,cjs}",
-    "scripts/**/*.ts",
-    "pages/**/*.{ts,js}",
-    "test/**/*.ts",
-    "evals/**/*.ts",
-    "integrations/harbor/*.ts",
-    "bin/*.js",
-    "lint/*.ts"
-  ],
-  "ignoreDependencies": [
-    "assert",
-    "buffer",
-    "string_decoder",
-    "url",
-    "util",
-    "@napi-rs/wasm-runtime",
-    "@npmcli/arborist",
-    "npm-package-arg",
-    "pacote",
-    "cacache",
-    "npm-registry-fetch"
-  ],
+  "workspaces": {
+    ".": {
+      "entry": [
+        "src/index.ts",
+        "src/cli.ts",
+        "src/serve.ts",
+        "scripts/**/*.ts",
+        "pages/**/*.{ts,js}",
+        "test/**/*.test.ts",
+        "evals/**/*.ts",
+        "integrations/harbor/*.ts",
+        "src/node-runtime/worker.ts",
+        "src/node-runtime/globals-shim.ts",
+        "src/node-runtime/lib-globals.js",
+        "src/node-runtime/builtins/crypto-keys.ts",
+        "src/node-runtime/process-alias.cjs",
+        "src/node-runtime/events.cjs",
+        "src/node-runtime/url-querystring.cjs",
+        "src/host/host.ts",
+        "src/adapters/node/browser.ts",
+        "src/adapters/node/compile-worker.ts",
+        "src/adapters/node/install-worker.ts",
+        "src/adapters/node/sw.js",
+        "src/adapters/node/ws-shim.js",
+        "src/browser-runtime/index.ts",
+        "src/browser-runtime/sw.js",
+        "src/browser-runtime/compile.ts",
+        "src/page-checks/runtime.ts",
+        "src/page-checks/dom-shim.ts",
+        "lint/*.ts"
+      ],
+      "project": [
+        "src/**/*.{ts,js,cjs}",
+        "scripts/**/*.ts",
+        "pages/**/*.{ts,js}",
+        "test/**/*.ts",
+        "evals/**/*.ts",
+        "integrations/harbor/*.ts",
+        "bin/*.js",
+        "lint/*.ts"
+      ],
+      "ignoreDependencies": [
+        "assert",
+        "buffer",
+        "string_decoder",
+        "url",
+        "util",
+        "@napi-rs/wasm-runtime",
+        "@npmcli/arborist",
+        "npm-package-arg",
+        "pacote",
+        "cacache",
+        "npm-registry-fetch"
+      ],
+      "ignoreUnresolved": [
+        "./lib/npm.js",
+        "./frame-guard.js",
+        "./isolation.js"
+      ]
+    },
+    "packages/sandburg-inspector": {
+      "entry": [
+        "src/index.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "packages/sandburg-code-explorer": {
+      "entry": [
+        "src/index.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "packages/sandburg-preview-ui": {
+      "entry": [
+        "src/index.ts",
+        "src/app.mjs",
+        "src/standalone.js"
+      ],
+      "project": [
+        "src/**/*.{ts,mjs,js}"
+      ],
+      "ignoreDependencies": [
+        "sandburg"
+      ]
+    }
+  },
   "ignoreBinaries": [
     "openssl"
-  ],
-  "ignoreUnresolved": [
-    "./lib/npm.js",
-    "./frame-guard.js",
-    "./isolation.js"
   ],
   "ignore": [
     "fixtures/**"

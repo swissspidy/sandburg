@@ -17,6 +17,7 @@
  *                         page's compile and install workers, esbuild's and SQLite's WebAssembly,
  *                         the WebSocket shim
  */
+import { realpathSync } from 'node:fs';
 import { cp, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -73,7 +74,8 @@ export async function buildBrowserRuntime(out: string, options: BuildOptions = {
   }
 }
 
-if (import.meta.main) {
+// Not import.meta.main, which needs Node.js 24.2: the package supports every Node.js 24.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const { values } = parseArgs({ options: { out: { type: 'string', default: 'dist/browser-runtime' } } });
   const out = resolve(values.out);
   await buildBrowserRuntime(out);

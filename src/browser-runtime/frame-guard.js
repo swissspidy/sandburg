@@ -14,7 +14,11 @@ export function guardAppFrame(frame, prefix, onAddress = () => {}) {
   const hooked = new WeakSet();
   const remember = (win) => {
     const p = win.location.pathname;
-    const path = base && (p === base || p.startsWith(base + '/')) ? p.slice(base.length) || '/' : p;
+    // sw.js's shim has already given an app page its own address: an app route under the prefix
+    // (/app/settings, loaded at /app/app/settings) is the app's, not the transport's. A document the
+    // shim did not run in (an image, a JSON file) still has the transport's address.
+    const own = win[Symbol.for('sandburg.appAddress')] === true;
+    const path = !own && base && (p === base || p.startsWith(base + '/')) ? p.slice(base.length) || '/' : p;
     last = path + win.location.search + win.location.hash;
     onAddress(last);
   };

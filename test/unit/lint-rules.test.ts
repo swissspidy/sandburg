@@ -112,6 +112,18 @@ tester.run('test-no-fixed-wait', rule('test-no-fixed-wait'), {
   ],
 });
 
+tester.run('no-import-meta-main', rule('no-import-meta-main'), {
+  valid: [
+    `import { realpathSync } from 'node:fs'; import { fileURLToPath } from 'node:url';
+     if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();`,
+    `const here = new URL('.', import.meta.url); const main = { main: true }.main;`,
+  ],
+  invalid: [
+    { code: `if (import.meta.main) main();`, errors: [{ message: /undefined before Node\.js 24\.2/ }] },
+    { code: `if (import.meta['main']) main();`, errors: 1 },
+  ],
+});
+
 tester.run('test-no-skip', rule('test-no-skip'), {
   valid: [`test('x', { skip: process.platform !== 'linux' }, () => {});`, `test('x', { skip: !process.env.CI && 'not in CI' }, () => {});`, `test('x', () => {});`],
   invalid: [

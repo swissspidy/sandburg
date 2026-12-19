@@ -98,7 +98,8 @@
       }
     ],
     "sandburg/cache-key-digest": "error",
-    "sandburg/one-host-server": "error"
+    "sandburg/one-host-server": "error",
+    "sandburg/no-import-meta-main": "error"
   },
   "overrides": [
     {
@@ -158,6 +159,9 @@
         "src/node-runtime/**",
         "src/host/**",
         "src/browser-runtime/**",
+        "packages/sandburg-inspector/src/**",
+        "packages/sandburg-code-explorer/src/**",
+        "packages/sandburg-preview-ui/src/**",
         "src/page-checks/app.ts",
         "src/page-checks/dom-shim.ts",
         "src/page-checks/expect.ts",
@@ -222,6 +226,9 @@
       "files": [
         "src/node-runtime/**",
         "src/host/**",
+        "packages/sandburg-inspector/src/**",
+        "packages/sandburg-code-explorer/src/**",
+        "packages/sandburg-preview-ui/src/**",
         "src/page-checks/**",
         "src/adapters/node/browser.ts",
         "src/adapters/node/browser-npm/**",

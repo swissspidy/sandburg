@@ -4,13 +4,19 @@ import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { currentApiReports, ENTRIES } from '../../scripts/api-report.ts';
 
-// The package's API (what a consumer's TypeScript sees from 'sandburg' and 'sandburg/browser-runtime')
+// The packages' API (what a consumer's TypeScript sees from 'sandburg', 'sandburg/browser-runtime' and the UI packages)
 // is the checked-in reports: a change to one, on purpose, is `node scripts/api-report.ts --update` and
 // a reviewed diff.
 const reports = currentApiReports();
 
 test('every entry point with declarations in package.json has a report', () => {
-  assert.deepEqual(ENTRIES.map((e) => e.name), ['sandburg', 'sandburg/browser-runtime']);
+  assert.deepEqual(ENTRIES.map((e) => e.name), [
+    'sandburg',
+    'sandburg/browser-runtime',
+    '@swissspidy/sandburg-code-explorer',
+    '@swissspidy/sandburg-inspector',
+    '@swissspidy/sandburg-preview-ui',
+  ]);
 });
 
 for (const entry of ENTRIES) {

@@ -1,0 +1,40 @@
+{
+  "name": "@swissspidy/sandburg-code-explorer",
+  "version": "0.0.0",
+  "description": "A file tree and code viewer with inline diagnostics, with standalone CSS.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./styles.css": "./dist/styles.css"
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/ui-packages.ts sandburg-code-explorer",
+    "prepack": "npm run build"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/swissspidy/sandburg.git",
+    "directory": "packages/sandburg-code-explorer"
+  },
+  "homepage": "https://github.com/swissspidy/sandburg/tree/main/packages/sandburg-code-explorer#readme",
+  "bugs": {
+    "url": "https://github.com/swissspidy/sandburg/issues"
+  },
+  "keywords": [
+    "sandburg",
+    "preview"
+  ]
+}

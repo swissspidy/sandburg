@@ -15,6 +15,10 @@
  *   (package-store.ts), shared by every install of that package: a write into one would change all
  *   of them, and the store. Code that writes into installs writes new files: under a temporary
  *   name, after removing the path in the same block, or with an exclusive flag (`wx`).
+ * - `sandburg/no-import-meta-main`: the package supports every Node.js 24 (`engines`), and
+ *   `import.meta.main` arrived in 24.2: on 24.0 and 24.1 it is undefined, so a script guarded by
+ *   it does nothing and exits 0 (the build would leave dist/ without its assets). A script compares
+ *   `process.argv[1]` with its own path instead, as scripts/doc-links.ts does.
  *
  * And the test rules (ADR 0060), on test/:
  *
@@ -387,6 +391,25 @@ const testNoFixedWait: Rule = {
   },
 };
 
+const noImportMetaMain: Rule = {
+  meta: { type: 'problem', docs: { description: 'No import.meta.main: it needs Node.js 24.2, and the package supports every Node.js 24.' } },
+  create(context) {
+    return {
+      MemberExpression(node: Node) {
+        const object = node.object as Node;
+        const property = node.property as Node;
+        if (object.type !== 'MetaProperty' || (object.meta as Node).name !== 'import' || (object.property as Node).name !== 'meta') return;
+        if (node.computed ? property.value !== 'main' : property.name !== 'main') return;
+        context.report({
+          node,
+          message:
+            "import.meta.main is undefined before Node.js 24.2, and the package supports every Node.js 24: there the script would do nothing and exit 0. Compare the entry point instead: `process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))`.",
+        });
+      },
+    };
+  },
+};
+
 const TEST_FNS = new Set(['test', 'it', 'describe', 'suite']);
 
 const testNoSkip: Rule = {
@@ -456,6 +479,7 @@ export default {
     'cache-key-digest': cacheKeyDigest,
     'one-host-server': oneHostServer,
     'no-write-in-place': noWriteInPlace,
+    'no-import-meta-main': noImportMetaMain,
     'test-no-fixed-wait': testNoFixedWait,
     'test-no-skip': testNoSkip,
     'test-temp-dir': testTempDir,

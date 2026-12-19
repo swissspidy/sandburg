@@ -107,6 +107,83 @@ names it, to that directory. A page that drives the host itself can fill them in
 `withGitDependencies(files, packageJson, fetcher)`, or write them on its own, before `mount()` and
 `pageInstall()` (`GIT_DIR` and `GIT_FILE` are exported).
 
+## The preview shell
+
+[`@swissspidy/sandburg-preview-ui`](../../packages/sandburg-preview-ui/README.md) is a whole preview
+page on this runtime: a target picker, the app's frame with a route bar, a console, the visual
+inspector ([`@swissspidy/sandburg-inspector`](../../packages/sandburg-inspector/README.md)) over the
+app and a code explorer
+([`@swissspidy/sandburg-code-explorer`](../../packages/sandburg-code-explorer/README.md)) beside it.
+They are packages of their own, released with sandburg from this repository. A host serves the files
+and answers a few API requests; the shell does the rest.
+
+```sh
+npm install @swissspidy/sandburg-preview-ui   # brings the sandburg it runs on
+```
+
+Serve two directories as static files:
+
+```text
+<shell>/         node_modules/@swissspidy/sandburg-preview-ui/dist/: index.html, app.mjs (the shell,
+                 bundled with the inspector and the explorer), styles.css, code-explorer.css,
+                 standalone.html, standalone.js
+<runtimeBase>/   node_modules/sandburg/dist/browser-runtime/: the runtime (above)
+```
+
+- `<shell>` is any path: the shell finds its own files beside `app.mjs`. `runtimeBase` defaults to
+  `/_sandburg_preview/browser-runtime`.
+- Serve the runtime of the sandburg the shell's package depends on (the one npm installs with it),
+  and update both together: the shell relies on that runtime's behaviour, such as the app routes
+  `guardAppFrame()` reports.
+- The shell's service worker scope is `/` and the app lives at `/app`: serve
+  `<runtimeBase>/sw.js` with `Service-Worker-Allowed: /`. The site's `/app` belongs to the app, so
+  neither the shell, the API nor the runtime may be under it (the shell says so and stops).
+- **Give the shell an origin of its own** (a host name or port no other page uses). The worker
+  answers the whole origin, not only `/app`: the app's absolute URLs (`/assets/...`) are outside
+  `/app`, so every request it is not told to leave to the host goes to the app. Another page of the
+  same origin would get the app's `/assets/site.js` instead of its own. Closing the shell does not
+  unregister the worker: it stays until the browser's site data is cleared or a page unregisters it.
+- **One shell tab per origin.** The worker sends the app's requests to one runtime, the last one
+  started, so a second shell tab stops and says so; the stand-alone tab (`standalone.html`) shows
+  the first tab's app and is no second shell.
+- Open `<shell>/index.html`, or serve a page of your own with its markup. Before `app.mjs` loads, a
+  script may set `window.__SANDBURG_PREVIEW_CONFIG__`:
+
+```html
+<script>
+  window.__SANDBURG_PREVIEW_CONFIG__ = {
+    brand: 'Acme',                     // the badge, top left
+    title: 'Acme Preview',             // the tab's title
+    apiBase: '/_acme/api',             // default /_sandburg_preview/api; '/' for the site's root
+    runtimeBase: '/_acme/runtime',     // default /_sandburg_preview/browser-runtime; '/' for the root
+    inspector: { hostId: 'acme-inspector-root', label: 'Acme inspector', categories: [{ id: 'lint', label: 'Lint' }] },
+    features: { findings: true, gitProxy: true },
+  };
+</script>
+```
+
+A host written in TypeScript can type that object with the package's `PartialPreviewConfig`.
+
+The shell asks the host for (`GET`, JSON):
+
+| Request | Answer | When |
+|---|---|---|
+| `<apiBase>/targets` (`?job=…&trial=…` when the page has them) | `{ targets: [{ id, label, job?, trial?, credentials?: { username, password } }], initialTargetId, root }`. `?target=<id>` in the page's URL picks one. | Always |
+| `<apiBase>/target/files?id=<id>` | `{ files: { '<path>': '<text>' \| { base64: '<bytes>' } }, skipped?: ['<path>'], truncated?: boolean }`. A binary file is `{ base64 }`, as the runtime takes it; the code explorer lists text files only. | Always |
+| `<apiBase>/target/findings?id=<id>&run_live=1` (`&refresh=1` from the inspector's refresh button) | `{ findings: [InspectorFinding] }`: records without a string `id`, `category`, `rule_id` and `title` or a known `severity` are dropped. `file_path` is the project's path, or ends in it (`/workspace/src/App.tsx`). | `features.findings` (default on) |
+| `<apiBase>/git?host=…&path=…&committish=…&semver=…` | `{ commit, files }`, as [Git dependencies](#git-dependencies) describes; on failure, a status and `{ detail }`. | `features.gitProxy` (default on), for a project with git dependencies |
+
+The service worker leaves `<apiBase>/`, `<shell>/` and the runtime's own files to the host. A base at
+the site's root leaves only the shell's own paths (`/targets`, `/target/`, `/git`, and the shell's
+files by name), since the app has absolute URLs of its own. The declarations are in
+[`api/sandburg-preview-ui.api.md`](../../api/sandburg-preview-ui.api.md),
+[`api/sandburg-inspector.api.md`](../../api/sandburg-inspector.api.md) and
+[`api/sandburg-code-explorer.api.md`](../../api/sandburg-code-explorer.api.md).
+
+The inspector and the explorer also work on their own, in a page of your own: the inspector mounts
+in a same-origin frame, and the explorer in any element (with its `styles.css`). Their READMEs show
+how.
+
 ## What it does not do
 
 - **No network controls.** A Sandburg run sends the app's requests through its egress gateway, with

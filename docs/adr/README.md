@@ -81,3 +81,4 @@ Each decision, with its status, as its own header gives them (a new ADR adds its
 | [0075](0075-serve.md) | `sandburg serve`: a project in your own browser, outside the sandbox | Accepted |
 | [0076](0076-corpus-generated-not-committed.md) | The fidelity corpus is generated where it is needed, not committed | Accepted |
 | [0077](0077-webassembly-programs.md) | WebAssembly programs in child_process | Accepted |
+| [0078](0078-ui-packages.md) | The preview shell, inspector and code explorer as packages of their own | Accepted |

@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Sandburg Preview</title>
+  <link rel="stylesheet" href="./code-explorer.css">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span id="brand-mark" class="brand-mark">Sandburg</span>
+      <select id="target-select" class="target-select" aria-label="Select target app" hidden></select>
+      <span id="target-label" class="target-label">Loading...</span>
+    </div>
+
+    <form id="route-form" class="route-form" aria-label="Preview route">
+      <label class="sr-only" for="route-input">App route</label>
+      <input
+        id="route-input"
+        class="route-input"
+        type="text"
+        value="/"
+        spellcheck="false"
+        autocomplete="off"
+        placeholder="/"
+      >
+    </form>
+
+    <div id="preview-toolbar" class="toolbar" aria-label="Preview controls">
+      <div class="view-switcher" role="group" aria-label="Workspace view mode">
+        <button id="view-preview-btn" type="button" class="view-seg" data-view-mode="preview" aria-pressed="true">
+          Preview
+        </button>
+        <button id="view-split-btn" type="button" class="view-seg" data-view-mode="split" aria-pressed="false">
+          Split
+        </button>
+        <button id="view-code-btn" type="button" class="view-seg" data-view-mode="code" aria-pressed="false">
+          <span>Code</span>
+          <span id="code-badge" class="seg-badge" hidden>0</span>
+        </button>
+      </div>
+
+      <span class="toolbar-sep" aria-hidden="true"></span>
+
+      <div class="toolbar-group">
+        <button id="reload-btn" type="button" class="tool-btn" aria-label="Reload preview" title="Reload preview">
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16.5 10a6.5 6.5 0 1 1-1.6-4.3" />
+            <path d="M16.5 3.5v3.2h-3.2" />
+          </svg>
+          <span>Reload</span>
+        </button>
+        <button id="restart-btn" type="button" class="tool-btn" aria-label="Restart runtime" title="Restart Sandburg runtime">
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 4.5l10 5.5-10 5.5z" />
+          </svg>
+          <span>Restart</span>
+        </button>
+        <button id="open-tab-btn" type="button" class="tool-btn" aria-label="Open preview in new tab" title="Open preview in new tab">
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 4h5v5" />
+            <path d="M16 4l-7 7" />
+            <path d="M14 11v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4" />
+          </svg>
+          <span>Open tab</span>
+        </button>
+      </div>
+
+      <span class="toolbar-sep" aria-hidden="true"></span>
+
+      <div class="toolbar-group">
+        <button
+          id="credentials-btn"
+          type="button"
+          class="tool-btn credentials-trigger"
+          popovertarget="credentials-popover"
+          title="Default login credentials"
+          hidden
+        >
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="7.5" cy="10" r="3.5" />
+            <path d="M11 10h6.5" />
+            <path d="M15 10v2.5" />
+            <path d="M17.5 10v2" />
+          </svg>
+          <span>Login</span>
+        </button>
+        <button
+          id="inspector-btn"
+          type="button"
+          class="tool-btn inspector-btn"
+          aria-pressed="true"
+          title="Toggle visual inspector overlay"
+        >
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="10" cy="10" r="6" />
+            <path d="M10 2.5v3M10 14.5v3M2.5 10h3M14.5 10h3" />
+          </svg>
+          <span>Inspector</span>
+          <span id="inspector-badge" class="badge" hidden>0</span>
+        </button>
+        <button
+          id="console-btn"
+          type="button"
+          class="tool-btn"
+          aria-pressed="false"
+          aria-controls="console-drawer"
+          title="Toggle runtime console"
+        >
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
+            <path d="M6 8l2.5 2L6 12" />
+            <path d="M10.5 12h3.5" />
+          </svg>
+          <span>Console</span>
+          <span id="error-badge" class="badge" hidden>0</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="status-pill" class="status-pill" data-state="idle">Idle</div>
+  </header>
+
+  <div id="credentials-popover" popover="auto" class="credentials-popover" aria-label="Default login credentials">
+    <div class="credentials-title">Default login</div>
+    <div class="credentials-row">
+      <span class="credentials-key">Username</span>
+      <code id="cred-username" class="credentials-value"></code>
+      <span class="copy">
+        <button
+          type="button"
+          class="tool-btn tool-btn-sm copy-btn"
+          data-copy-target="cred-username"
+          aria-label="Copy username"
+          title="Copy username"
+        >
+          <svg class="icon-copy" aria-hidden="true" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="7" y="7" width="9" height="9" rx="1.5" />
+            <path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7" />
+          </svg>
+          <svg class="icon-check" aria-hidden="true" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.5 10.5l3.5 3.5 7.5-8" />
+          </svg>
+        </button>
+        <span class="copy-tip" role="status"></span>
+      </span>
+    </div>
+    <div class="credentials-row">
+      <span class="credentials-key">Password</span>
+      <code id="cred-password" class="credentials-value"></code>
+      <span class="copy">
+        <button
+          type="button"
+          class="tool-btn tool-btn-sm copy-btn"
+          data-copy-target="cred-password"
+          aria-label="Copy password"
+          title="Copy password"
+        >
+          <svg class="icon-copy" aria-hidden="true" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="7" y="7" width="9" height="9" rx="1.5" />
+            <path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7" />
+          </svg>
+          <svg class="icon-check" aria-hidden="true" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.5 10.5l3.5 3.5 7.5-8" />
+          </svg>
+        </button>
+        <span class="copy-tip" role="status"></span>
+      </span>
+    </div>
+  </div>
+
+  <p id="live-status" role="status" class="sr-only"></p>
+
+  <main class="stage">
+    <div id="workspace-split" class="workspace-split" data-view="preview">
+      <div class="preview-viewport">
+        <iframe id="app" class="preview-frame" title="Application preview" src="about:blank"></iframe>
+
+        <div id="boot-overlay" class="boot-overlay" aria-live="polite">
+          <div class="boot-card">
+            <div id="boot-spinner" class="spinner" aria-hidden="true"></div>
+            <div class="boot-text">
+              <div id="boot-title" class="boot-title">Starting Sandburg runtime...</div>
+              <div id="boot-detail" class="boot-detail">Preparing browser Node.js 24 sandbox</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <section id="code-explorer" class="code-explorer" aria-label="Code explorer" hidden></section>
+    </div>
+
+    <section id="console-drawer" class="console-drawer" aria-label="Runtime console" hidden>
+      <div class="console-header">
+        <span class="console-title">Runtime Console</span>
+        <div class="console-actions">
+          <button id="errors-only-btn" type="button" class="tool-btn tool-btn-sm" aria-pressed="false">
+            Errors only
+          </button>
+          <button id="clear-console-btn" type="button" class="tool-btn tool-btn-sm">
+            Clear
+          </button>
+          <button id="close-console-btn" type="button" class="tool-btn tool-btn-sm" aria-label="Close console">
+            Close
+          </button>
+        </div>
+      </div>
+      <div id="console-log" class="console-log" role="log" aria-live="off"></div>
+    </section>
+  </main>
+
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>

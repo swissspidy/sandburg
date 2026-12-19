@@ -1,9 +1,13 @@
 # Releases with Changesets and npm's trusted publishing (docs/adr/0022-npm-package.md).
 #
+# The repository's packages are sandburg (the root) and the workspace packages under packages/
+# (docs/adr/0078-ui-packages.md); scripts/release-plan.ts says which of them a push releases.
+#
 # On every push to main:
 # 1. version: Changesets keeps a "Version packages" pull request up to date with the pending
-#    changesets. Merging it bumps package.json and CHANGELOG.md, and package.json then names a
-#    version with no tag yet: that is a release.
+#    changesets. Merging it bumps the package.json and CHANGELOG.md of each package they name, and
+#    each of those package.json files then names a version with no tag yet: that is a release.
+#    sandburg's tag is v<version>, a workspace package's <name>@<version>.
 #    A push made with the workflow's GITHUB_TOKEN starts no workflow, so that pull request got no
 #    CI. version-ci starts ci.yml on its branch with workflow_dispatch, which that token can (its
 #    only permission is actions: write). That runs the full suite on the release branch: the
@@ -11,9 +15,11 @@
 #    workflow_dispatch run's checks in the pull request's checks section, and they do not satisfy
 #    required status checks. Creating the pull request with a GitHub App's or a fine-grained PAT's
 #    token instead (changesets/action's github-token) would start the usual pull_request CI.
-# 2. pack (a release only): installs, tests and packs the package. It cannot request an OIDC token.
-# 3. publish (a release only): stages that tarball on npm with the job's OIDC token (npm adds
-#    provenance), then tags the version and creates its GitHub release. It installs nothing, so no
+# 2. pack (a release only): installs, tests and packs each package to release. It cannot request an
+#    OIDC token.
+# 3. publish (a release only): stages those tarballs on npm with the job's OIDC token (npm adds
+#    provenance), then tags each version and creates its GitHub release. Each package's trusted
+#    publisher on npmjs.com names this workflow and environment. It installs nothing, so no
 #    dependency's install script or test code runs where it could publish. A staged version goes
 #    public only once a maintainer approves it with 2FA, on npmjs.com (Staged Packages) or with
 #    `npm stage approve <stage-id>`.
@@ -40,7 +46,7 @@ jobs:
       pull-requests: write # open and update its pull request
     outputs:
       release: ${{ steps.release.outputs.release }}
-      version: ${{ steps.release.outputs.version }}
+      plan: ${{ steps.release.outputs.plan }}
       pr-number: ${{ steps.changesets.outputs.pr-number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,16 +60,17 @@ jobs:
       # Changesets needs no install scripts; none run next to the token this job holds.
       - run: npm ci --ignore-scripts
       # Before changesets/action, which leaves the checkout on its version branch with the
-      # pending changesets applied: the check has to read main's version, not the next one.
-      - name: Is package.json's version unreleased?
+      # pending changesets applied: the check has to read main's versions, not the next ones.
+      - name: Which packages' versions are unreleased?
         id: release
         run: |
-          version="$(node -p 'require("./package.json").version')"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+          plan="$(node scripts/release-plan.ts)"
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+          if [ "$plan" = "[]" ]; then
             echo "release=false" >> "$GITHUB_OUTPUT"
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "$plan"
           fi
       - name: Create or update the "Version packages" pull request
         id: changesets
@@ -114,12 +121,29 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:pack
-      # Runs prepack (the dist/ build).
-      - run: mkdir release && npm pack --pack-destination release
+      # Each runs its package's prepack (its dist/ build). plan.json is the plan with each
+      # package's tarball, for the publish job.
+      - name: Pack
+        env:
+          PLAN: ${{ needs.version.outputs.plan }}
+        run: |
+          mkdir release
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const { resolve } = require("node:path");
+            const plan = JSON.parse(process.env.PLAN).map((r) => {
+              const out = execFileSync("npm", ["pack", "--json", "--pack-destination", resolve("release")], { cwd: r.dir, encoding: "utf8", maxBuffer: 64 << 20 });
+              return { ...r, tarball: JSON.parse(out.slice(out.indexOf("[")))[0].filename };
+            });
+            require("node:fs").writeFileSync("release/plan.json", JSON.stringify(plan, null, 2));
+          '
+          cat release/plan.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
-          path: release/*.tgz
+          path: |
+            release/*.tgz
+            release/plan.json
           if-no-files-found: error
           retention-days: 7
 
@@ -128,16 +152,14 @@ jobs:
     needs: [version, pack]
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # The npm package's trusted publisher names this workflow and environment, and only allows
+    # Each npm package's trusted publisher names this workflow and environment, and only allows
     # staged publishes.
     environment: npm
     permissions:
-      contents: write # the version's tag and GitHub release
+      contents: write # the versions' tags and GitHub releases
       id-token: write # npm trusted publishing and provenance
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
     steps:
-      # For CHANGELOG.md only: nothing from the checkout is installed or run.
+      # For the CHANGELOG.md files only: nothing from the checkout is installed or run.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -158,25 +180,52 @@ jobs:
             const [a, b] = process.argv[1].split(".").map(Number);
             if (a < 11 || (a === 11 && b < 15)) throw new Error(`npm ${process.argv[1]} cannot stage publishes (11.15.0 or later)`);
           ' "$npm_version"
+      # Each package in turn, from release/plan.json (the pack job's), on its own: one package's
+      # failure does not hold back another's stage or GitHub release.
       # A tarball (./: npm would read release/x as a GitHub repository): no install, no lifecycle
       # scripts. Skipped when the version is already on npm. A staged version is not on npm yet,
       # and this job cannot list stages (that needs a maintainer's login), so approve or reject what
-      # a failed run staged before re-running it. The stage ID goes in the job summary, for approving.
+      # a failed run staged before re-running it. The stage IDs go in the job summary, for approving.
+      # staged.txt lists the packages staged now or already on npm, for the next step; the step
+      # fails, after the others, if any package could not be staged.
       - name: Stage
         run: |
-          if npm view "sandburg@$VERSION" version >/dev/null 2>&1; then
-            echo "sandburg@$VERSION is already on npm"
-          else
-            npm stage publish ./release/*.tgz > stage.log
-            cat stage.log
-            stage_id="$(sed -n 's/.*(staged with id \(.*\))$/\1/p' stage.log)"
-            echo "Staged sandburg@$VERSION: approve it under Staged Packages on npmjs.com, or with \`npm stage approve ${stage_id:-<stage-id>}\`." >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Tag and create the GitHub release
+          failed=0
+          : > staged.txt
+          while IFS=$'\t' read -r name version tarball tag; do
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already on npm"
+              echo "$tag" >> staged.txt
+            elif npm stage publish "./release/$tarball" > stage.log; then
+              cat stage.log
+              stage_id="$(sed -n 's/.*(staged with id \(.*\))$/\1/p' stage.log)"
+              echo "Staged $name@$version: approve it under Staged Packages on npmjs.com, or with \`npm stage approve ${stage_id:-<stage-id>}\`." >> "$GITHUB_STEP_SUMMARY"
+              echo "$tag" >> staged.txt
+            else
+              cat stage.log
+              echo "::error::Could not stage $name@$version"
+              echo "Could not stage $name@$version: re-run the job once the cause is fixed." >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            fi
+          done < <(node -e 'for (const r of require("./release/plan.json")) console.log([r.name, r.version, r.tarball, r.tag].join("\t"))')
+          exit "$failed"
+      # For each package the step above staged (or found on npm), also when it failed for another.
+      - name: Tag and create the GitHub releases
+        if: ${{ !cancelled() && hashFiles('staged.txt') != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The version's section of CHANGELOG.md, or GitHub's generated notes without one.
-          awk -v v="$VERSION" '$0 == "## " v { on = 1; next } on && /^## / { exit } on' CHANGELOG.md 2>/dev/null > notes.md || true
-          if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" "${notes[@]}"
+          while IFS=$'\t' read -r dir version tag; do
+            if ! grep -qxF "$tag" staged.txt; then
+              echo "$tag: not staged, so not tagged"
+              continue
+            fi
+            # The version's section of the package's CHANGELOG.md, or GitHub's generated notes without one.
+            awk -v v="$version" '$0 == "## " v { on = 1; next } on && /^## / { exit } on' "$dir/CHANGELOG.md" 2>/dev/null > notes.md || true
+            if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "$tag is already released"
+            else
+              gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag" "${notes[@]}"
+            fi
+          done < <(node -e 'for (const r of require("./release/plan.json")) console.log([r.dir, r.version, r.tag].join("\t"))')

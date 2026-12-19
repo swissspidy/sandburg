@@ -1,0 +1,47 @@
+{
+  "name": "@swissspidy/sandburg-preview-ui",
+  "version": "0.0.0",
+  "description": "A configurable browser preview page on the Sandburg browser runtime, with the visual inspector and the code explorer.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./*": "./dist/*"
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/ui-packages.ts sandburg-preview-ui",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "sandburg": "^0.6.2"
+  },
+  "devDependencies": {
+    "@swissspidy/sandburg-code-explorer": "*",
+    "@swissspidy/sandburg-inspector": "*"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/swissspidy/sandburg.git",
+    "directory": "packages/sandburg-preview-ui"
+  },
+  "homepage": "https://github.com/swissspidy/sandburg/tree/main/packages/sandburg-preview-ui#readme",
+  "bugs": {
+    "url": "https://github.com/swissspidy/sandburg/issues"
+  },
+  "keywords": [
+    "sandburg",
+    "preview"
+  ]
+}

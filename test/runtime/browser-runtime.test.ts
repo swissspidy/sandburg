@@ -40,7 +40,8 @@ const status = (s) => (document.getElementById('status').textContent = s);
 try {
   if (await isolate(options)) {
     const host = await loadHost(options);
-    guardAppFrame(document.getElementById('app'), appPath(options));
+    window.addresses = [];
+    guardAppFrame(document.getElementById('app'), appPath(options), (address) => window.addresses.push(address));
     const { url } = await startProject(host, ${JSON.stringify(PROJECT)}, options);
     status('started ' + url + ' isolated=' + crossOriginIsolated + ' own=' + (await (await fetch('${own}')).text()));
   }
@@ -150,6 +151,12 @@ async function runsInPage(path: string): Promise<void> {
     // The app's own absolute paths go to its server; it sees itself at /.
     const seen = await app.locator('h1').evaluate(async () => [location.pathname, await (await fetch('/data.txt')).text(), await (await fetch('/index.json')).text()].join(' '));
     assert.equal(seen, '/ from the app {"app":true}');
+    // The frame guard reports the app's own address: an app route that starts with the app's path
+    // (<app>/settings, loaded at <app><app>/settings) keeps it, and any other route is as it is.
+    for (const route of [`${path}app/settings?x=1`, '/settings']) {
+      await tab.evaluate((src) => ((document.getElementById('app') as HTMLIFrameElement).src = src), `${path}app${route}`);
+      await tab.waitForFunction((r) => (window as unknown as { addresses: string[] }).addresses.at(-1) === r, route, { timeout: 30_000 });
+    }
   } finally {
     await tab.close();
   }
