@@ -2,7 +2,8 @@
  * A pull request that changes what a package does adds or edits a changeset in .changeset/ that names
  * that package: sandburg for src/ and bin/, a workspace package (the root package.json's workspaces)
  * for its src/, and either for its package.json's dependencies, exports, bin, engines or files. A
- * change to tests, docs, CI or scripts needs none. CI runs it on pull requests; the label "no
+ * change to tests, docs, CI or scripts needs none, and neither does a package.json that changes the
+ * package's version: that is the release, which uses the changesets up. CI runs it on pull requests; the label "no
  * changeset" opts a change out (a refactor, or a follow-up to a changeset not yet released). It runs
  * in its own workflow (.github/workflows/changeset.yml), again when that label is added or removed.
  *
@@ -69,6 +70,9 @@ export function missingChangeset(changed: string[], { packageJsons = {}, deleted
     const path = pkg.dir === '.' ? 'package.json' : `${pkg.dir}/package.json`;
     const change = packageJsons[path];
     if (!changed.includes(path) || !change) continue;
+    // A new version is the release itself (Changesets' "Version packages" pull request): it uses up
+    // the changesets, and the dependency ranges it moves (updateInternalDependencies) are part of it.
+    if (typeof change.before.version === 'string' && change.before.version !== change.after.version) continue;
     const fields = PACKAGE_FIELDS.filter((k) => JSON.stringify(change.before[k]) !== JSON.stringify(change.after[k]));
     if (fields.length) add(pkg.name, `${path}'s ${fields.join(', ')}`);
   }
