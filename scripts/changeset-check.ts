@@ -26,7 +26,8 @@ export function changesetPackages(text: string): string[] {
   const front = /^---\r?\n([\s\S]*?)\r?\n?---/.exec(text);
   if (!front) return [];
   return front[1].split(/\r?\n/).flatMap((line) => {
-    const m = /^\s*(["']?)([^"'\s][^"']*?)\1\s*:\s*(major|minor|patch|none)\s*$/.exec(line);
+    // A YAML comment may follow the release type ("sandburg": patch # a fix), as Changesets reads it.
+    const m = /^\s*(["']?)([^"'\s][^"']*?)\1\s*:\s*(major|minor|patch|none)(?:\s+#.*)?\s*$/.exec(line);
     return m ? [m[2]] : [];
   });
 }

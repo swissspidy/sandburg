@@ -45,6 +45,9 @@ test('package.json needs one only when what users install changes, naming its pa
 test("a changeset's front matter names its packages, quoted or not", () => {
   assert.deepEqual(changesetPackages('---\n"sandburg": minor\n\'@x/a\': patch\n@x/b: major\n---\n\nBody: minor\n'), ['sandburg', '@x/a', '@x/b']);
   assert.deepEqual(changesetPackages('---\r\n"sandburg": patch\r\n---\r\n'), ['sandburg']);
+  // A trailing YAML comment, as Changesets accepts it; not a type it does not know, or a # with no space.
+  assert.deepEqual(changesetPackages('---\n"sandburg": patch # bug fix\n---\n'), ['sandburg']);
+  assert.deepEqual(changesetPackages('---\n"sandburg": pat\n"@x/a": patch#x\n---\n'), []);
   // An empty changeset names none; text without front matter is none.
   assert.deepEqual(changesetPackages('---\n---\n'), []);
   assert.deepEqual(changesetPackages('"sandburg": minor'), []);

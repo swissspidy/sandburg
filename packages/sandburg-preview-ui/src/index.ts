@@ -121,7 +121,8 @@ export function isUnderAppPath(path: string): boolean {
 /**
  * Normalizes a host-provided base path: `null` when omitted or blank (use the default), `''` for
  * the site root (`'/'`), and otherwise the path as the browser requests it (dot segments, also
- * percent-encoded ones such as `%2e%2e`, resolved), without its trailing slashes. A relative path is
+ * percent-encoded ones such as `%2e%2e`, resolved), with one leading slash (never `//`, a host) and
+ * without its trailing slashes. A relative path is
  * taken from the site's root.
  */
 export function normalizeBasePath(raw: unknown): string | null {
@@ -131,7 +132,9 @@ export function normalizeBasePath(raw: unknown): string | null {
   // The browser resolves /other/../app/api to /app/api before the service worker sees it: check that.
   // Only the path counts: a query, a fragment or an origin is no base path.
   const path = new URL(trimmed.replace(/^\/*/, '/'), 'http://base.invalid').pathname;
-  return path.replace(/\/+$/, '');
+  // Resolving can leave a leading // (/a/..//api is //api), which a request URL would read as a
+  // host: the base stays a path of this origin.
+  return path.replace(/^\/+/, '/').replace(/\/+$/, '');
 }
 
 function basePath(name: string, raw: unknown, fallback: string): string {

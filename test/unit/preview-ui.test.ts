@@ -186,6 +186,12 @@ test('resolvePreviewConfig keeps omitted or blank bases on the defaults, and a r
   assert.equal(normalizeBasePath('/a/./b/'), '/a/b');
   assert.equal(normalizeBasePath('//evil.example/x'), '/evil.example/x');
   assert.equal(normalizeBasePath('api'), '/api');
+  // Resolved to a leading //, a path stays a path: //api in a request URL would be the host "api".
+  assert.equal(normalizeBasePath('/a/..//api'), '/api');
+  assert.equal(normalizeBasePath('/a/%2e%2e//api/'), '/api');
+  assert.equal(resolvePreviewConfig({ apiBase: '/a/..//api', runtimeBase: '/a/%2e%2e//rt' }).apiBase, '/api');
+  assert.equal(resolvePreviewConfig({ runtimeBase: '/a/%2e%2e//rt' }).runtimeBase, '/rt');
+  assert.equal(new URL(`${resolvePreviewConfig({ apiBase: '/a/..//api' }).apiBase}/targets`, 'https://shell.example').host, 'shell.example');
 
   const root = resolvePreviewConfig({ apiBase: '/', runtimeBase: ' / ' });
   assert.equal(root.apiBase, '');
@@ -206,6 +212,9 @@ test('resolvePreviewConfig refuses an API or runtime base under /app, which the 
     assert.throws(() => resolvePreviewConfig({ apiBase }), /is under \/app/, apiBase);
   }
   assert.throws(() => resolvePreviewConfig({ runtimeBase: '/x/../app/runtime' }), /runtimeBase "\/app\/runtime" is under \/app/);
+  // The /app check sees the final base: //app/api, from /a/..//app/api, is /app/api.
+  assert.throws(() => resolvePreviewConfig({ apiBase: '/a/..//app/api' }), /apiBase "\/app\/api" is under \/app/);
+  assert.throws(() => resolvePreviewConfig({ runtimeBase: '/a/%2e%2e//app' }), /runtimeBase "\/app" is under \/app/);
   assert.equal(resolvePreviewConfig({ apiBase: '/app/../api' }).apiBase, '/api');
   // Paths that only start with the same letters are not under /app.
   assert.equal(resolvePreviewConfig({ apiBase: '/apps/api' }).apiBase, '/apps/api');

@@ -260,24 +260,29 @@ const LIVE_CHECK_ATTRIBUTES = [
   'title',
   'type',
 ];
-// The most attribute names the backend findings' selectors add to LIVE_CHECK_ATTRIBUTES.
+// The most attribute names the backend findings' selectors add to LIVE_CHECK_ATTRIBUTES; past it,
+// the observer watches every attribute.
 const MAX_SELECTOR_ATTRIBUTES = 64;
 // A burst of mutations recomputes once, MUTATION_DEBOUNCE_MS after the last; a stream that never
 // stops (an animation's inline style) still recomputes every MUTATION_MAX_WAIT_MS.
 const MUTATION_DEBOUNCE_MS = 400;
 const MUTATION_MAX_WAIT_MS = 1200;
 
-/** The attribute names `selectors` match on (`[data-state="open"]`), lowercased, at most `max`. */
-function selectorAttributeNames(selectors: readonly string[], max = MAX_SELECTOR_ATTRIBUTES): string[] {
+/**
+ * The attribute names `selectors` match on (`[data-state="open"]`), lowercased; `null` when there
+ * are more than `max`, for an observer that then watches every attribute.
+ */
+function selectorAttributeNames(selectors: readonly string[], max = MAX_SELECTOR_ATTRIBUTES): string[] | null {
   const names = new Set<string>();
   for (const selector of selectors) {
     for (const m of selector.matchAll(/\[\s*(?:[\w-]*\|)?([A-Za-z_][\w.:-]*)/g)) {
       names.add(m[1].toLowerCase());
-      if (names.size >= max) return [...names];
+      if (names.size > max) return null;
     }
   }
   return [...names];
 }
+
 const PIN_SIZE = 12;
 const DECLUSTER_STEP = 18;
 const DECLUSTER_THRESHOLD = 16;
@@ -2739,11 +2744,13 @@ export function createVisualInspectorController({
   function observeMutations(): void {
     if (!mutationObserver || !doc?.body) return;
     const fromSelectors = selectorAttributeNames(backendFindings.flatMap((f) => f.selectors ?? []));
+    // Too many to list: every attribute, so no finding's pin goes stale. (Observing again with no
+    // attributeFilter replaces the earlier one.)
     mutationObserver.observe(doc.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: [...new Set([...LIVE_CHECK_ATTRIBUTES, ...fromSelectors])],
+      ...(fromSelectors && { attributeFilter: [...new Set([...LIVE_CHECK_ATTRIBUTES, ...fromSelectors])] }),
     });
   }
 

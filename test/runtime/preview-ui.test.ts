@@ -323,6 +323,26 @@ test("a finding mapped by an attribute selector follows that attribute: data-sta
   }
 });
 
+test('past 64 selector attributes the inspector watches every attribute: a change to the 65th still moves its pin', async () => {
+  // 65 findings, each mapped by an attribute of its own; the last one's element is the one that changes.
+  const buttons = Array.from({ length: 65 }, (_, n) => `<button id="b${n}" data-attr-${n}="on" style="width:20px;height:20px">${n}</button>`).join('');
+  const page = await components('selector-attr-many', buttons);
+  try {
+    await page.evaluate(() => {
+      const w = window as unknown as TestWindow;
+      w.inspector.mount();
+      w.inspector.setBackendFindings({
+        findings: Array.from({ length: 65 }, (_, n) => ({ id: `s${n}`, category: 'lint', severity: 'info' as const, rule_id: 'r', title: `t${n}`, message: 'm', selectors: [`[data-attr-${n}="on"]`] })),
+      });
+    });
+    assert.equal((await state(page)).totalMappedCount, 65);
+    await page.frameLocator('#frame').locator('#b64').evaluate((el) => el.setAttribute('data-attr-64', 'off'));
+    await page.waitForFunction(() => (window as unknown as TestWindow).state?.totalMappedCount === 64, null, { timeout: 5000 });
+  } finally {
+    await page.close();
+  }
+});
+
 test('an inline style that changes every frame does not hold back the live checks: a new image without alt is flagged', async () => {
   const page = await components('busy-style', '<div id="spinner" style="width:10px;height:10px"></div>');
   try {
