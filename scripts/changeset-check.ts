@@ -21,14 +21,18 @@ type Package = { dir: string; name: string };
 /** A changeset file: .changeset/<name>.md, not its README. */
 export const isChangeset = (f: string) => /^\.changeset\/(?!README\.md$)[^/]+\.md$/.test(f);
 
-/** The packages a changeset's front matter names (`"name": minor`). */
+/**
+ * The packages a changeset's front matter releases (`"name": minor`), as @changesets/parse reads it
+ * (a unit test compares the two): top-level keys only, so a nested entry (metadata such as
+ * `_:\n  sandburg: patch`) releases nothing. Not that parser itself: this check runs with no install.
+ */
 export function changesetPackages(text: string): string[] {
   const front = /^---\r?\n([\s\S]*?)\r?\n?---/.exec(text);
   if (!front) return [];
   return front[1].split(/\r?\n/).flatMap((line) => {
-    // A YAML comment may follow the release type ("sandburg": patch # a fix), as Changesets reads it.
-    const m = /^\s*(["']?)([^"'\s][^"']*?)\1\s*:\s*(major|minor|patch|none)(?:\s+#.*)?\s*$/.exec(line);
-    return m ? [m[2]] : [];
+    // Unindented; the type plain or quoted; a YAML comment may follow ("sandburg": "patch" # a fix).
+    const m = /^(["']?)([^"'\s#][^"']*?)\1\s*:\s*(["']?)(major|minor|patch|none)\3(?:\s+#.*)?\s*$/.exec(line);
+    return m && m[4] !== 'none' ? [m[2]] : [];
   });
 }
 

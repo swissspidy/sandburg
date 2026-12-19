@@ -132,6 +132,9 @@ Serve two directories as static files:
 
 - `<shell>` is any path: the shell finds its own files beside `app.mjs`. `runtimeBase` defaults to
   `/_sandburg_preview/browser-runtime`.
+- Serve the runtime of the sandburg the shell's package depends on (the one npm installs with it),
+  and update both together: the shell relies on that runtime's behaviour, such as the app routes
+  `guardAppFrame()` reports.
 - The shell's service worker scope is `/` and the app lives at `/app`: serve
   `<runtimeBase>/sw.js` with `Service-Worker-Allowed: /`. The site's `/app` belongs to the app, so
   neither the shell, the API nor the runtime may be under it (the shell says so and stops).

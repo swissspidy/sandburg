@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import parse from '@changesets/parse';
 import { changesetPackages, missingChangeset } from '../../scripts/changeset-check.ts';
 
 const changeset = (...names: string[]) => `---\n${names.map((n) => `"${n}": patch`).join('\n')}\n---\n\nA note.\n`;
@@ -43,7 +44,7 @@ test('package.json needs one only when what users install changes, naming its pa
 });
 
 test("a changeset's front matter names its packages, quoted or not", () => {
-  assert.deepEqual(changesetPackages('---\n"sandburg": minor\n\'@x/a\': patch\n@x/b: major\n---\n\nBody: minor\n'), ['sandburg', '@x/a', '@x/b']);
+  assert.deepEqual(changesetPackages('---\n"sandburg": minor\n\'@x/a\': patch\nx-b: major\n---\n\nBody: minor\n'), ['sandburg', '@x/a', 'x-b']);
   assert.deepEqual(changesetPackages('---\r\n"sandburg": patch\r\n---\r\n'), ['sandburg']);
   // A trailing YAML comment, as Changesets accepts it; not a type it does not know, or a # with no space.
   assert.deepEqual(changesetPackages('---\n"sandburg": patch # bug fix\n---\n'), ['sandburg']);
@@ -51,4 +52,23 @@ test("a changeset's front matter names its packages, quoted or not", () => {
   // An empty changeset names none; text without front matter is none.
   assert.deepEqual(changesetPackages('---\n---\n'), []);
   assert.deepEqual(changesetPackages('"sandburg": minor'), []);
+});
+
+test('the front matter is read as Changesets reads it: quoted types, comments, and no nested metadata', () => {
+  const cases = [
+    '---\n"sandburg": patch\n---\n\nA note.\n',
+    '---\n"sandburg": "patch" # note\n---\n\nA note.\n',
+    "---\n'@x/a': 'minor'\nx-b: major\n---\n\nA note.\n",
+    '---\n"sandburg": patch # bug fix\n---\n\nA note.\n',
+    // Metadata: a nested entry releases nothing.
+    '---\n_:\n  sandburg: patch # note\n---\n\nA note.\n',
+    '---\n"@x/a": minor\n_:\n  sandburg: patch\n---\n\nA note.\n',
+    // A none bump releases nothing either: the change would stay unreleased.
+    '---\n"sandburg": none\n"@x/a": patch\n---\n\nA note.\n',
+    '---\n---\n\nAn empty changeset.\n',
+  ];
+  for (const text of cases) {
+    const released = parse(text).releases.filter((r) => r.type !== 'none').map((r) => r.name);
+    assert.deepEqual(changesetPackages(text), released, text);
+  }
 });

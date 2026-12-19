@@ -83,6 +83,7 @@
   "devDependencies": {
     "@changesets/changelog-github": "^2.0.0",
     "@changesets/cli": "^3.0.3",
+    "@changesets/parse": "^1.1.0",
     "@playwright/test": "1.66.0",
     "@types/node": "^26.6.10",
     "@types/semver": "7.8.0",
