@@ -1,5 +1,11 @@
 # sandburg
 
+## 0.6.4
+
+### Patch Changes
+
+- [#311](https://github.com/swissspidy/sandburg/pull/311) [`c846700`](https://github.com/swissspidy/sandburg/commit/c84670021b9af1d9483972064204df018de7a3d4) Thanks [@dependabot](https://github.com/apps/dependabot)! - Update isomorphic-git to 1.45.13, which Sandburg uses to clone git dependencies.
+
 ## 0.6.3
 
 ### Patch Changes
