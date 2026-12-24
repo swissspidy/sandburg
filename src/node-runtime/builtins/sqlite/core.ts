@@ -363,12 +363,10 @@ const readonlyError = () => Object.assign(new Error('attempt to write a readonly
 /** A database handle shared by every connection to the same file (or a private one for :memory:). */
 export class Handle {
   private s: Shared;
-  private files: FileAccess;
   readonly readOnly: boolean;
   closed = false;
 
   constructor(filename: string, files: FileAccess, opts: { create?: boolean; readOnly?: boolean } = {}) {
-    this.files = files;
     this.readOnly = !!opts.readOnly;
     const memory = filename === ':memory:' || filename === '' || /^file::memory:/.test(filename);
     const path = memory ? null : files.resolve(filename);
