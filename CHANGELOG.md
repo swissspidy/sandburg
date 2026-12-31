@@ -1,5 +1,13 @@
 # sandburg
 
+## 0.6.4
+
+### Patch Changes
+
+- [#311](https://github.com/swissspidy/sandburg/pull/311) [`c846700`](https://github.com/swissspidy/sandburg/commit/c84670021b9af1d9483972064204df018de7a3d4) Thanks [@dependabot](https://github.com/apps/dependabot)! - Update isomorphic-git to 1.45.13, which Sandburg uses to clone git dependencies.
+
+- [#317](https://github.com/swissspidy/sandburg/pull/317) [`69bea83`](https://github.com/swissspidy/sandburg/commit/69bea836a98cc52b634abe4934359e1bbc03921d) Thanks [@dependabot](https://github.com/apps/dependabot)! - Require `@playwright/test` and `playwright-core` 1.66.1 as peer dependencies (was 1.66.0).
+
 ## 0.6.3
 
 ### Patch Changes
